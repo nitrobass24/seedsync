@@ -82,10 +82,15 @@ for _dir in $_check_dirs; do
     fi
 done
 
-# Create SSH directory for the user (needed for SSH key management)
-mkdir -p "$USER_HOME/.ssh"
-chown -R "$USER_ID:$GROUP_ID" "$USER_HOME/.ssh"
-chmod 700 "$USER_HOME/.ssh"
+# Create SSH directory for the user (needed for SSH key management).
+# A key or the whole directory may be mounted read-only (#830): leave
+# those as mounted instead of failing startup.
+mkdir -p "$USER_HOME/.ssh" 2>/dev/null || true
+if ! chown -R "$USER_ID:$GROUP_ID" "$USER_HOME/.ssh" 2>/dev/null; then
+    echo "NOTE: $USER_HOME/.ssh has read-only content; its ownership is left as mounted." \
+         "Make sure UID=$USER_ID can read the SSH key."
+fi
+chmod 700 "$USER_HOME/.ssh" 2>/dev/null || true
 
 # Set HOME environment variable
 export HOME="$USER_HOME"
