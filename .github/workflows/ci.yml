@@ -271,6 +271,11 @@ jobs:
           cache-from: type=gha,scope=amd64
           cache-to: type=gha,scope=amd64,mode=max
 
+      - name: Entrypoint tolerates a read-only SSH key mount (#830)
+        run: |
+          echo dummy > "$RUNNER_TEMP/id_rsa"
+          docker run --rm -v "$RUNNER_TEMP/id_rsa:/home/seedsync/.ssh/id_rsa:ro" seedsync:test true
+
       - name: Start container
         run: |
           docker run -d --name test-container -p 8800:8800 -e SEEDSYNC_DISABLE_RATE_LIMIT=1 seedsync:test
