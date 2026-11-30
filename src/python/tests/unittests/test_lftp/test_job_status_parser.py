@@ -1862,6 +1862,38 @@ class TestLftpJobStatusParser(unittest.TestCase):
         self.assertEqual(len(golden), len(statuses))
         self.assertEqual(golden, statuses)
 
+    def test_pget_without_flags(self):
+        """A fresh download is queued as a bare `pget` (no -c, #827). Output
+        captured from lftp 4.9.2: one such job running, a `-c` one and a
+        bare one queued behind it."""
+        output = r"""
+        [0] queue (sftp://foo:pass@sftp827)  -- 3.00 MiB/s
+        sftp://foo:pass@sftp827/
+        Now executing: [1] pget /upload/big.bin -o /tmp/dl/ -- 3.00 MiB/s
+        Commands queued:
+         1.  pget -c "/upload/big.bin" -o "/tmp/dl/"
+         2.  pget  "/upload/sp ace.bin" -o "/tmp/d l/"
+        [1] pget /upload/big.bin -o /tmp/dl/  -- 3.00 MiB/s
+        sftp://foo:pass@sftp827/
+        `/upload/big.bin', got 16651832 of 314572800 (5%) 3.00M/s eta:95s
+        \chunk 0-104857600
+        `/upload/big.bin' at 5850054 (1%) 1.00M/s eta:94s [Receiving data]
+        \chunk 209715200-314572799
+        `/upload/big.bin' at 215112784 (5%) 1.00M/s eta:95s [Receiving data]
+        \chunk 104857600-209715199
+        `/upload/big.bin' at 110261794 (5%) 1.00M/s eta:95s [Receiving data]
+        """
+        statuses = LftpJobStatusParser().parse(output)
+        self.assertEqual(
+            [(s.state, s.name, s.flags) for s in statuses],
+            [
+                (LftpJobStatus.State.QUEUED, "big.bin", "-c"),
+                (LftpJobStatus.State.QUEUED, "sp ace.bin", ""),
+                (LftpJobStatus.State.RUNNING, "big.bin", ""),
+            ],
+        )
+        self.assertEqual(16651832, statuses[2].total_transfer_state.size_local)
+
 
 # noinspection PyPep8
 class TestLftpJobStatusParserHelpers(unittest.TestCase):

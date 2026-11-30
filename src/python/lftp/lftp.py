@@ -12,7 +12,7 @@ from typing import Any
 import pexpect
 
 # my libs
-from common import AppError
+from common import AppError, Constants
 
 from .job_status_parser import (
     LftpJobStatus,
@@ -640,12 +640,17 @@ class Lftp:
             except OSError as e:
                 raise LftpError(f"Cannot create local directory '{dest_dir}': {e}") from e
 
-        parts = [
-            "queue",
-            "'",
-            "pget" if not is_dir else "mirror",
-            "-c",
-        ]
+        # Continue (-c) only when there is something to continue. On a fresh
+        # file, `pget -c` skips lftp's immediate .lftp-pget-status write (the
+        # first save waits out pget:save-status, 10s). A Stop in that window
+        # leaves a sparse file with no status, and the next `pget -c` resumes
+        # at its apparent end without ever filling the holes (#827).
+        local_file = os.path.join(dest_dir, os.path.basename(name))
+        resume = is_dir or any(os.path.exists(p) for p in (local_file, local_file + Constants.LFTP_TEMP_FILE_SUFFIX))
+
+        parts = ["queue", "'", "pget" if not is_dir else "mirror"]
+        if resume:
+            parts.append("-c")
         if exclude_flags:
             parts.append(exclude_flags)
         parts.extend(
