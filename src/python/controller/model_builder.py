@@ -32,7 +32,8 @@ class ModelBuilder:
         self.__active_files: dict[str, SystemFile] = {}
         self.__remote_files: dict[str, SystemFile] = {}
         # False until the first remote listing: until then a missing remote
-        # size means "not scanned yet", not "deleted remotely"
+        # size means "not scanned yet", not "deleted remotely". The builder's
+        # own copy of PairContext.remote_scan_received, which it can't see.
         self.__remote_listing_received = False
         self.__lftp_statuses: dict[str, LftpJobStatus] = {}
         self.__downloaded_files: set[str] = set()
@@ -601,8 +602,16 @@ class ModelBuilder:
             and model_file.local_size < model_file.remote_size
         ):
             return  # Stay DEFAULT for re-download
-        # A missing remote size only means "gone" once a remote listing is in
-        if model_file.remote_size is None and not self.__remote_listing_received:
+        # Before the first remote listing a missing remote size is only unknown.
+        # The active files that early are the downloads a previous session left
+        # in staging, and a stopped partial among them must not read as
+        # Downloaded (and be moved), so those wait for the listing. Every other
+        # row keeps reading as Downloaded from startup.
+        if (
+            model_file.remote_size is None
+            and not self.__remote_listing_received
+            and model_file.name in self.__active_files
+        ):
             return
         # Persist authority — applies when auto_delete_remote OFF,
         # or when remote is already gone (auto_delete_remote ON, delete succeeded)

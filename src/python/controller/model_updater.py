@@ -36,6 +36,20 @@ from .validate import (
 )
 from .worker_supervisor import WorkerSupervisor
 
+# States that end a download's time in pending_completion (with staging on,
+# DOWNLOADED doesn't: the file still waits there for its move)
+_SETTLED_STATES = frozenset(
+    {
+        ModelFile.State.DELETED,
+        ModelFile.State.EXTRACTED,
+        ModelFile.State.EXTRACT_FAILED,
+        ModelFile.State.VALIDATED,
+        ModelFile.State.CORRUPT,
+    }
+)
+# Of those, the ones that are moved out of staging
+_MOVED_SETTLED_STATES = _SETTLED_STATES - {ModelFile.State.DELETED, ModelFile.State.EXTRACT_FAILED}
+
 
 class ModelUpdater:
     """Runs the per-cycle model-update loop.
@@ -95,7 +109,7 @@ class ModelUpdater:
         latest_failed_validations = self._validate_process.pop_failed()
 
         # Process each pair context's scan results and LFTP status
-        awaiting_active_scan = [pc for pc in self._pair_contexts if not pc.active_scan_received]
+        first_scans_before = [(pc, pc.active_scan_received, pc.remote_scan_received) for pc in self._pair_contexts]
         for pc in self._pair_contexts:
             self._update_pair_model_state(pc, latest_extract_statuses, latest_validate_statuses)
 
@@ -105,8 +119,11 @@ class ModelUpdater:
         if new_model is not None:
             model_diff = self._registry.apply_diff(new_model)
             self._process_model_diffs(model_diff)
-        for pc in awaiting_active_scan:
-            if pc.active_scan_received:
+        for pc, had_active_scan, had_remote_scan in first_scans_before:
+            if pc.active_scan_received and (had_active_scan, had_remote_scan) != (
+                pc.active_scan_received,
+                pc.remote_scan_received,
+            ):
                 self._recheck_pending_completion(pc)
 
         self._prune_stale_persist()
@@ -260,9 +277,14 @@ class ModelUpdater:
                 self._pipeline.spawn_move_process(diff.new_file.name, pc)
 
     def _recheck_pending_completion(self, pc: PairContext) -> None:
-        """Re-check each pending name once the first active scan is in the model.
-        Diffs before that scan were skipped, and a name the scan found gone may
-        produce no new diff.
+        """Re-check each pending name once the first active scan is in the model,
+        and again when the first remote listing is. Diffs before that scan were
+        skipped, and a name the scan found gone may produce no new diff.
+
+        With both in, this also drops whatever was seeded from the staging dir
+        at startup that isn't a download: a download whose job ended is
+        persisted, so it reads DOWNLOADED once the listing doesn't have it. A
+        row still DEFAULT with no remote size is some other file left there.
 
         Reads the pair's own model: the aggregate one can leave out a staged
         local-only row when another pair with the same local_path has that name."""
@@ -272,6 +294,9 @@ class ModelUpdater:
                 file = pair_model.get_file(name, pair_id=pc.pair_id)
             except ModelError:
                 # Neither listed remotely nor found locally
+                pc.pending_completion.discard(name)
+                continue
+            if pc.remote_scan_received and file.state == ModelFile.State.DEFAULT and file.remote_size is None:
                 pc.pending_completion.discard(name)
                 continue
             self._handle_pending_completion(file, pc)
@@ -294,29 +319,16 @@ class ModelUpdater:
         elif use_staging:
             move_key = persist_key(file.pair_id, file.name)
             if (
-                file.state in (ModelFile.State.EXTRACTED, ModelFile.State.VALIDATED, ModelFile.State.CORRUPT)
+                file.state in _MOVED_SETTLED_STATES
                 and move_key not in self._pipeline.moved_file_keys
                 and move_key not in self._pipeline.pending_validation_keys
             ):
                 # Done with extract/validate but never moved: a restart cut its
                 # move short. In-session, that move is already spawned by now.
                 self._pipeline.spawn_move_process(file.name, pc)
-            if move_key in self._pipeline.moved_file_keys or file.state in (
-                ModelFile.State.DELETED,
-                ModelFile.State.EXTRACTED,
-                ModelFile.State.EXTRACT_FAILED,
-                ModelFile.State.VALIDATED,
-                ModelFile.State.CORRUPT,
-            ):
+            if move_key in self._pipeline.moved_file_keys or file.state in _SETTLED_STATES:
                 pc.pending_completion.discard(file.name)
-        elif file.state in (
-            ModelFile.State.DOWNLOADED,
-            ModelFile.State.EXTRACTED,
-            ModelFile.State.EXTRACT_FAILED,
-            ModelFile.State.VALIDATED,
-            ModelFile.State.CORRUPT,
-            ModelFile.State.DELETED,
-        ):
+        elif file.state == ModelFile.State.DOWNLOADED or file.state in _SETTLED_STATES:
             pc.pending_completion.discard(file.name)
 
     def _prune_stale_persist(self) -> None:

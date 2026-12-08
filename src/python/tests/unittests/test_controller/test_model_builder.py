@@ -371,6 +371,20 @@ class TestModelBuilder(unittest.TestCase):
         self.model_builder.set_remote_files([])
         self.assertEqual(ModelFile.State.DOWNLOADED, self.model_builder.build_model().get_file("a").state)
 
+    def test_persist_authority_does_not_wait_for_rows_outside_staging(self):
+        """Only a download left in staging (an active file) waits for the
+        first remote listing. A persisted download in local_path reads as
+        Downloaded from startup, so the listing doesn't turn it from Default
+        to Downloaded, which would re-run auto-validate on every restart."""
+        self.model_builder.clear()
+        self.model_builder.set_auto_delete_remote(False)
+        self.model_builder.set_local_files([SystemFile("a", 30, False)])
+        self.model_builder.set_downloaded_files({"a"})
+        self.assertEqual(ModelFile.State.DOWNLOADED, self.model_builder.build_model().get_file("a").state)
+
+        self.model_builder.set_remote_files([SystemFile("a", 30, False)])
+        self.assertEqual(ModelFile.State.DOWNLOADED, self.model_builder.build_model().get_file("a").state)
+
     def test_build_state_persist_with_auto_delete_remote(self):
         """Test persist authority behavior under different auto_delete_remote settings"""
 
