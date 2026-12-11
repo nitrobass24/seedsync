@@ -239,14 +239,7 @@ class ModelUpdater:
         # With staging on, MoveProcess applies the modes at the final location
         # (out of process); otherwise a thread does it so a large tree on a slow
         # filesystem can't stall the controller loop.
-        use_staging = self._context.config.controller.use_staging and self._context.config.controller.staging_path
-        if self._context.args.umask is not None and not use_staging:
-            threading.Thread(
-                target=apply_umask_modes,
-                args=(os.path.join(pc.local_path, diff.new_file.name), self._context.args.umask, self._logger),
-                name=f"umask-{diff.new_file.name}",
-                daemon=True,
-            ).start()
+        self._apply_umask_modes_async(diff.new_file.name, pc)
 
         # Auto-validate if enabled
         will_auto_validate = (
@@ -300,6 +293,18 @@ class ModelUpdater:
                 pc.pending_completion.discard(name)
                 continue
             self._handle_pending_completion(file, pc)
+
+    def _apply_umask_modes_async(self, name: str, pc: PairContext) -> None:
+        """Apply the UMASK modes to a finished download under local_path, off
+        the controller thread. No-op without a UMASK, or with staging on."""
+        use_staging = self._context.config.controller.use_staging and self._context.config.controller.staging_path
+        if self._context.args.umask is not None and not use_staging:
+            threading.Thread(
+                target=apply_umask_modes,
+                args=(os.path.join(pc.local_path, name), self._context.args.umask, self._logger),
+                name=f"umask-{name}",
+                daemon=True,
+            ).start()
 
     def _handle_pending_completion(self, file: ModelFile | None, pc: PairContext | None) -> None:
         """Track pending_completion state for a file's new model row."""
@@ -356,7 +361,13 @@ class ModelUpdater:
 
     def _prune_absent_persist_entries(self) -> None:
         """Remove persist entries for files absent from all sources."""
-        all_scans_received = all(_pc.remote_scan_received and _pc.local_scan_received for _pc in self._pair_contexts)
+        # The active scan counts too: after a restart it is the only source for
+        # a download left in staging whose remote copy is gone, and pruning that
+        # record first would leave the download unmoved.
+        all_scans_received = all(
+            _pc.remote_scan_received and _pc.local_scan_received and _pc.active_scan_received
+            for _pc in self._pair_contexts
+        )
         if not all_scans_received:
             return
         model_keys: set[str] = set()
@@ -590,6 +601,11 @@ class ModelUpdater:
                 # completions are picked up by the regular recursive local
                 # scan instead.
                 pc.pending_completion.update(name for name in just_completed if not is_nested_name(name))
+                # A nested completion never becomes a top-level DOWNLOADED diff
+                # unless its whole root finishes, so its UMASK modes are applied here.
+                for name in just_completed:
+                    if is_nested_name(name):
+                        self._apply_umask_modes_async(name, pc)
                 pc.local_scan_process.force_scan()
 
             # The active scanner is a top-level-only fast path (it stats a name

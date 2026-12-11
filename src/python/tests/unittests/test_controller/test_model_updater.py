@@ -908,3 +908,86 @@ class TestRestoredDownloadIsMoved(unittest.TestCase):
 
         self.assertEqual(set(), self.pc.pending_completion)
         self.pipeline.spawn_move_process.assert_not_called()
+
+
+def _bare_updater(pc, context, persist=None, pipeline=None, registry=None):
+    return ModelUpdater(
+        pair_contexts=[pc],
+        persist=persist or MagicMock(),
+        pipeline=pipeline or MagicMock(),
+        registry=registry or MagicMock(),
+        extract_process=MagicMock(),
+        validate_process=MagicMock(),
+        context=context,
+        password=None,
+        logger=MagicMock(),
+    )
+
+
+class TestNestedCompletionUmask(unittest.TestCase):
+    """A nested download's completion never shows up as a top-level DOWNLOADED
+    diff unless its whole root finishes, so its UMASK modes are applied when
+    its lftp job ends."""
+
+    def _run(self, umask, finished, use_staging=False):
+        pc = MagicMock()
+        pc.pair_id = "pair-1"
+        pc.local_path = "/downloads"
+        pc.prev_downloading_file_names = set(finished)
+        pc.pending_completion = set()
+        context = MagicMock()
+        context.args.umask = umask
+        context.config.controller.use_staging = use_staging
+        context.config.controller.staging_path = "/staging" if use_staging else None
+
+        def run_inline(**kwargs):
+            fake = MagicMock()
+            fake.start.side_effect = lambda: kwargs["target"](*kwargs.get("args", ()))
+            return fake
+
+        with (
+            patch("controller.model_updater.apply_umask_modes") as apply,
+            patch("controller.model_updater.threading.Thread", side_effect=run_inline),
+        ):
+            _bare_updater(pc, context)._detect_lftp_completions(pc, [])
+        return apply
+
+    def test_applies_modes_to_a_finished_nested_download(self):
+        apply = self._run(0o000, {"Top/leaf.rar"})
+        apply.assert_called_once()
+        self.assertEqual(("/downloads/Top/leaf.rar", 0o000), apply.call_args[0][:2])
+
+    def test_top_level_completion_is_left_to_the_downloaded_diff(self):
+        self._run(0o000, {"Top"}).assert_not_called()
+
+    def test_skips_when_umask_is_unset_or_staging_is_on(self):
+        self._run(None, {"Top/leaf.rar"}).assert_not_called()
+        self._run(0o000, {"Top/leaf.rar"}, use_staging=True).assert_not_called()
+
+
+class TestPruneAbsentPersistWaitsForActiveScan(unittest.TestCase):
+    """After a restart the active scan is the only source for a download left
+    in staging whose remote copy is gone. Pruning its persist record before
+    that scan would leave the download unmoved."""
+
+    def _prune(self, active_scan_received):
+        pc = MagicMock()
+        pc.pair_id = "pair-1"
+        pc.remote_scan_received = True
+        pc.local_scan_received = True
+        pc.active_scan_received = active_scan_received
+        persist = MagicMock()
+        persist.downloaded_file_names = {persist_key("pair-1", "Show.S01")}
+        persist.all_sets.return_value = {"downloaded": persist.downloaded_file_names}
+        pipeline = MagicMock()
+        pipeline.moved_file_keys = set()
+        registry = MagicMock()
+        registry.get_all_files.return_value = []
+        _bare_updater(pc, MagicMock(), persist, pipeline, registry)._prune_absent_persist_entries()
+        return persist.downloaded_file_names
+
+    def test_keeps_records_until_the_first_active_scan(self):
+        self.assertEqual(1, len(self._prune(active_scan_received=False)))
+
+    def test_prunes_absent_records_once_every_scan_is_in(self):
+        self.assertEqual(set(), self._prune(active_scan_received=True))
