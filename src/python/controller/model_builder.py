@@ -31,6 +31,10 @@ class ModelBuilder:
         self.__local_files: dict[str, SystemFile] = {}
         self.__active_files: dict[str, SystemFile] = {}
         self.__remote_files: dict[str, SystemFile] = {}
+        # False until the first remote listing: until then a missing remote
+        # size means "not scanned yet", not "deleted remotely". The builder's
+        # own copy of PairContext.remote_scan_received, which it can't see.
+        self.__remote_listing_received = False
         self.__lftp_statuses: dict[str, LftpJobStatus] = {}
         self.__downloaded_files: set[str] = set()
         self.__extract_statuses: dict[str, ExtractStatus] = {}
@@ -67,8 +71,9 @@ class ModelBuilder:
         prev_remote_files = self.__remote_files
         self.__remote_files = {file.name: file for file in remote_files}
         # Invalidate the cache
-        if self.__remote_files != prev_remote_files:
+        if self.__remote_files != prev_remote_files or not self.__remote_listing_received:
             self.__cached_model = None
+        self.__remote_listing_received = True
 
     def set_lftp_statuses(self, lftp_statuses: list[LftpJobStatus]):
         prev_lftp_statuses = self.__lftp_statuses
@@ -142,6 +147,7 @@ class ModelBuilder:
         self.__local_files.clear()
         self.__active_files.clear()
         self.__remote_files.clear()
+        self.__remote_listing_received = False
         self.__lftp_statuses.clear()
         self.__downloaded_files.clear()
         self.__extract_statuses.clear()
@@ -596,6 +602,17 @@ class ModelBuilder:
             and model_file.local_size < model_file.remote_size
         ):
             return  # Stay DEFAULT for re-download
+        # Before the first remote listing a missing remote size is only unknown.
+        # The active files that early are the downloads a previous session left
+        # in staging, and a stopped partial among them must not read as
+        # Downloaded (and be moved), so those wait for the listing. Every other
+        # row keeps reading as Downloaded from startup.
+        if (
+            model_file.remote_size is None
+            and not self.__remote_listing_received
+            and model_file.name in self.__active_files
+        ):
+            return
         # Persist authority — applies when auto_delete_remote OFF,
         # or when remote is already gone (auto_delete_remote ON, delete succeeded)
         if not self.__auto_delete_remote or model_file.remote_size is None:

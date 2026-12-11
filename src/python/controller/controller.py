@@ -30,6 +30,22 @@ from .worker_supervisor import WorkerSupervisor
 _TerminableWorker = AppProcess | WorkerSupervisor[ExtractProcess] | WorkerSupervisor[ValidateProcess]
 
 
+def staged_top_level_names(staging_dir: str) -> set[str]:
+    """Names of the top-level entries in staging_dir, as download names.
+
+    lftp's "<name>.lftp" temp file is listed as <name>; its
+    "<name>.lftp-pget-status" progress file is skipped. A missing dir lists
+    nothing. Anything else left in the dir is listed too: ModelUpdater drops
+    what turns out not to be a download once the first remote listing is in.
+    """
+    try:
+        entries = os.listdir(staging_dir)
+    except FileNotFoundError:
+        return set()
+    suffix = Constants.LFTP_TEMP_FILE_SUFFIX
+    return {entry.removesuffix(suffix) for entry in entries if not entry.endswith(suffix + "-pget-status")}
+
+
 class Controller:
     """
     Top-level class that controls the behaviour of the app
@@ -211,7 +227,19 @@ class Controller:
         # use_temp_file is set to: the setting is hot-applied to lftp
         # (_LFTP_TUNING_KEYS), so it can change after these are built, and
         # temp files from an earlier interrupted download can outlive it.
-        active_scanner = ActiveScanner(effective_local_path, lftp_temp_suffix=Constants.LFTP_TEMP_FILE_SUFFIX)
+        # pending_completion is in memory only: re-seed it with what a previous
+        # session left in staging (finished or stopped), so the active scanner
+        # shows it and a finished one still gets its move. The scanner gets the
+        # names now so its first scan covers them: ModelUpdater holds off on
+        # pending_completion until that scan.
+        left_in_staging: set[str] = (
+            staged_top_level_names(effective_local_path) if effective_local_path != local_path else set()
+        )
+        active_scanner = ActiveScanner(
+            effective_local_path,
+            lftp_temp_suffix=Constants.LFTP_TEMP_FILE_SUFFIX,
+            initial_files=sorted(left_in_staging),
+        )
         local_scanner = LocalScanner(local_path=local_path)
         remote_scanner = RemoteScanner(
             remote_address=self.__context.config.lftp.remote_address,  # type: ignore[arg-type]
@@ -270,6 +298,7 @@ class Controller:
             local_scan_process=local_scan_process,
             remote_scan_process=remote_scan_process,
             model_builder=model_builder,
+            pending_completion=left_in_staging,
         )
 
     def _configure_lftp(self, lftp: Lftp):
