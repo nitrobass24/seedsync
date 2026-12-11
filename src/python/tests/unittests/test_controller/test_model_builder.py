@@ -356,6 +356,35 @@ class TestModelBuilder(unittest.TestCase):
         model = self.model_builder.build_model()
         self.assertEqual(ModelFile.State.DELETED, model.get_file("a").state)
 
+    def test_persist_authority_waits_for_a_remote_listing(self):
+        """Before the first remote scan a missing remote size means "not
+        scanned yet", not "deleted remotely". A stopped partial left in
+        staging, seen by the active scanner after a restart, must not read
+        as Downloaded (and be moved) in that window."""
+        self.model_builder.clear()
+        self.model_builder.set_auto_delete_remote(False)
+        self.model_builder.set_active_files([SystemFile("a", 30, False)])
+        self.model_builder.set_downloaded_files({"a"})
+        self.assertEqual(ModelFile.State.DEFAULT, self.model_builder.build_model().get_file("a").state)
+
+        # Once a listing without "a" is in, persist authority applies
+        self.model_builder.set_remote_files([])
+        self.assertEqual(ModelFile.State.DOWNLOADED, self.model_builder.build_model().get_file("a").state)
+
+    def test_persist_authority_does_not_wait_for_rows_outside_staging(self):
+        """Only a download left in staging (an active file) waits for the
+        first remote listing. A persisted download in local_path reads as
+        Downloaded from startup, so the listing doesn't turn it from Default
+        to Downloaded, which would re-run auto-validate on every restart."""
+        self.model_builder.clear()
+        self.model_builder.set_auto_delete_remote(False)
+        self.model_builder.set_local_files([SystemFile("a", 30, False)])
+        self.model_builder.set_downloaded_files({"a"})
+        self.assertEqual(ModelFile.State.DOWNLOADED, self.model_builder.build_model().get_file("a").state)
+
+        self.model_builder.set_remote_files([SystemFile("a", 30, False)])
+        self.assertEqual(ModelFile.State.DOWNLOADED, self.model_builder.build_model().get_file("a").state)
+
     def test_build_state_persist_with_auto_delete_remote(self):
         """Test persist authority behavior under different auto_delete_remote settings"""
 
@@ -370,6 +399,7 @@ class TestModelBuilder(unittest.TestCase):
         # auto_delete_remote=False, remote absent, local exists, persist → DOWNLOADED
         self.model_builder.clear()
         self.model_builder.set_auto_delete_remote(False)
+        self.model_builder.set_remote_files([])
         self.model_builder.set_local_files([SystemFile("a", 100, False)])
         self.model_builder.set_downloaded_files({"a"})
         model = self.model_builder.build_model()
@@ -378,6 +408,7 @@ class TestModelBuilder(unittest.TestCase):
         # auto_delete_remote=False, remote absent, local absent, persist → DELETED
         self.model_builder.clear()
         self.model_builder.set_auto_delete_remote(False)
+        self.model_builder.set_remote_files([])
         self.model_builder.set_downloaded_files({"a"})
         # Need at least one source for 'a' to appear in model — use lftp status
         self.model_builder.set_lftp_statuses(
@@ -390,6 +421,7 @@ class TestModelBuilder(unittest.TestCase):
         # Instead test: remote absent via local-only + persist
         self.model_builder.clear()
         self.model_builder.set_auto_delete_remote(False)
+        self.model_builder.set_remote_files([])
         self.model_builder.set_downloaded_files({"a"})
         # File must exist in some source to appear in model
         # If remote_size=None and local_size=None but file in lftp status:
@@ -412,6 +444,7 @@ class TestModelBuilder(unittest.TestCase):
         # auto_delete_remote=True, remote absent, local exists, persist → DOWNLOADED
         self.model_builder.clear()
         self.model_builder.set_auto_delete_remote(True)
+        self.model_builder.set_remote_files([])
         self.model_builder.set_local_files([SystemFile("a", 100, False)])
         self.model_builder.set_downloaded_files({"a"})
         model = self.model_builder.build_model()
@@ -426,6 +459,7 @@ class TestModelBuilder(unittest.TestCase):
         # auto_delete_remote=True, remote exists, local absent, persist → DEFAULT (re-downloadable)
         self.model_builder.clear()
         self.model_builder.set_auto_delete_remote(True)
+        self.model_builder.set_remote_files([])
         self.model_builder.set_remote_files([SystemFile("a", 100, False)])
         self.model_builder.set_downloaded_files({"a"})
         model = self.model_builder.build_model()
@@ -2102,3 +2136,127 @@ class TestSharedLocalDeduplication(unittest.TestCase):
         self.assertEqual(2, len(files))
         pair_ids = {f.pair_id for f in files}
         self.assertEqual({"pairA", "pairB"}, pair_ids)
+
+
+class TestModelBuilderNestedNavigation(unittest.TestCase):
+    """Nested standalone lftp jobs (name contains '/') must route to the
+    matching child in the tree, not create a spurious duplicate top-level
+    entry - and must roll a nested directory job up to Downloaded once its
+    subtree finishes, mirroring the existing root-level rollup."""
+
+    def setUp(self):
+        logger = logging.getLogger(TestModelBuilderNestedNavigation.__name__)
+        logger.addHandler(logging.NullHandler())
+        self.model_builder = ModelBuilder()
+        self.model_builder.set_base_logger(logger)
+
+    def test_nested_file_job_routes_to_child_not_duplicate_top_level(self):
+        r_top = SystemFile("Top", 1000, True)
+        r_leaf = SystemFile("leaf.rar", 1000, False)
+        r_top.add_child(r_leaf)
+        self.model_builder.set_remote_files([r_top])
+
+        nested_status = LftpJobStatus(0, LftpJobStatus.Type.PGET, LftpJobStatus.State.RUNNING, "Top/leaf.rar", "")
+        nested_status.total_transfer_state = LftpJobStatus.TransferState(500, 1000, 50, 100, 5)
+        self.model_builder.set_lftp_statuses([nested_status])
+
+        model = self.model_builder.build_model()
+
+        self.assertEqual({"Top"}, model.get_file_names())
+        leaf = next(c for c in model.get_file("Top").get_children() if c.name == "leaf.rar")
+        self.assertEqual(ModelFile.State.DOWNLOADING, leaf.state)
+        self.assertEqual(100, leaf.downloading_speed)
+        self.assertEqual(5, leaf.eta)
+
+    def test_nested_active_child_leaves_top_level_own_state_default(self):
+        """A top-level folder's own state must stay Default while only a
+        nested descendant is independently downloading - the frontend's
+        "nested downloading" indicator relies on this to never coexist with
+        the folder's own state being active."""
+        r_top = SystemFile("Top", 1000, True)
+        r_leaf = SystemFile("leaf.rar", 1000, False)
+        r_top.add_child(r_leaf)
+        self.model_builder.set_remote_files([r_top])
+
+        nested_status = LftpJobStatus(0, LftpJobStatus.Type.PGET, LftpJobStatus.State.RUNNING, "Top/leaf.rar", "")
+        self.model_builder.set_lftp_statuses([nested_status])
+
+        model = self.model_builder.build_model()
+
+        self.assertEqual(ModelFile.State.DEFAULT, model.get_file("Top").state)
+
+    def test_nested_queued_file_job(self):
+        r_top = SystemFile("Top", 1000, True)
+        r_leaf = SystemFile("leaf.rar", 1000, False)
+        r_top.add_child(r_leaf)
+        self.model_builder.set_remote_files([r_top])
+
+        nested_status = LftpJobStatus(0, LftpJobStatus.Type.PGET, LftpJobStatus.State.QUEUED, "Top/leaf.rar", "")
+        self.model_builder.set_lftp_statuses([nested_status])
+
+        model = self.model_builder.build_model()
+
+        leaf = next(c for c in model.get_file("Top").get_children() if c.name == "leaf.rar")
+        self.assertEqual(ModelFile.State.QUEUED, leaf.state)
+
+    def test_nested_dir_job_rolls_up_to_downloaded(self):
+        r_top = SystemFile("Top", 2000, True)
+        r_sub = SystemFile("Sub", 1000, True)
+        r_leaf = SystemFile("leaf.rar", 1000, False)
+        r_sub.add_child(r_leaf)
+        r_top.add_child(r_sub)
+
+        l_top = SystemFile("Top", 1000, True)
+        l_sub = SystemFile("Sub", 1000, True)
+        l_leaf = SystemFile("leaf.rar", 1000, False)
+        l_sub.add_child(l_leaf)
+        l_top.add_child(l_sub)
+
+        self.model_builder.set_remote_files([r_top])
+        self.model_builder.set_local_files([l_top])
+
+        # Standalone job on the nested dir itself; its lone child is already
+        # fully downloaded, so finalize should roll Sub up to Downloaded.
+        nested_status = LftpJobStatus(0, LftpJobStatus.Type.MIRROR, LftpJobStatus.State.RUNNING, "Top/Sub", "")
+        self.model_builder.set_lftp_statuses([nested_status])
+
+        model = self.model_builder.build_model()
+
+        sub = next(c for c in model.get_file("Top").get_children() if c.name == "Sub")
+        self.assertEqual(ModelFile.State.DOWNLOADED, sub.state)
+
+    def test_nested_dir_job_stays_downloading_when_incomplete(self):
+        r_top = SystemFile("Top", 2000, True)
+        r_sub = SystemFile("Sub", 1000, True)
+        r_leaf = SystemFile("leaf.rar", 1000, False)
+        r_sub.add_child(r_leaf)
+        r_top.add_child(r_sub)
+
+        self.model_builder.set_remote_files([r_top])
+        # No local files at all - leaf isn't downloaded yet.
+
+        nested_status = LftpJobStatus(0, LftpJobStatus.Type.MIRROR, LftpJobStatus.State.RUNNING, "Top/Sub", "")
+        self.model_builder.set_lftp_statuses([nested_status])
+
+        model = self.model_builder.build_model()
+
+        sub = next(c for c in model.get_file("Top").get_children() if c.name == "Sub")
+        self.assertEqual(ModelFile.State.DOWNLOADING, sub.state)
+
+    def test_nested_status_never_creates_a_phantom_top_level_entry(self):
+        """A '/'-containing status name is always routed to its nested child,
+        even with nested navigation off (e.g. a nested job still running
+        after the toggle was turned off), never added as a top-level entry."""
+        r_top = SystemFile("Top", 1000, True)
+        r_leaf = SystemFile("leaf.rar", 1000, False)
+        r_top.add_child(r_leaf)
+        self.model_builder.set_remote_files([r_top])
+
+        nested_status = LftpJobStatus(0, LftpJobStatus.Type.PGET, LftpJobStatus.State.RUNNING, "Top/leaf.rar", "")
+        self.model_builder.set_lftp_statuses([nested_status])
+
+        model = self.model_builder.build_model()
+
+        self.assertEqual({"Top"}, model.get_file_names())
+        leaf = next(c for c in model.get_file("Top").get_children() if c.name == "leaf.rar")
+        self.assertEqual(ModelFile.State.DOWNLOADING, leaf.state)

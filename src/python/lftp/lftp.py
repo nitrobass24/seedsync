@@ -12,7 +12,7 @@ from typing import Any
 import pexpect
 
 # my libs
-from common import AppError
+from common import AppError, Constants
 
 from .job_status_parser import (
     LftpJobStatus,
@@ -113,6 +113,8 @@ class Lftp:
         self.__timeout = 10  # in seconds
         self.__consecutive_status_errors = 0
         self.__consecutive_timeouts = 0
+        # Set by __run_command: its "" on a timeout reads the same as no output
+        self.__last_command_timed_out = False
         self.__settings_cache: dict[str, str] = {}
 
         self.__log_command_output = False
@@ -261,6 +263,7 @@ class Lftp:
 
     def set_base_remote_dir_path(self, base_remote_dir_path: str):
         self.__base_remote_dir_path = base_remote_dir_path
+        self.__job_status_parser.set_base_remote_dir_path(base_remote_dir_path)
 
     def set_base_local_dir_path(self, base_local_dir_path: str):
         self.__base_local_dir_path = base_local_dir_path
@@ -288,6 +291,7 @@ class Lftp:
             self.__process.expect(self.__expect_pattern, timeout=self.__timeout)
         except pexpect.exceptions.TIMEOUT:
             timed_out = True
+        self.__last_command_timed_out = timed_out
 
         if timed_out:
             self.__consecutive_timeouts += 1
@@ -324,6 +328,8 @@ class Lftp:
             except pexpect.exceptions.TIMEOUT:
                 self.logger.warning("Lftp timeout while consuming error output")
                 self.__pending_error = redact_credentials(error_out)
+                # Same as the first-read timeout: empty output must not parse as "no jobs"
+                self.__last_command_timed_out = True
                 return ""
             before = self.__process.before
             assert isinstance(before, bytes)
@@ -576,12 +582,15 @@ class Lftp:
     def status(self) -> list[LftpJobStatus] | None:
         """
         Return a status list of queued and running jobs.
-        Returns None when the status output could not be parsed, so callers
+        Returns None when the status output timed out or could not be parsed, so callers
         can distinguish "no jobs" from "parse failed" and avoid false
         completion signals.
         :return:
         """
         out = self.__run_command("jobs -v")  # type: ignore[arg-type]
+        if self.__last_command_timed_out:
+            # Empty output here isn't "no jobs"; it would read as every job finished
+            return None
         try:
             statuses = self.__job_status_parser.parse(out)
             self.__consecutive_status_errors = 0
@@ -615,19 +624,40 @@ class Lftp:
         if is_dir and exclude_patterns:
             exclude_flags = " ".join(f'--exclude-glob "{escape(p)}"' for p in exclude_patterns)
 
-        parts = [
-            "queue",
-            "'",
-            "pget" if not is_dir else "mirror",
-            "-c",
-        ]
+        # `name` may be a nested relative path (e.g. "TopDir/leaf.rar") when
+        # queuing an item inside a folder independently of its parent (nested
+        # navigation). Both pget's `-o dir/` and mirror's target dir key off
+        # only the LAST path component of the source - the destination
+        # directory itself was never derived from name's parent, so a nested
+        # item landed directly under the pair's flat local root instead of
+        # mirroring the remote nesting. Reproduce the nested parent
+        # directory locally; pget (unlike mirror) doesn't create it itself.
+        rel_dir = os.path.dirname(name)
+        dest_dir = os.path.join(self.__base_local_dir_path, rel_dir) if rel_dir else self.__base_local_dir_path
+        if rel_dir:
+            try:
+                os.makedirs(dest_dir, exist_ok=True)
+            except OSError as e:
+                raise LftpError(f"Cannot create local directory '{dest_dir}': {e}") from e
+
+        # Continue (-c) only when there is something to continue. On a fresh
+        # file, `pget -c` skips lftp's immediate .lftp-pget-status write (the
+        # first save waits out pget:save-status, 10s). A Stop in that window
+        # leaves a sparse file with no status, and the next `pget -c` resumes
+        # at its apparent end without ever filling the holes (#827).
+        local_file = os.path.join(dest_dir, os.path.basename(name))
+        resume = is_dir or any(os.path.exists(p) for p in (local_file, local_file + Constants.LFTP_TEMP_FILE_SUFFIX))
+
+        parts = ["queue", "'", "pget" if not is_dir else "mirror"]
+        if resume:
+            parts.append("-c")
         if exclude_flags:
             parts.append(exclude_flags)
         parts.extend(
             [
                 f'"{escape(self.__base_remote_dir_path)}/{escape(name)}"',
                 "-o" if not is_dir else "",
-                f'"{escape(self.__base_local_dir_path)}/"',
+                f'"{escape(dest_dir)}/"',
                 "'",
             ]
         )
@@ -640,13 +670,14 @@ class Lftp:
         Kill a queued or running job
         :param name:
         :return: True if job of given name was found, False otherwise
+        :raises LftpError: if the job list couldn't be read, so it's unknown
+                           whether the job exists
         """
         # look for this name in the status list
         job_to_kill = None
         statuses = self.status()
         if statuses is None:
-            self.logger.debug(f"Kill failed - status unavailable for job '{name}'")
-            return False
+            raise LftpError(f"lftp status unavailable, cannot stop '{name}'; try again")
         for status in statuses:
             if status.name == name:
                 job_to_kill = status
