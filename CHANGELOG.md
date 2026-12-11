@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.3.0] - 2026-12-10
+
+### Added
+
+- **Nested folder navigation** - With **Settings → Other Settings → Enable nested folder navigation** on (default off), folders in the file list expand in place, and nested files and folders can be queued, stopped, and deleted locally or remotely on their own. Bulk select has tri-state parents, and sorting applies inside each folder. A folder with an active nested job shows "Nested Files Downloading" and offers "Stop Nested Downloads". Queue, delete and cleanup are refused where they would race an active job. Not supported for nested items yet: Extract, Validate, and Queue while staging is on. New config key `controller.enable_nested_navigation`. Contributed by @JAAdventurer. (#789)
+
+### Changed
+
+- **Stop reports a failure when there is nothing to stop** - If lftp has no job with that name, Stop now returns "no independent download job to stop" instead of reporting success without doing anything. Applies to everyone, including top-level files with nested navigation off. (#789)
+- **Fresh single-file downloads preallocate their full size** - A new single-file download is queued as `pget` without `-c`, so lftp reserves the whole file up front, as directory downloads already did. A stopped partial therefore takes its full size on disk until it is resumed or deleted. (#827, #840)
+- **Docs** - SSH key setup now recommends the read-only key-file mount everywhere, and says that only the private key is needed and that a read-only key must already have the right ownership and `600` on the host. (#830, #837)
+- **Dependency updates** - Angular 22.3 group (#821, #832, #849), Bootstrap 5.3.9 (#823), ESLint 10.16 (#836, #850), typescript-eslint 8.74 (#822, #834, #839), angular-eslint 22.8 (#833), jsdom 31.0.1 (#835), minimatch (#851), cross-spawn (#842, #844), soupsieve 4.0 (#820), Docusaurus transitive bumps (#841, #843, #845, #846), astral-sh/setup-uv 10.4.2 (#831, #847), softprops/action-gh-release 3.0.5 (#848).
+
+### Fixed
+
+- **Corrupt file after Stop and resume** - Stopping a new single-file download within about 10 seconds and resuming it could produce a full-size file with wrong content, reported as Downloaded. lftp skips its first `.lftp-pget-status` write when `pget` runs with `-c`, so the resume started at the sparse file's apparent end and never filled the holes. `-c` is now only passed when a local file already exists. Partials stopped on an earlier version are not repaired: delete them locally and re-queue. (#827, #840)
+- **Container failed to start with a read-only SSH key** - The entrypoint's `chown` on `~/.ssh` aborted startup when the key file or the `.ssh` directory was mounted `:ro`, which is the mount the README recommends. Read-only content is now left as mounted, with a note in the log. (#830, #837)
+- **Downloads left in staging were lost after a restart** - With staging on, a finished but unmoved top-level download showed as Deleted and was never moved, and a stopped partial showed no local size. Both are now picked up again from the staging directory at startup, and a move cut short after extract or validate is completed. Contributed by @JAAdventurer. (#826)
+- **`UMASK` not applied to single-file moves** - With staging on, a moved single file kept lftp's default mode instead of `0666 & ~UMASK`. (#811, #825)
+- **Timed-out lftp status treated as "no jobs"** - A timed-out `jobs -v` made every running download look finished for that cycle, so it was logged as completed and recorded as downloaded. A timeout now counts as status unavailable. (#825)
+- **lftp temp files shown as a second row** - A download no longer appears a second time as a local-only `<name>.lftp` row when "use temp file" is turned on without a restart. (#789)
+- **In-progress size of a single-connection download** - It now shows its real local size instead of 0. (#789)
+
 ## [1.2.1] - 2026-11-09
 
 ### Fixed
