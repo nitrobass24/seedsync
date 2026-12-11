@@ -226,6 +226,14 @@ describe('view-file-capabilities', () => {
       expect(caps.isRemotelyDeletable).toBe(false);
     });
 
+    it('blocks extract on a folder with a downloading descendant', () => {
+      const caps = deriveCapabilities(ViewFileStatus.DOWNLOADED, 100, 100, 100, 100, {
+        ...base,
+        hasDownloadingDescendant: true,
+      });
+      expect(caps.isExtractable).toBe(false);
+    });
+
     it('never offers extract or validate on a nested row', () => {
       const caps = deriveCapabilities(ViewFileStatus.DOWNLOADED, 100, 0, 100, null, { ...base, isTopLevel: false });
       expect(caps.isExtractable).toBe(false);
