@@ -1270,6 +1270,27 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         self.assertEqual([], calls)
         pipeline._extract_process.extract.assert_called_once()
 
+    def test_extract_is_refused_while_a_nested_download_is_active(self):
+        """Extraction overwrites files in the folder, so it must not run while
+        a nested job is writing there."""
+        pc = self._make_pair_context("pair-1")
+        pipeline = self._make_pipeline([pc], nested_enabled=True)
+
+        top = ModelFile("Top", True)
+        top.state = ModelFile.State.DEFAULT
+        top.local_size = 100
+        leaf = ModelFile("b", False)
+        leaf.state = ModelFile.State.DOWNLOADING
+        top.add_child(leaf)
+        command = Command(Command.Action.EXTRACT, "Top", pair_id="pair-1")
+        calls, notify = self._make_notify()
+
+        result = pipeline._handle_extract(command, top, pc, notify)
+
+        self.assertFalse(result)
+        self.assertEqual(1, len(calls))
+        pipeline._extract_process.extract.assert_not_called()
+
     # --- step(): end-to-end resolution ---
 
     def test_step_nested_queue_end_to_end(self):

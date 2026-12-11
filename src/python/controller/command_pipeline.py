@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections import deque
 from collections.abc import Callable, Iterator
 from queue import Queue
 
@@ -234,9 +235,9 @@ class CommandPipeline:
         via the same lftp job.
         """
         active_states = (ModelFile.State.QUEUED, ModelFile.State.DOWNLOADING)
-        frontier = list(file.get_children())
+        frontier = deque(file.get_children())
         while frontier:
-            descendant = frontier.pop(0)
+            descendant = frontier.popleft()
             if descendant.state in active_states:
                 yield descendant
             else:
@@ -360,6 +361,11 @@ class CommandPipeline:
             ModelFile.State.CORRUPT,
         ):
             _notify_failure(command, f"File '{command.filename}' in state {file.state!s} cannot be extracted")
+            return False
+        # Extraction overwrites files in the folder a nested job is writing to
+        conflict = self._find_active_job_conflict(file)
+        if conflict is not None:
+            _notify_failure(command, conflict)
             return False
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")

@@ -212,6 +212,9 @@ class LftpJobStatusParser:
         normalized = os.path.normpath(remote)
         if self.__base_remote_dir_path:
             base = os.path.normpath(self.__base_remote_dir_path)
+            if base == os.curdir and not os.path.isabs(normalized):
+                # normpath already dropped the "./", so there's no prefix left to strip
+                return normalized
             prefix = base + os.sep
             if normalized.startswith(prefix):
                 return normalized[len(prefix) :]
