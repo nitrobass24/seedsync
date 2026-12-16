@@ -1291,6 +1291,40 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         self.assertEqual(1, len(calls))
         pipeline._extract_process.extract.assert_not_called()
 
+    def test_step_refuses_a_parent_queue_after_a_nested_queue_in_the_same_step(self):
+        """The model doesn't show a job as active until the next update, so a
+        parent Queue drained in the same step must still see the child's."""
+        pc = self._make_pair_context("pair-1")
+        pipeline = self._make_pipeline([pc], nested_enabled=True)
+        pipeline._context.config.general.exclude_patterns = ""
+
+        top = ModelFile("Top", True)
+        top.remote_size = 200
+        leaf = ModelFile("leaf.rar", False)
+        leaf.remote_size = 100
+        top.add_child(leaf)
+        pipeline._registry.resolve_full_path.return_value = leaf
+        pipeline._registry.get_file.return_value = top
+
+        callbacks = []
+        for name in ("Top/leaf.rar", "Top"):
+            command = Command(Command.Action.QUEUE, name, pair_id="pair-1")
+            callbacks.append(MagicMock())
+            command.add_callback(callbacks[-1])
+            pipeline.queue(command)
+
+        pipeline.step()
+
+        pc.lftp.queue.assert_called_once_with("Top/leaf.rar", False, exclude_patterns=[])
+        callbacks[0].on_success.assert_called_once()
+        callbacks[1].on_failure.assert_called_once()
+
+        # The claim only lasts for one step; afterwards the model is the authority.
+        retry = Command(Command.Action.QUEUE, "Top", pair_id="pair-1")
+        pipeline.queue(retry)
+        pipeline.step()
+        self.assertEqual(2, pc.lftp.queue.call_count)
+
     # --- step(): end-to-end resolution ---
 
     def test_step_nested_queue_end_to_end(self):
