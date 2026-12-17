@@ -3,13 +3,13 @@ import {
   ViewChild, ElementRef, input, output, inject
 } from '@angular/core';
 import { AsyncPipe, DatePipe } from '@angular/common';
+import { TranslocoDirective } from '@jsverse/transloco';
 
 import { ViewFile, ViewFileStatus } from '../../models/view-file';
 import { ViewFileOptions } from '../../models/view-file-options';
 import { FileAction, FILE_ACTIONS } from '../../models/file-action';
 import { FileSizePipe } from '../../common/file-size.pipe';
 import { EtaPipe } from '../../common/eta.pipe';
-import { CapitalizePipe } from '../../common/capitalize.pipe';
 import { ClickStopPropagationDirective } from '../../common/click-stop-propagation.directive';
 import { DoubleClickConfirm } from '../../common/double-click-confirm';
 
@@ -48,7 +48,7 @@ export interface FileCleanupEvent {
     DatePipe,
     FileSizePipe,
     EtaPipe,
-    CapitalizePipe,
+    TranslocoDirective,
     ClickStopPropagationDirective,
   ],
   templateUrl: './file.component.html',

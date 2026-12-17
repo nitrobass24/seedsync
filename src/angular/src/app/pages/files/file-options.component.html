@@ -4,7 +4,7 @@
     <div id="filter-search">
         <img src="assets/icons/search.svg" alt="" aria-hidden="true" />
         <div class="input-group">
-            <input class="form-control" placeholder="Filter by name..." type="search"
+            <input class="form-control" [placeholder]="'options.filterByName' | transloco" type="search"
                    [ngModel]="(options | async)?.nameFilter"
                    (ngModelChange)="onFilterByName($event)">
         </div>
@@ -15,50 +15,50 @@
                 type="button"
                 data-bs-toggle="dropdown">
             <div class="title">
-                Status:
+                {{ 'options.status' | transloco }}
             </div>
             <div class="selection">
                 <!-- these divs only show the selected option -->
                 @if ((options | async)?.selectedStatusFilter === null || (options | async)?.selectedStatusFilter === undefined) {
                     <div class="sel-item" id="sel-item-all">
                         <div class="icon"></div>
-                        <span class="text">All</span>
+                        <span class="text">{{ 'options.all' | transloco }}</span>
                     </div>
                 }
                 @if ((options | async)?.selectedStatusFilter === ViewFileStatus.EXTRACTED) {
                     <div class="sel-item">
                         <div class="icon"><img src="assets/icons/extracted.svg" class="extracted" alt="" aria-hidden="true" /></div>
-                        <span class="text">Extracted</span>
+                        <span class="text">{{ 'status.extracted' | transloco }}</span>
                     </div>
                 }
                 @if ((options | async)?.selectedStatusFilter === ViewFileStatus.EXTRACTING) {
                     <div class="sel-item">
                         <div class="icon"><img src="assets/icons/extracting.svg" class="extracting" alt="" aria-hidden="true" /></div>
-                        <span class="text">Extracting</span>
+                        <span class="text">{{ 'status.extracting' | transloco }}</span>
                     </div>
                 }
                 @if ((options | async)?.selectedStatusFilter === ViewFileStatus.DOWNLOADED) {
                     <div class="sel-item">
                         <div class="icon"><img src="assets/icons/downloaded.svg" class="downloaded" alt="" aria-hidden="true" /></div>
-                        <span class="text">Downloaded</span>
+                        <span class="text">{{ 'status.downloaded' | transloco }}</span>
                     </div>
                 }
                 @if ((options | async)?.selectedStatusFilter === ViewFileStatus.DOWNLOADING) {
                     <div class="sel-item">
                         <div class="icon"><img src="assets/icons/downloading.svg" class="downloading" alt="" aria-hidden="true" /></div>
-                        <span class="text">Downloading</span>
+                        <span class="text">{{ 'status.downloading' | transloco }}</span>
                     </div>
                 }
                 @if ((options | async)?.selectedStatusFilter === ViewFileStatus.QUEUED) {
                     <div class="sel-item">
                         <div class="icon"><img src="assets/icons/queued.svg" class="queued" alt="" aria-hidden="true" /></div>
-                        <span class="text">Queued</span>
+                        <span class="text">{{ 'status.queued' | transloco }}</span>
                     </div>
                 }
                 @if ((options | async)?.selectedStatusFilter === ViewFileStatus.STOPPED) {
                     <div class="sel-item">
                         <div class="icon"><img src="assets/icons/stopped.svg" class="stopped" alt="" aria-hidden="true" /></div>
-                        <span class="text">Stopped</span>
+                        <span class="text">{{ 'status.stopped' | transloco }}</span>
                     </div>
                 }
             </div>
@@ -68,7 +68,7 @@
                  [class.active]="(options | async)?.selectedStatusFilter === null || (options | async)?.selectedStatusFilter === undefined"
                  (click)="onFilterByStatus(null)">
                 <div class="icon"></div>
-                <span class="text">All</span>
+                <span class="text">{{ 'options.all' | transloco }}</span>
             </button>
             <button type="button" class="dropdown-item"
                  [class.active]="(options | async)?.selectedStatusFilter === ViewFileStatus.EXTRACTED"
@@ -76,7 +76,7 @@
                  [disabled]="!isExtractedStatusEnabled"
                  (click)="onFilterByStatus(ViewFileStatus.EXTRACTED)">
                 <div class="icon"><img src="assets/icons/extracted.svg" class="extracted" alt="" aria-hidden="true" /></div>
-                <span class="text">Extracted</span>
+                <span class="text">{{ 'status.extracted' | transloco }}</span>
             </button>
             <button type="button" class="dropdown-item"
                  [class.active]="(options | async)?.selectedStatusFilter === ViewFileStatus.EXTRACTING"
@@ -84,7 +84,7 @@
                  [disabled]="!isExtractingStatusEnabled"
                  (click)="onFilterByStatus(ViewFileStatus.EXTRACTING)">
                 <div class="icon"><img src="assets/icons/extracting.svg" class="extracting" alt="" aria-hidden="true" /></div>
-                <span class="text">Extracting</span>
+                <span class="text">{{ 'status.extracting' | transloco }}</span>
             </button>
             <button type="button" class="dropdown-item"
                  [class.active]="(options | async)?.selectedStatusFilter === ViewFileStatus.DOWNLOADED"
@@ -92,7 +92,7 @@
                  [disabled]="!isDownloadedStatusEnabled"
                  (click)="onFilterByStatus(ViewFileStatus.DOWNLOADED)">
                 <div class="icon"><img src="assets/icons/downloaded.svg" class="downloaded" alt="" aria-hidden="true" /></div>
-                <span class="text">Downloaded</span>
+                <span class="text">{{ 'status.downloaded' | transloco }}</span>
             </button>
             <button type="button" class="dropdown-item"
                  [class.active]="(options | async)?.selectedStatusFilter === ViewFileStatus.DOWNLOADING"
@@ -100,7 +100,7 @@
                  [disabled]="!isDownloadingStatusEnabled"
                  (click)="onFilterByStatus(ViewFileStatus.DOWNLOADING)">
                 <div class="icon"><img src="assets/icons/downloading.svg" class="downloading" alt="" aria-hidden="true" /></div>
-                <span class="text">Downloading</span>
+                <span class="text">{{ 'status.downloading' | transloco }}</span>
             </button>
             <button type="button" class="dropdown-item"
                  [class.active]="(options | async)?.selectedStatusFilter === ViewFileStatus.QUEUED"
@@ -108,7 +108,7 @@
                  [disabled]="!isQueuedStatusEnabled"
                  (click)="onFilterByStatus(ViewFileStatus.QUEUED)">
                 <div class="icon"><img src="assets/icons/queued.svg" class="queued" alt="" aria-hidden="true" /></div>
-                <span class="text">Queued</span>
+                <span class="text">{{ 'status.queued' | transloco }}</span>
             </button>
             <button type="button" class="dropdown-item"
                  [class.active]="(options | async)?.selectedStatusFilter === ViewFileStatus.STOPPED"
@@ -116,7 +116,7 @@
                  [disabled]="!isStoppedStatusEnabled"
                  (click)="onFilterByStatus(ViewFileStatus.STOPPED)">
                 <div class="icon"><img src="assets/icons/stopped.svg" class="stopped" alt="" aria-hidden="true" /></div>
-                <span class="text">Stopped</span>
+                <span class="text">{{ 'status.stopped' | transloco }}</span>
             </button>
         </div>
     </div>
@@ -126,38 +126,38 @@
                 type="button"
                 data-bs-toggle="dropdown">
             <div class="title">
-                Sort:
+                {{ 'options.sort' | transloco }}
             </div>
             <div class="selection">
                 <!-- these divs only show the selected option -->
                 @if ((options | async)?.sortMethod === SortMethod.STATUS) {
                     <div class="sel-item">
                         <div class="icon"><img src="assets/icons/states.svg" class="states" alt="" aria-hidden="true" /></div>
-                        <span class="text">Status</span>
+                        <span class="text">{{ 'options.sortStatus' | transloco }}</span>
                     </div>
                 }
                 @if ((options | async)?.sortMethod === SortMethod.NAME_ASC) {
                     <div class="sel-item">
                         <div class="icon"><img src="assets/icons/sort-asc.svg" class="sort-asc" alt="" aria-hidden="true" /></div>
-                        <span class="text">Name A&#8594;Z</span>
+                        <span class="text">{{ 'options.sortNameAsc' | transloco }}</span>
                     </div>
                 }
                 @if ((options | async)?.sortMethod === SortMethod.NAME_DESC) {
                     <div class="sel-item">
                         <div class="icon"><img src="assets/icons/sort-desc.svg" class="sort-desc" alt="" aria-hidden="true" /></div>
-                        <span class="text">Name Z&#8594;A</span>
+                        <span class="text">{{ 'options.sortNameDesc' | transloco }}</span>
                     </div>
                 }
                 @if ((options | async)?.sortMethod === SortMethod.SIZE_ASC) {
                     <div class="sel-item">
                         <div class="icon"><img src="assets/icons/sort-asc.svg" class="sort-asc" alt="" aria-hidden="true" /></div>
-                        <span class="text">Size S&#8594;L</span>
+                        <span class="text">{{ 'options.sortSizeAsc' | transloco }}</span>
                     </div>
                 }
                 @if ((options | async)?.sortMethod === SortMethod.SIZE_DESC) {
                     <div class="sel-item">
                         <div class="icon"><img src="assets/icons/sort-desc.svg" class="sort-desc" alt="" aria-hidden="true" /></div>
-                        <span class="text">Size L&#8594;S</span>
+                        <span class="text">{{ 'options.sortSizeDesc' | transloco }}</span>
                     </div>
                 }
             </div>
@@ -167,31 +167,31 @@
                  [class.active]="(options | async)?.sortMethod === SortMethod.STATUS"
                  (click)="onSort(SortMethod.STATUS)">
                 <div class="icon"><img src="assets/icons/states.svg" class="states" alt="" aria-hidden="true" /></div>
-                <span class="text">Status</span>
+                <span class="text">{{ 'options.sortStatus' | transloco }}</span>
             </button>
             <button type="button" class="dropdown-item"
                  [class.active]="(options | async)?.sortMethod === SortMethod.NAME_ASC"
                  (click)="onSort(SortMethod.NAME_ASC)">
                 <div class="icon"><img src="assets/icons/sort-asc.svg" class="sort-asc" alt="" aria-hidden="true" /></div>
-                <span class="text">Name A&#8594;Z</span>
+                <span class="text">{{ 'options.sortNameAsc' | transloco }}</span>
             </button>
             <button type="button" class="dropdown-item"
                  [class.active]="(options | async)?.sortMethod === SortMethod.NAME_DESC"
                  (click)="onSort(SortMethod.NAME_DESC)">
                 <div class="icon"><img src="assets/icons/sort-desc.svg" class="sort-desc" alt="" aria-hidden="true" /></div>
-                <span class="text">Name Z&#8594;A</span>
+                <span class="text">{{ 'options.sortNameDesc' | transloco }}</span>
             </button>
             <button type="button" class="dropdown-item"
                  [class.active]="(options | async)?.sortMethod === SortMethod.SIZE_ASC"
                  (click)="onSort(SortMethod.SIZE_ASC)">
                 <div class="icon"><img src="assets/icons/sort-asc.svg" class="sort-asc" alt="" aria-hidden="true" /></div>
-                <span class="text">Size S&#8594;L</span>
+                <span class="text">{{ 'options.sortSizeAsc' | transloco }}</span>
             </button>
             <button type="button" class="dropdown-item"
                  [class.active]="(options | async)?.sortMethod === SortMethod.SIZE_DESC"
                  (click)="onSort(SortMethod.SIZE_DESC)">
                 <div class="icon"><img src="assets/icons/sort-desc.svg" class="sort-desc" alt="" aria-hidden="true" /></div>
-                <span class="text">Size L&#8594;S</span>
+                <span class="text">{{ 'options.sortSizeDesc' | transloco }}</span>
             </button>
         </div>
     </div>
@@ -202,20 +202,20 @@
             [class.active]="(options | async)?.showDetails"
             (click)="onToggleShowDetails()">
         <div class="title">
-            Details:
+            {{ 'options.details' | transloco }}
         </div>
         <div class="selection">
             <!-- these divs only show the selected option -->
             @if ((options | async)?.showDetails) {
                 <div class="sel-item">
                     <div class="icon"></div>
-                    <span class="text">Show</span>
+                    <span class="text">{{ 'options.show' | transloco }}</span>
                 </div>
             }
             @if (!(options | async)?.showDetails) {
                 <div class="sel-item">
                     <div class="icon"></div>
-                    <span class="text">Hide</span>
+                    <span class="text">{{ 'options.hide' | transloco }}</span>
                 </div>
             }
         </div>
@@ -225,7 +225,7 @@
         <button id="pin-filter"
                 type="button"
                 class="btn btn-primary"
-                aria-label="Show only pinned files"
+                [attr.aria-label]="'options.pin' | transloco"
                 [attr.aria-pressed]="!!(options | async)?.pinFilter"
                 [class.active]="(options | async)?.pinFilter"
                 (click)="onTogglePinFilter()">

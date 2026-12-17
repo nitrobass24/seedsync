@@ -14,6 +14,7 @@ import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { AsyncPipe, NgTemplateOutlet } from '@angular/common';
 import { Observable, combineLatest, map } from 'rxjs';
 import { CdkVirtualScrollViewport, CdkFixedSizeVirtualScroll, CdkVirtualForOf } from '@angular/cdk/scrolling';
+import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 
 import { ViewFileService } from '../../services/files/view-file.service';
 import { WebReaction } from '../../services/utils/rest.service';
@@ -34,7 +35,7 @@ const MOBILE_FILE_LIST_QUERY = '(max-width: 600px)';
 @Component({
   selector: 'app-file-list',
   standalone: true,
-  imports: [AsyncPipe, NgTemplateOutlet, FileComponent, BulkActionBarComponent, CdkVirtualScrollViewport, CdkFixedSizeVirtualScroll, CdkVirtualForOf],
+  imports: [AsyncPipe, NgTemplateOutlet, FileComponent, BulkActionBarComponent, CdkVirtualScrollViewport, CdkFixedSizeVirtualScroll, CdkVirtualForOf, TranslocoPipe],
   templateUrl: './file-list.component.html',
   styleUrls: ['./file-list.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush
@@ -45,6 +46,7 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
   private readonly logger = inject(LoggerService);
   private readonly viewFileService = inject(ViewFileService);
   private readonly viewFileOptionsService = inject(ViewFileOptionsService);
+  private readonly transloco = inject(TranslocoService);
   private readonly notifService = inject(NotificationService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly elRef = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -202,12 +204,12 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
     if (reaction.success) {
       this.logger.info(reaction.data);
     } else {
-      this.failAction(reaction.errorMessage ?? 'Action failed', event);
+      this.failAction(reaction.errorMessage ?? this.transloco.translate('action.failed'), event);
     }
   }
 
   private handleActionError(err: unknown, event: Pick<FileActionEvent, 'clearActiveAction'>): void {
-    this.failAction('Action failed', event);
+    this.failAction(this.transloco.translate('action.failed'), event);
     this.logger.error('Action failed:', err);
   }
 
@@ -258,7 +260,7 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
           this.logger.warn(`Bulk action: ${failures} of ${reactions.length} items failed`);
           this.notifService.show(createNotification(
             NotificationLevel.DANGER,
-            `${failures} of ${reactions.length} items failed`,
+            this.transloco.translate('action.bulkFailed', { failures, total: reactions.length }),
             true,
           ));
         }

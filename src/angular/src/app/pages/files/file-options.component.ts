@@ -1,6 +1,7 @@
 import { Component, ChangeDetectionStrategy, ChangeDetectorRef, OnInit, inject } from '@angular/core';
 import { AsyncPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { TranslocoPipe } from '@jsverse/transloco';
 import { Observable } from 'rxjs';
 
 import { ViewFileOptionsService } from '../../services/files/view-file-options.service';
@@ -12,7 +13,7 @@ import { DomService } from '../../services/utils/dom.service';
 @Component({
   selector: 'app-file-options',
   standalone: true,
-  imports: [AsyncPipe, FormsModule],
+  imports: [AsyncPipe, FormsModule, TranslocoPipe],
   templateUrl: './file-options.component.html',
   styleUrls: ['./file-options.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush
