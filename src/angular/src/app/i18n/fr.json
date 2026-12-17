@@ -40,7 +40,8 @@
     "confirm": "Confirmer ?",
     "clear": "Désélectionner",
     "failed": "L'action a échoué",
-    "bulkFailed": "Échec pour {{failures}} élément(s) sur {{total}}"
+    "bulkFailed": "Échec pour {{failures}} élément(s) sur {{total}}",
+    "fileNotFound": "Fichier « {{name}} » introuvable"
   },
   "files": {
     "filename": "Nom du fichier",
@@ -76,5 +77,364 @@
     "show": "Affichés",
     "hide": "Masqués",
     "pin": "Afficher uniquement les fichiers épinglés"
+  },
+  "setting": {
+    "lftp": {
+      "remote_address": {
+        "label": "Adresse du serveur"
+      },
+      "remote_username": {
+        "label": "Utilisateur du serveur"
+      },
+      "remote_password": {
+        "label": "Mot de passe du serveur",
+        "description": "Obligatoire, sauf si l'authentification par clé SSH est activée"
+      },
+      "use_ssh_key": {
+        "label": "Utiliser l'authentification par clé, sans mot de passe"
+      },
+      "remote_port": {
+        "label": "Port SSH distant"
+      },
+      "remote_path": {
+        "label": "Dossier du serveur",
+        "description": "Chemin de vos fichiers sur le serveur distant"
+      },
+      "local_path": {
+        "label": "Dossier local",
+        "description": "Les fichiers téléchargés sont placés ici"
+      },
+      "remote_path_to_scan_script": {
+        "label": "Chemin du script sur le serveur",
+        "description": "Emplacement où installer le script d'analyse sur le serveur distant"
+      },
+      "remote_python_path": {
+        "label": "Chemin de Python sur le serveur",
+        "description": "Chemin de Python 3 sur le serveur distant. Laissez vide pour utiliser « python3 » par défaut. À renseigner si votre seedbox a sa propre installation de Python (ex. « ~/python3/bin/python3 »)."
+      },
+      "protocol": {
+        "label": "Protocole de transfert",
+        "description": "SFTP (par défaut) ou FTPS pour le transfert des fichiers. FTPS peut être nettement plus rapide sur les liaisons à forte latence. La détection des fichiers passe toujours par SSH : l'accès SSH reste donc nécessaire, même avec FTPS."
+      },
+      "remote_ftp_port": {
+        "label": "Port FTP distant",
+        "description": "Port FTPS du serveur distant. Utilisé uniquement avec le protocole FTPS."
+      },
+      "ftp_ssl_verify_certificate": {
+        "label": "Vérifier le certificat FTPS",
+        "description": "Vérifie le certificat TLS du serveur distant avec FTPS. Désactivé par défaut, car beaucoup de seedbox utilisent des certificats auto-signés ou qui ne correspondent pas ; sans cette vérification, la connexion est chiffrée mais le serveur n'est pas authentifié."
+      },
+      "num_max_parallel_downloads": {
+        "label": "Téléchargements simultanés max.",
+        "description": "Nombre d'éléments téléchargés en parallèle.\n(cmd:queue-parallel)"
+      },
+      "num_max_total_connections": {
+        "label": "Connexions totales max.",
+        "description": "Nombre maximal de connexions. 0 pour illimité.\n(net:connection-limit)"
+      },
+      "num_max_connections_per_root_file": {
+        "label": "Connexions max. par fichier (fichier seul)",
+        "description": "Nombre de connexions pour télécharger un fichier seul.\n(pget:default-n)"
+      },
+      "num_max_connections_per_dir_file": {
+        "label": "Connexions max. par fichier (dossier)",
+        "description": "Nombre de connexions par fichier pour télécharger un dossier.\n(mirror:use-pget-n)"
+      },
+      "num_max_parallel_files_per_download": {
+        "label": "Fichiers simultanés max. (dossier)",
+        "description": "Nombre maximal de fichiers récupérés en parallèle pour un même dossier.\n(mirror:parallel-transfer-count)"
+      },
+      "use_temp_file": {
+        "label": "Renommer les fichiers incomplets ou en cours",
+        "description": "Les fichiers incomplets et en cours de téléchargement seront nommés *.lftp"
+      },
+      "net_limit_rate": {
+        "label": "Limite de débit",
+        "description": "Limite de vitesse de téléchargement. Suffixes acceptés : K, M (ex. 500K, 2M). 0 ou vide pour illimité.\n(net:limit-rate)"
+      },
+      "net_socket_buffer": {
+        "label": "Taille du tampon réseau",
+        "description": "Taille du tampon réseau (socket). Suffixes acceptés : K, M (ex. 8M, 16M). Une valeur plus grande améliore le débit sur les liaisons rapides.\n(net:socket-buffer)"
+      },
+      "pget_min_chunk_size": {
+        "label": "Taille min. des segments",
+        "description": "Taille minimale des segments pour le téléchargement parallèle des fichiers. Suffixes acceptés : K, M, G (ex. 100M).\n(pget:min-chunk-size)"
+      },
+      "mirror_parallel_directories": {
+        "label": "Dossiers en parallèle",
+        "description": "Télécharger le contenu des dossiers en parallèle plutôt que l'un après l'autre.\n(mirror:parallel-directories)"
+      },
+      "net_timeout": {
+        "label": "Délai d'attente réseau (s)",
+        "description": "Durée d'attente des opérations réseau, en secondes, avant abandon.\n(net:timeout)"
+      },
+      "net_max_retries": {
+        "label": "Tentatives max.",
+        "description": "Nombre maximal de nouvelles tentatives en cas d'erreur réseau. 0 pour illimité.\n(net:max-retries)"
+      },
+      "net_reconnect_interval_base": {
+        "label": "Délai de base avant reconnexion (s)",
+        "description": "Délai de base, en secondes, avant de se reconnecter après un échec.\n(net:reconnect-interval-base)"
+      },
+      "net_reconnect_interval_multiplier": {
+        "label": "Multiplicateur du délai de reconnexion",
+        "description": "Multiplicateur appliqué au délai de reconnexion après chaque échec consécutif.\n(net:reconnect-interval-multiplier)"
+      }
+    },
+    "general": {
+      "exclude_patterns": {
+        "label": "Motifs à exclure",
+        "description": "Motifs de fichiers à ignorer, séparés par des virgules (ex. « .*,*.nfo,*.txt »). Les fichiers distants correspondants seront masqués et jamais synchronisés."
+      },
+      "log_level": {
+        "label": "Niveau de journalisation",
+        "description": "Détermine quels messages sont enregistrés dans les journaux"
+      },
+      "verbose": {
+        "label": "Journalisation LFTP détaillée",
+        "description": "Enregistrer toute la sortie des commandes LFTP (le niveau de journalisation doit être DEBUG pour que les messages apparaissent)."
+      }
+    },
+    "controller": {
+      "interval_ms_remote_scan": {
+        "label": "Intervalle d'analyse distante (ms)",
+        "description": "Fréquence de recherche de nouveaux fichiers sur le serveur distant"
+      },
+      "interval_ms_local_scan": {
+        "label": "Intervalle d'analyse locale (ms)",
+        "description": "Fréquence d'analyse du dossier local"
+      },
+      "interval_ms_downloading_scan": {
+        "label": "Intervalle d'analyse des téléchargements (ms)",
+        "description": "Fréquence de mise à jour des téléchargements en cours"
+      },
+      "enable_nested_navigation": {
+        "label": "Activer la navigation dans les sous-dossiers",
+        "description": "Parcourir les sous-dossiers d'un dossier suivi et mettre en file, arrêter ou supprimer séparément les fichiers et dossiers qu'il contient. Ces éléments ne peuvent pas être mis en file quand le dossier temporaire est utilisé."
+      },
+      "use_staging": {
+        "label": "Utiliser un dossier temporaire",
+        "description": "Télécharger les fichiers dans un dossier temporaire avant de les déplacer vers leur emplacement final"
+      },
+      "staging_path": {
+        "label": "Chemin du dossier temporaire",
+        "description": "Dossier où les fichiers sont téléchargés avant d'être déplacés"
+      },
+      "use_local_path_as_extract_path": {
+        "label": "Extraire les archives dans le dossier des téléchargements"
+      },
+      "extract_path": {
+        "label": "Dossier d'extraction",
+        "description": "Si l'option ci-dessus est désactivée, les archives sont extraites dans ce dossier"
+      }
+    },
+    "web": {
+      "port": {
+        "label": "Port de l'interface web"
+      },
+      "api_key": {
+        "label": "Clé API",
+        "description": "Exiger cette clé pour accéder à l'API. Laissez vide pour désactiver."
+      }
+    },
+    "autoqueue": {
+      "enabled": {
+        "label": "Activer AutoQueue"
+      },
+      "patterns_only": {
+        "label": "Limiter aux motifs",
+        "description": "Mettre en file automatiquement les seuls fichiers qui correspondent à un motif"
+      },
+      "auto_extract": {
+        "label": "Activer l'extraction automatique",
+        "description": "Extraire automatiquement les fichiers"
+      },
+      "auto_delete_remote": {
+        "label": "Supprimer du serveur après le téléchargement",
+        "description": "Supprimer automatiquement les fichiers du serveur distant après un téléchargement réussi"
+      }
+    },
+    "logging": {
+      "log_format": {
+        "label": "Format des journaux",
+        "description": "Format de sortie des journaux"
+      }
+    },
+    "notifications": {
+      "webhook_url": {
+        "label": "URL du webhook",
+        "description": "URL HTTP(S) à laquelle envoyer les notifications (POST). Laissez vide pour désactiver."
+      },
+      "notify_on_download_start": {
+        "label": "Notifier au début d'un téléchargement"
+      },
+      "notify_on_download_complete": {
+        "label": "Notifier à la fin d'un téléchargement"
+      },
+      "notify_on_extraction_complete": {
+        "label": "Notifier à la fin d'une extraction"
+      },
+      "notify_on_extraction_failed": {
+        "label": "Notifier en cas d'échec d'une extraction"
+      },
+      "notify_on_delete_complete": {
+        "label": "Notifier à la fin d'une suppression"
+      },
+      "discord_webhook_url": {
+        "label": "URL du webhook Discord",
+        "description": "URL du webhook du salon Discord. Laissez vide pour désactiver."
+      },
+      "telegram_bot_token": {
+        "label": "Jeton du bot Telegram",
+        "description": "Jeton fourni par @BotFather. Laissez vide pour désactiver."
+      },
+      "telegram_chat_id": {
+        "label": "ID du chat Telegram",
+        "description": "Identifiant numérique du chat ou du canal où publier."
+      }
+    },
+    "validate": {
+      "xfer_verify": {
+        "label": "Vérifier pendant le transfert (recommandé)",
+        "description": "LFTP vérifie les sommes de contrôle pendant le transfert, avec l'algorithme de hachage ci-dessous. Indépendant de la vérification après téléchargement.\n(xfer:verify)"
+      },
+      "enabled": {
+        "label": "Activer la vérification après téléchargement",
+        "description": "Permet la vérification manuelle et automatique des fichiers téléchargés, en comparant les sommes de contrôle locales et distantes via SSH. Indisponible quand la suppression automatique sur le serveur est activée."
+      },
+      "auto_validate": {
+        "label": "Vérifier automatiquement après le téléchargement",
+        "description": "Vérifier automatiquement les fichiers à la fin du téléchargement. Nécessite la vérification après téléchargement ci-dessus."
+      },
+      "algorithm": {
+        "label": "Algorithme de hachage",
+        "description": "Algorithme utilisé pour la vérification pendant le transfert et après le téléchargement"
+      }
+    }
+  },
+  "section": {
+    "server": "Serveur",
+    "ftps": "Protocole de transfert",
+    "file-discovery": "Détection des fichiers",
+    "connections": "Connexions",
+    "other-settings": "Autres réglages",
+    "autoqueue": "AutoQueue",
+    "staging": "Dossier temporaire",
+    "advanced-lftp": "LFTP avancé",
+    "logging": "Journalisation",
+    "notifications": "Notifications",
+    "integrity-check": "Contrôle d'intégrité",
+    "extraction": "Extraction d'archives"
+  },
+  "settings": {
+    "overriddenByPairs": "Remplacé par les paires de dossiers dès qu'une paire est activée",
+    "ftpsOnly": "Activé uniquement si le protocole de transfert est FTPS",
+    "browseLocked": "Le bouton Parcourir reste désactivé tant que la connexion ne fonctionne pas. Utilisez « Tester la connexion » ci-dessus.",
+    "lockedOut": "Les tests de connexion sont bloqués après un échec d'identification, pour éviter que le serveur distant ne refuse les connexions suivantes. Modifiez les réglages de connexion ci-dessus ou cliquez sur Redémarrer ci-dessous pour réessayer.",
+    "testChannel": "Tester {{channel}}",
+    "notificationSent": "Notification envoyée",
+    "notificationFailed": "Échec de l'envoi de la notification"
+  },
+  "common": {
+    "enabled": "Activé",
+    "autoQueue": "File automatique",
+    "browse": "Parcourir…",
+    "save": "Enregistrer",
+    "cancel": "Annuler",
+    "edit": "Modifier",
+    "delete": "Supprimer",
+    "add": "+ Ajouter",
+    "name": "Nom",
+    "testing": "Test en cours...",
+    "testConnection": "Tester la connexion",
+    "connectionSuccessful": "Connexion réussie",
+    "connectionFailed": "Échec de la connexion"
+  },
+  "pairs": {
+    "title": "Paires de dossiers",
+    "namePlaceholder": "Ma paire",
+    "remotePath": "Chemin distant",
+    "localPath": "Chemin local",
+    "browseLocked": "Le bouton Parcourir reste désactivé tant que la connexion ne fonctionne pas. Utilisez « Tester la connexion » dans la section Serveur ci-dessus.",
+    "restartNote": "Redémarrez l'application après avoir modifié les paires de dossiers.",
+    "empty": "Aucune paire de dossiers configurée.",
+    "remote": "Distant :",
+    "local": "Local :",
+    "notify": "Notifier :",
+    "detach": "Détacher",
+    "noIntegration": "aucune — ajoutez d'abord une intégration",
+    "errorExists": "Une paire de dossiers porte déjà ce nom.",
+    "errorCreate": "Impossible de créer la paire de dossiers. Réessayez.",
+    "errorUpdate": "Impossible de modifier la paire de dossiers. Réessayez.",
+    "errorDelete": "Impossible de supprimer la paire de dossiers. Réessayez.",
+    "errorAttach": "Impossible d'associer l'intégration. Réessayez.",
+    "errorDetach": "Impossible de détacher l'intégration. Réessayez."
+  },
+  "picker": {
+    "choose": "Choisir un dossier",
+    "chooseLocal": "Choisir un dossier local",
+    "chooseServer": "Choisir un dossier du serveur",
+    "loading": "Chargement…",
+    "up": ".. (dossier parent)",
+    "empty": "Aucun sous-dossier",
+    "select": "Choisir ce dossier",
+    "failed": "Impossible d'afficher le dossier"
+  },
+  "integrations": {
+    "title": "Intégrations",
+    "type": "Type",
+    "namePlaceholder": "Sonarr — Séries",
+    "apiKey": "Clé API",
+    "note": "Associez les instances aux paires de dossiers pour choisir quels téléchargements notifient quel *arr.",
+    "empty": "Aucune intégration configurée.",
+    "keepKey": "Laissez la clé API telle quelle pour conserver la clé actuelle.",
+    "notSet": "(non définie)",
+    "errorName": "Le nom est obligatoire.",
+    "errorExists": "Une intégration porte déjà ce nom.",
+    "errorCreate": "Impossible de créer l'intégration. Réessayez.",
+    "errorUpdate": "Impossible de modifier l'intégration. Réessayez.",
+    "errorDelete": "Impossible de supprimer l'intégration. Réessayez.",
+    "errorToggle": "Impossible d'activer ou de désactiver l'intégration. Réessayez.",
+    "connected": "Connecté",
+    "connectedVersion": "Connecté (v{{version}})"
+  },
+  "autoqueue": {
+    "matching": "Les fichiers qui correspondent à ces motifs seront mis en file automatiquement.",
+    "wildcards": "Les jokers (*) sont acceptés.",
+    "addRemove": "Ajoutez ou supprimez les motifs ci-dessous.",
+    "patternsDisabled": "Les motifs sont désactivés.",
+    "allQueued": "Tous les fichiers seront mis en file automatiquement.",
+    "restrict": "Pour limiter les fichiers mis en file, activez les motifs dans les réglages.",
+    "disabled": "AutoQueue est désactivé.",
+    "enableHint": "Activez AutoQueue dans les réglages pour mettre les fichiers en file automatiquement.",
+    "removePattern": "Supprimer le motif {{pattern}}",
+    "addPattern": "Ajouter un motif",
+    "patternExists": "Le motif « {{pattern}} » existe déjà.",
+    "patternNotFound": "Le motif « {{pattern}} » est introuvable."
+  },
+  "logs": {
+    "search": "Rechercher dans les journaux",
+    "searchPlaceholder": "Rechercher dans les journaux...",
+    "level": "Niveau de journalisation",
+    "allLevels": "Tous les niveaux",
+    "history": "Historique des journaux",
+    "historyFailed": "Impossible de charger l'historique des journaux. Vérifiez la connexion et réessayez.",
+    "scrollTop": "Aller en haut",
+    "scrollBottom": "Aller en bas",
+    "hideTrace": "Masquer la trace",
+    "showTrace": "Afficher la trace"
+  },
+  "about": {
+    "source": "Code source disponible sur",
+    "icons": "Icônes de Freepik, Yannick, Dave Gandy, Google et Smashicons, issues de"
+  },
+  "notification": {
+    "disconnected": "Connexion au service SeedSync perdue.",
+    "configRestart": "Redémarrez l'application pour appliquer les nouveaux réglages.",
+    "patternEmpty": "Impossible d'ajouter un motif AutoQueue vide.",
+    "connectionWaiting": "En attente de réponse du service SeedSync...",
+    "remoteScanWaiting": "En attente de réponse du serveur distant...",
+    "remoteServerError": "Connexion au serveur distant perdue. Nouvelle tentative automatique.",
+    "noEnabledPairs": "Toutes les paires de dossiers sont désactivées. Activez-en une dans les réglages pour lancer la synchronisation."
   }
 }

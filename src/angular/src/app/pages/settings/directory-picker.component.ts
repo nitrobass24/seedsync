@@ -11,6 +11,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { A11yModule } from '@angular/cdk/a11y';
+import { TranslocoPipe } from '@jsverse/transloco';
 
 import { DirectoryBrowserService } from '../../services/settings/directory-browser.service';
 
@@ -19,7 +20,7 @@ export type DirectoryBrowseKind = 'local' | 'remote';
 @Component({
   selector: 'app-directory-picker',
   standalone: true,
-  imports: [A11yModule],
+  imports: [A11yModule, TranslocoPipe],
   templateUrl: './directory-picker.component.html',
   styleUrls: ['./directory-picker.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,

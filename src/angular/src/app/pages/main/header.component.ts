@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, inject } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CommonModule } from '@angular/common';
+import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { Observable } from 'rxjs';
 
 import { LoggerService } from '../../services/utils/logger.service';
@@ -20,7 +21,7 @@ interface NotificationRule {
 @Component({
   selector: 'app-header',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, TranslocoPipe],
   templateUrl: './header.component.html',
   styleUrls: ['./header.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -33,6 +34,7 @@ export class HeaderComponent implements OnInit {
   private readonly _logger = inject(LoggerService);
   private readonly _serverStatusService = inject(ServerStatusService);
   private readonly _notificationService = inject(NotificationService);
+  private readonly _transloco = inject(TranslocoService);
   private readonly _destroyRef = inject(DestroyRef);
 
   private _activeNotifications = new Map<string, Notification>();
@@ -56,9 +58,11 @@ export class HeaderComponent implements OnInit {
       shouldShow: status =>
         status.server.up && status.controller.latestRemoteScanFailed === true && !status.controller.noEnabledPairs,
       level: NotificationLevel.WARNING,
-      text: status => Localization.Notification.STATUS_REMOTE_SERVER_ERROR(
-        status.controller.latestRemoteScanError ?? ''
-      ),
+      text: status => {
+        const error = status.controller.latestRemoteScanError;
+        const message = this._transloco.translate(Localization.Notification.STATUS_REMOTE_SERVER_ERROR);
+        return error ? `${message} <br />${error}` : message;
+      },
     },
     {
       key: 'noEnabledPairs',

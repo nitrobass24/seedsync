@@ -1,7 +1,7 @@
 <div class="directory-picker-backdrop">
-  <div class="directory-picker" role="dialog" aria-modal="true" aria-label="Choose directory" cdkTrapFocus cdkTrapFocusAutoCapture>
+  <div class="directory-picker" role="dialog" aria-modal="true" [attr.aria-label]="'picker.choose' | transloco" cdkTrapFocus cdkTrapFocusAutoCapture>
     <h4 class="directory-picker-header">
-      {{ kind() === 'local' ? 'Choose Local Directory' : 'Choose Server Directory' }}
+      {{ (kind() === 'local' ? 'picker.chooseLocal' : 'picker.chooseServer') | transloco }}
     </h4>
     <div class="directory-picker-path">{{ currentPath }}</div>
     @if (errorMessage) {
@@ -9,11 +9,11 @@
     }
     <div class="directory-picker-list">
       @if (loading) {
-        <div class="directory-picker-loading">Loading…</div>
+        <div class="directory-picker-loading">{{ 'picker.loading' | transloco }}</div>
       } @else {
         @if (parentPath !== null) {
           <button type="button" class="directory-picker-entry directory-picker-up" (click)="onGoUp()">
-            .. (up)
+            {{ 'picker.up' | transloco }}
           </button>
         }
         @for (dir of directories; track dir) {
@@ -22,14 +22,14 @@
           </button>
         }
         @if (directories.length === 0 && !errorMessage) {
-          <div class="directory-picker-empty">No subdirectories</div>
+          <div class="directory-picker-empty">{{ 'picker.empty' | transloco }}</div>
         }
       }
     </div>
     <div class="directory-picker-actions">
-      <button type="button" class="btn btn-sm btn-outline-secondary" (click)="onCancel()">Cancel</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" (click)="onCancel()">{{ 'common.cancel' | transloco }}</button>
       <button type="button" class="btn btn-sm btn-primary" [disabled]="loading || !loaded" (click)="onSelect()">
-        Select This Folder
+        {{ 'picker.select' | transloco }}
       </button>
     </div>
   </div>

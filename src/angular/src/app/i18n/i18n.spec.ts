@@ -4,7 +4,9 @@ import { TestBed } from '@angular/core/testing';
 import { Translation } from '@jsverse/transloco';
 
 import { BundledTranslationLoader, LANGUAGES, isLanguage } from './i18n';
+import { Localization } from '../models/localization';
 import { ViewFileStatus } from '../models/view-file';
+import * as optionsList from '../pages/settings/options-list';
 import { ROUTE_INFOS } from '../routes';
 
 function flatten(node: Translation, prefix = ''): Record<string, string> {
@@ -37,6 +39,24 @@ describe('translations', () => {
     const statuses = Object.values(ViewFileStatus).filter((status) => status !== ViewFileStatus.DEFAULT);
     for (const key of [...statuses.map((status) => `status.${status}`), ...ROUTE_INFOS.map((r) => r.titleKey)]) {
       expect(en[key], key).toBeTruthy();
+    }
+  });
+
+  it('covers every settings option and notification message', async () => {
+    const en = await load('en');
+    const contexts = Object.entries(optionsList)
+      .filter(([name]) => name.startsWith('OPTIONS_CONTEXT_'))
+      .map(([, context]) => context as optionsList.IOptionsContext);
+    expect(contexts.length).toBeGreaterThan(0);
+    const optionKeys = contexts.flatMap(({ header, options }) => [
+      header,
+      ...options.flatMap((option) => [option.label, option.description, option.overrideNote]),
+    ]);
+    const messageKeys = [...Object.values(Localization.Error), ...Object.values(Localization.Notification)].filter(
+      (message) => typeof message === 'string',
+    );
+    for (const key of [...optionKeys, ...messageKeys]) {
+      if (key) expect(en[key], key).toBeTruthy();
     }
   });
 

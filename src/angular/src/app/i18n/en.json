@@ -40,7 +40,8 @@
     "confirm": "Confirm?",
     "clear": "Clear",
     "failed": "Action failed",
-    "bulkFailed": "{{failures}} of {{total}} items failed"
+    "bulkFailed": "{{failures}} of {{total}} items failed",
+    "fileNotFound": "File '{{name}}' not found"
   },
   "files": {
     "filename": "Filename",
@@ -76,5 +77,364 @@
     "show": "Show",
     "hide": "Hide",
     "pin": "Show only pinned files"
+  },
+  "setting": {
+    "lftp": {
+      "remote_address": {
+        "label": "Server Address"
+      },
+      "remote_username": {
+        "label": "Server User"
+      },
+      "remote_password": {
+        "label": "Server Password",
+        "description": "Required unless SSH key authentication is enabled"
+      },
+      "use_ssh_key": {
+        "label": "Use password-less key-based authentication"
+      },
+      "remote_port": {
+        "label": "Remote SSH Port"
+      },
+      "remote_path": {
+        "label": "Server Directory",
+        "description": "Path to your files on the remote server"
+      },
+      "local_path": {
+        "label": "Local Directory",
+        "description": "Downloaded files are placed here"
+      },
+      "remote_path_to_scan_script": {
+        "label": "Server Script Path",
+        "description": "Where to install scanner script on remote server"
+      },
+      "remote_python_path": {
+        "label": "Remote Python Path",
+        "description": "Path to Python 3 on the remote server. Leave empty to use the default \"python3\". Set this if your seedbox has a custom Python install (e.g. \"~/python3/bin/python3\")."
+      },
+      "protocol": {
+        "label": "Transfer Protocol",
+        "description": "SFTP (default) or FTPS for bulk file transfers. FTPS can be substantially faster on high-latency links. File discovery always uses SSH, so SSH access is required even when FTPS is selected."
+      },
+      "remote_ftp_port": {
+        "label": "Remote FTP Port",
+        "description": "FTPS port on the remote server. Used only when the transfer protocol is FTPS."
+      },
+      "ftp_ssl_verify_certificate": {
+        "label": "Verify FTPS certificate",
+        "description": "Validate the remote server's TLS certificate when using FTPS. Off by default because many seedboxes use self-signed or mismatched certificates; leaving it off means the connection is encrypted but not authenticated."
+      },
+      "num_max_parallel_downloads": {
+        "label": "Max Parallel Downloads",
+        "description": "How many items download in parallel.\n(cmd:queue-parallel)"
+      },
+      "num_max_total_connections": {
+        "label": "Max Total Connections",
+        "description": "Maximum number of connections. 0 for unlimited.\n(net:connection-limit)"
+      },
+      "num_max_connections_per_root_file": {
+        "label": "Max Connections Per File (Single-File)",
+        "description": "Number of connections for single-file download.\n(pget:default-n)"
+      },
+      "num_max_connections_per_dir_file": {
+        "label": "Max Connections Per File (Directory)",
+        "description": "Number of per-file connections for directory download.\n(mirror:use-pget-n)"
+      },
+      "num_max_parallel_files_per_download": {
+        "label": "Max Parallel Files (Directory)",
+        "description": "Maximum number of files to fetch in parallel for single directory download.\n(mirror:parallel-transfer-count)"
+      },
+      "use_temp_file": {
+        "label": "Rename unfinished/downloading files",
+        "description": "Unfinished and downloading files will be named *.lftp"
+      },
+      "net_limit_rate": {
+        "label": "Bandwidth Limit",
+        "description": "Download speed limit. Supports suffixes: K, M (e.g. 500K, 2M). 0 or empty for unlimited.\n(net:limit-rate)"
+      },
+      "net_socket_buffer": {
+        "label": "Socket Buffer Size",
+        "description": "Socket buffer size. Supports suffixes: K, M (e.g. 8M, 16M). Larger values improve throughput on fast links.\n(net:socket-buffer)"
+      },
+      "pget_min_chunk_size": {
+        "label": "Min Chunk Size",
+        "description": "Minimum chunk size for parallel file downloads. Supports suffixes: K, M, G (e.g. 100M).\n(pget:min-chunk-size)"
+      },
+      "mirror_parallel_directories": {
+        "label": "Parallel Directories",
+        "description": "Download directory contents in parallel rather than sequentially.\n(mirror:parallel-directories)"
+      },
+      "net_timeout": {
+        "label": "Network Timeout (s)",
+        "description": "Seconds to wait for network operations before timing out.\n(net:timeout)"
+      },
+      "net_max_retries": {
+        "label": "Max Retries",
+        "description": "Maximum number of retries on network errors. 0 for unlimited.\n(net:max-retries)"
+      },
+      "net_reconnect_interval_base": {
+        "label": "Reconnect Interval Base (s)",
+        "description": "Base delay in seconds before reconnecting after a failure.\n(net:reconnect-interval-base)"
+      },
+      "net_reconnect_interval_multiplier": {
+        "label": "Reconnect Interval Multiplier",
+        "description": "Multiplier applied to the reconnect delay after each consecutive failure.\n(net:reconnect-interval-multiplier)"
+      }
+    },
+    "general": {
+      "exclude_patterns": {
+        "label": "Exclude Patterns",
+        "description": "Comma-separated glob patterns for files to ignore (e.g. \".*,*.nfo,*.txt\"). Matching remote files will be hidden and never synced."
+      },
+      "log_level": {
+        "label": "Log Level",
+        "description": "Controls which log messages are recorded"
+      },
+      "verbose": {
+        "label": "Verbose LFTP Logging",
+        "description": "Log all LFTP command output (log level must be set to DEBUG for logs to appear)."
+      }
+    },
+    "controller": {
+      "interval_ms_remote_scan": {
+        "label": "Remote Scan Interval (ms)",
+        "description": "How often the remote server is scanned for new files"
+      },
+      "interval_ms_local_scan": {
+        "label": "Local Scan Interval (ms)",
+        "description": "How often the local directory is scanned"
+      },
+      "interval_ms_downloading_scan": {
+        "label": "Downloading Scan Interval (ms)",
+        "description": "How often the downloading information is updated"
+      },
+      "enable_nested_navigation": {
+        "label": "Enable nested folder navigation",
+        "description": "Browse into subfolders of a tracked directory and queue, stop, or delete individual nested files and folders as independent jobs. Nested files can't be queued while the staging directory is in use."
+      },
+      "use_staging": {
+        "label": "Use staging directory",
+        "description": "Download files to a staging directory before moving to the final location"
+      },
+      "staging_path": {
+        "label": "Staging Path",
+        "description": "Temporary directory where files are downloaded before being moved"
+      },
+      "use_local_path_as_extract_path": {
+        "label": "Extract archives in the downloads directory"
+      },
+      "extract_path": {
+        "label": "Extract Path",
+        "description": "When option above is disabled, extract archives to this directory"
+      }
+    },
+    "web": {
+      "port": {
+        "label": "Web GUI Port"
+      },
+      "api_key": {
+        "label": "API Key",
+        "description": "Require this key for API access. Leave empty to disable."
+      }
+    },
+    "autoqueue": {
+      "enabled": {
+        "label": "Enable AutoQueue"
+      },
+      "patterns_only": {
+        "label": "Restrict to patterns",
+        "description": "Only autoqueue files that match a pattern"
+      },
+      "auto_extract": {
+        "label": "Enable auto extraction",
+        "description": "Automatically extract files"
+      },
+      "auto_delete_remote": {
+        "label": "Delete from remote after download",
+        "description": "Automatically delete files from the remote server after successful download"
+      }
+    },
+    "logging": {
+      "log_format": {
+        "label": "Log Format",
+        "description": "Log output format"
+      }
+    },
+    "notifications": {
+      "webhook_url": {
+        "label": "Webhook URL",
+        "description": "HTTP(S) URL to POST notifications to. Leave empty to disable."
+      },
+      "notify_on_download_start": {
+        "label": "Notify on download start"
+      },
+      "notify_on_download_complete": {
+        "label": "Notify on download complete"
+      },
+      "notify_on_extraction_complete": {
+        "label": "Notify on extraction complete"
+      },
+      "notify_on_extraction_failed": {
+        "label": "Notify on extraction failed"
+      },
+      "notify_on_delete_complete": {
+        "label": "Notify on delete complete"
+      },
+      "discord_webhook_url": {
+        "label": "Discord Webhook URL",
+        "description": "Discord channel webhook URL. Leave empty to disable."
+      },
+      "telegram_bot_token": {
+        "label": "Telegram Bot Token",
+        "description": "Token from @BotFather. Leave empty to disable."
+      },
+      "telegram_chat_id": {
+        "label": "Telegram Chat ID",
+        "description": "Numeric ID of the chat/channel to post to."
+      }
+    },
+    "validate": {
+      "xfer_verify": {
+        "label": "Verify transfers inline (recommended)",
+        "description": "Have LFTP verify checksums during transfer using the Hash Algorithm below. Independent of the post-download validation settings.\n(xfer:verify)"
+      },
+      "enabled": {
+        "label": "Enable post-download validation",
+        "description": "Allow manual and automatic validation of downloaded files by comparing local and remote checksums via SSH. Not available when auto-remote delete is enabled."
+      },
+      "auto_validate": {
+        "label": "Auto-validate after download",
+        "description": "Automatically validate files when download completes. Requires post-download validation above."
+      },
+      "algorithm": {
+        "label": "Hash Algorithm",
+        "description": "Checksum algorithm used for both inline transfer verification and post-download validation"
+      }
+    }
+  },
+  "section": {
+    "server": "Server",
+    "ftps": "Transfer Protocol",
+    "file-discovery": "File Discovery",
+    "connections": "Connections",
+    "other-settings": "Other Settings",
+    "autoqueue": "AutoQueue",
+    "staging": "Staging Directory",
+    "advanced-lftp": "Advanced LFTP",
+    "logging": "Logging",
+    "notifications": "Notifications",
+    "integrity-check": "Integrity Check",
+    "extraction": "Archive Extraction"
+  },
+  "settings": {
+    "overriddenByPairs": "Overridden by Path Pairs when any pair is enabled",
+    "ftpsOnly": "Enabled only when Transfer Protocol is set to FTPS",
+    "browseLocked": "Browse is disabled until a working connection is established. Use \"Test Connection\" above.",
+    "lockedOut": "Further connection tests are blocked after a bad-credential failure, to avoid the remote server denying further connections. Change the connection settings above, or click Restart below to try again.",
+    "testChannel": "Test {{channel}}",
+    "notificationSent": "Notification sent successfully",
+    "notificationFailed": "Notification failed"
+  },
+  "common": {
+    "enabled": "Enabled",
+    "autoQueue": "Auto Queue",
+    "browse": "Browse…",
+    "save": "Save",
+    "cancel": "Cancel",
+    "edit": "Edit",
+    "delete": "Delete",
+    "add": "+ Add",
+    "name": "Name",
+    "testing": "Testing...",
+    "testConnection": "Test Connection",
+    "connectionSuccessful": "Connection successful",
+    "connectionFailed": "Connection failed"
+  },
+  "pairs": {
+    "title": "Path Pairs",
+    "namePlaceholder": "My Pair",
+    "remotePath": "Remote Path",
+    "localPath": "Local Path",
+    "browseLocked": "Browse is disabled until a working connection is established. Use \"Test Connection\" in the Server section above.",
+    "restartNote": "Restart the app after making changes to path pairs.",
+    "empty": "No path pairs configured.",
+    "remote": "Remote:",
+    "local": "Local:",
+    "notify": "Notify:",
+    "detach": "Detach",
+    "noIntegration": "none — add an integration first",
+    "errorExists": "A path pair with that name already exists.",
+    "errorCreate": "Failed to create path pair. Please try again.",
+    "errorUpdate": "Failed to update path pair. Please try again.",
+    "errorDelete": "Failed to delete path pair. Please try again.",
+    "errorAttach": "Failed to attach integration. Please try again.",
+    "errorDetach": "Failed to detach integration. Please try again."
+  },
+  "picker": {
+    "choose": "Choose directory",
+    "chooseLocal": "Choose Local Directory",
+    "chooseServer": "Choose Server Directory",
+    "loading": "Loading…",
+    "up": ".. (up)",
+    "empty": "No subdirectories",
+    "select": "Select This Folder",
+    "failed": "Failed to browse directory"
+  },
+  "integrations": {
+    "title": "Integrations",
+    "type": "Type",
+    "namePlaceholder": "Sonarr — TV",
+    "apiKey": "API Key",
+    "note": "Attach instances to path pairs to control which downloads notify which *arr.",
+    "empty": "No integrations configured.",
+    "keepKey": "Leave the API Key as-is to keep the existing key.",
+    "notSet": "(not set)",
+    "errorName": "Name is required.",
+    "errorExists": "An integration with that name already exists.",
+    "errorCreate": "Failed to create integration. Please try again.",
+    "errorUpdate": "Failed to update integration. Please try again.",
+    "errorDelete": "Failed to delete integration. Please try again.",
+    "errorToggle": "Failed to toggle integration. Please try again.",
+    "connected": "Connected",
+    "connectedVersion": "Connected (v{{version}})"
+  },
+  "autoqueue": {
+    "matching": "Files matching these patterns will be automatically queued.",
+    "wildcards": "Wildcards (*) are supported.",
+    "addRemove": "Add/Remove these patterns below.",
+    "patternsDisabled": "Patterns are disabled.",
+    "allQueued": "All files will be auto-queued.",
+    "restrict": "To restrict which files are auto-queued, enable patterns in Settings.",
+    "disabled": "Auto-Queue is disabled.",
+    "enableHint": "Enable AutoQueue in Settings to queue files automatically.",
+    "removePattern": "Remove pattern {{pattern}}",
+    "addPattern": "Add pattern",
+    "patternExists": "Pattern '{{pattern}}' already exists.",
+    "patternNotFound": "Pattern '{{pattern}}' not found."
+  },
+  "logs": {
+    "search": "Search logs",
+    "searchPlaceholder": "Search logs...",
+    "level": "Log level",
+    "allLevels": "All Levels",
+    "history": "Log History",
+    "historyFailed": "Failed to load log history. Check the connection and try again.",
+    "scrollTop": "Scroll To Top",
+    "scrollBottom": "Scroll To Bottom",
+    "hideTrace": "Hide trace",
+    "showTrace": "Show trace"
+  },
+  "about": {
+    "source": "Source available on",
+    "icons": "Icons by Freepik, Yannick, Dave Gandy, Google and Smashicons from"
+  },
+  "notification": {
+    "disconnected": "Lost connection to the SeedSync service.",
+    "configRestart": "Restart the app to apply new settings.",
+    "patternEmpty": "Cannot add an empty autoqueue pattern.",
+    "connectionWaiting": "Waiting for SeedSync service to respond...",
+    "remoteScanWaiting": "Waiting for remote server to respond...",
+    "remoteServerError": "Lost connection to remote server. Retrying automatically.",
+    "noEnabledPairs": "All path pairs are disabled. Enable a pair in Settings to start syncing."
   }
 }

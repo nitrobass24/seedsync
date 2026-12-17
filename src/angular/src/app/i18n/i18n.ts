@@ -38,7 +38,8 @@ export function provideI18n(): EnvironmentProviders[] {
       availableLangs: LANGUAGES.map((language) => language.id),
       defaultLang: DEFAULT_LANGUAGE,
       fallbackLang: DEFAULT_LANGUAGE,
-      missingHandler: { useFallbackTranslation: true },
+      // Not logged: notifications may carry literal server text, and i18n.spec.ts catches missing keys.
+      missingHandler: { useFallbackTranslation: true, logMissingKey: false },
       reRenderOnLangChange: true,
     },
     loader: BundledTranslationLoader,

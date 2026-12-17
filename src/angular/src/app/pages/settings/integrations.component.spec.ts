@@ -76,7 +76,7 @@ describe('IntegrationsComponent', () => {
     component.addForm.name = '   ';
     component.onSaveAdd();
 
-    expect(component.errorMessage).toBe('Name is required.');
+    expect(component.errorMessage).toBe('integrations.errorName');
     expect(mockIntegrationsService.create).not.toHaveBeenCalled();
   });
 
@@ -165,7 +165,7 @@ describe('IntegrationsComponent', () => {
     component.addForm.name = 'Test';
     component.onSaveAdd();
 
-    expect(component.errorMessage).toContain('Failed to create');
+    expect(component.errorMessage).toBe('integrations.errorCreate');
   });
 
   it('should set error when create throws (409 conflict)', () => {
@@ -177,6 +177,6 @@ describe('IntegrationsComponent', () => {
     component.addForm.name = 'Duplicate';
     component.onSaveAdd();
 
-    expect(component.errorMessage).toContain('already exists');
+    expect(component.errorMessage).toBe('integrations.errorExists');
   });
 });

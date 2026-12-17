@@ -2,14 +2,14 @@
   <div id="accordion">
     <div id="left">
       <div class="card">
-        <h3 class="card-header">{{ serverContext.header }}</h3>
+        <h3 class="card-header">{{ serverContext.header | transloco }}</h3>
         <div class="card-body">
           @for (option of serverContext.options; track option.label) {
             <div [class.option-spaced]="option.valuePath[1] === 'remote_port'">
               <app-option
                 [type]="option.type"
-                [label]="option.label"
-                [description]="option.description"
+                [label]="option.label | transloco"
+                [description]="option.description && (option.description | transloco)"
                 [disabled]="!!option.disabled"
                 [browseDisabled]="isServerDirectoryLocked(option)"
                 [choices]="option.choices || []"
@@ -20,7 +20,7 @@
               @if (isServerDirectoryLocked(option)) {
                 <div class="connection-lock-note" role="note">
                   <span class="connection-lock-icon" aria-hidden="true">&#9888;&#65039;</span>
-                  Browse is disabled until a working connection is established. Use "Test Connection" above.
+                  {{ 'settings.browseLocked' | transloco }}
                 </div>
               }
             </div>
@@ -29,7 +29,7 @@
                 <button type="button" class="btn btn-sm btn-outline-secondary"
                         [disabled]="connectionTestInFlight || !commandsEnabled || connectionLockedOut"
                         (click)="onTestConnection()">
-                  {{ testingConnection ? 'Testing...' : 'Test Connection' }}
+                  {{ (testingConnection ? 'common.testing' : 'common.testConnection') | transloco }}
                 </button>
                 <span class="test-result" aria-live="polite" aria-atomic="true"
                       [class.test-result-empty]="!connectionResult"
@@ -42,9 +42,7 @@
                 <div class="connection-lock-note connection-lockout-banner" role="alert">
                   <span class="connection-lock-icon" aria-hidden="true">&#9888;&#65039;</span>
                   <span class="connection-lockout-text">
-                    Further connection tests are blocked after a bad-credential failure, to avoid the remote
-                    server denying further connections. Change the connection settings above, or click
-                    Restart below to try again.
+                    {{ 'settings.lockedOut' | transloco }}
                   </span>
                 </div>
               }
@@ -94,7 +92,7 @@
             (click)="toggleAdvancedLftp()"
             (keyup.enter)="toggleAdvancedLftp()"
             (keyup.space)="toggleAdvancedLftp(); $event.preventDefault()">
-          {{ OPTIONS.advancedLftp.header }}
+          {{ OPTIONS.advancedLftp.header | transloco }}
           <span class="collapse-indicator">{{ advancedLftpCollapsed ? '&#9654;' : '&#9660;' }}</span>
         </h3>
         @if (!advancedLftpCollapsed) {
@@ -103,8 +101,8 @@
               <div>
                 <app-option
                   [type]="option.type"
-                  [label]="option.label"
-                  [description]="option.description"
+                  [label]="option.label | transloco"
+                  [description]="option.description && (option.description | transloco)"
                   [choices]="option.choices || []"
                   [value]="getOptionValue(config$ | async, option.valuePath)"
                   (changeEvent)="onSetConfig(option.valuePath[0], option.valuePath[1], $event, option.requiresRestart)">
@@ -124,14 +122,14 @@
       </ng-container>
 
       <div class="card">
-        <h3 class="card-header">Notifications</h3>
+        <h3 class="card-header">{{ OPTIONS.notifications.header | transloco }}</h3>
         <div class="card-body">
           @for (option of OPTIONS.notifications.options; track option.label) {
             <div>
               <app-option
                 [type]="option.type"
-                [label]="option.label"
-                [description]="option.description"
+                [label]="option.label | transloco"
+                [description]="option.description && (option.description | transloco)"
                 [disabled]="!!option.disabled"
                 [choices]="option.choices || []"
                 [value]="getOptionValue(config$ | async, option.valuePath)"
@@ -145,7 +143,7 @@
                 <button type="button" class="btn btn-sm btn-outline-secondary"
                         [disabled]="testing[channel] || !commandsEnabled"
                         (click)="onTest(channel)">
-                  {{ testing[channel] ? 'Testing...' : 'Test ' + (channel | titlecase) }}
+                  {{ testing[channel] ? ('common.testing' | transloco) : ('settings.testChannel' | transloco: { channel: channel | titlecase }) }}
                 </button>
                 @if (results[channel]; as result) {
                   <span class="test-result" aria-live="polite" aria-atomic="true"
@@ -174,7 +172,7 @@
       [disabled]="!commandsEnabled"
       (click)="!commandsEnabled || onCommandRestart()">
       <img src="assets/icons/refresh.svg" alt="" aria-hidden="true" />
-      <span class="text">Restart</span>
+      <span class="text">{{ 'nav.restart' | transloco }}</span>
     </button>
   </div>
 
@@ -190,14 +188,14 @@
 
 <ng-template #optionsList let-header="header" let-options="options">
   <div class="card">
-    <h3 class="card-header">{{ header }}</h3>
+    <h3 class="card-header">{{ header | transloco }}</h3>
     <div class="card-body">
       @for (option of options; track option.label) {
         <div>
           <app-option
             [type]="option.type"
-            [label]="option.label"
-            [description]="option.description"
+            [label]="option.label | transloco"
+            [description]="option.description && (option.description | transloco)"
             [disabled]="!!option.disabled"
             [choices]="option.choices || []"
             [value]="getOptionValue(config$ | async, option.valuePath)"

@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
+import { TranslocoService } from '@jsverse/transloco';
 import { Observable, of } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
 import { failureFromHttpError } from '../utils/test-result';
@@ -26,6 +27,7 @@ const REMOTE_URL = '/server/browse/remote';
 
 @Injectable({ providedIn: 'root' })
 export class DirectoryBrowserService {
+  private readonly transloco = inject(TranslocoService);
   private readonly http = inject(HttpClient);
 
   browseLocal(path: string): Observable<BrowseResult> {
@@ -53,7 +55,7 @@ export class DirectoryBrowserService {
           path: null,
           parent: null,
           directories: [],
-          errorMessage: failureFromHttpError(err, 'Failed to browse directory').message,
+          errorMessage: failureFromHttpError(err, this.transloco.translate('picker.failed')).message,
           badPath: err.status === 400,
         }),
       ),

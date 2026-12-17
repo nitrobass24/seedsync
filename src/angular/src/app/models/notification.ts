@@ -1,5 +1,6 @@
 export interface Notification {
   level: NotificationLevel;
+  /** A translation key, or literal text (e.g. a server error), which is shown as is. */
   text: string;
   timestamp: number;
   dismissible: boolean;

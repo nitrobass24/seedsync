@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { TranslocoService } from '@jsverse/transloco';
 import { Observable, of } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
 
@@ -17,6 +18,7 @@ const BASE_URL = '/server/integrations';
  */
 @Injectable({ providedIn: 'root' })
 export class IntegrationsService extends CollectionService<ArrInstance> {
+  private readonly transloco = inject(TranslocoService);
   private readonly httpClient = inject(HttpClient);
 
   readonly instances$: Observable<ArrInstance[]> = this.items$;
@@ -44,9 +46,11 @@ export class IntegrationsService extends CollectionService<ArrInstance> {
     ).pipe(
       map((data) => ({
         success: true,
-        message: `Connected${data.version ? ` (v${data.version})` : ''}`,
+        message: data.version
+          ? this.transloco.translate('integrations.connectedVersion', { version: data.version })
+          : this.transloco.translate('integrations.connected'),
       })),
-      catchError((err: HttpErrorResponse) => of(failureFromHttpError(err, 'Connection failed'))),
+      catchError((err: HttpErrorResponse) => of(failureFromHttpError(err, this.transloco.translate('common.connectionFailed')))),
     );
   }
 }

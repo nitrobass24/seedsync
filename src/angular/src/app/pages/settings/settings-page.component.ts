@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, OnInit, inject } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AsyncPipe, NgTemplateOutlet, TitleCasePipe } from '@angular/common';
+import { TranslocoPipe } from '@jsverse/transloco';
 import { combineLatest, distinctUntilChanged, filter, map, take } from 'rxjs';
 
 import { LoggerService } from '../../services/utils/logger.service';
@@ -59,6 +60,7 @@ const CONNECTION_FIELDS: ReadonlySet<string> = new Set([
     AsyncPipe,
     NgTemplateOutlet,
     TitleCasePipe,
+    TranslocoPipe,
     OptionComponent,
     PathPairsComponent,
     IntegrationsComponent,

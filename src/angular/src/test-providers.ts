@@ -1,4 +1,12 @@
-import { provideI18n } from './app/i18n/i18n';
+import { inject, provideAppInitializer } from '@angular/core';
+import { TranslocoService } from '@jsverse/transloco';
 
-// Applied to every spec so templates render the English strings, as the app does by default.
-export default [provideI18n()];
+import { DEFAULT_LANGUAGE, provideI18n } from './app/i18n/i18n';
+
+// Applied to every spec so code and templates see the English strings, as the app does by default.
+export default [
+  provideI18n(),
+  provideAppInitializer(() => {
+    inject(TranslocoService).load(DEFAULT_LANGUAGE).subscribe();
+  }),
+];

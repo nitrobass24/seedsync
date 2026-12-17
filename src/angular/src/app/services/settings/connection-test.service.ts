@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { TranslocoService } from '@jsverse/transloco';
 import { Observable, of } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
 import { TestResult, errorBodyFromHttpError, failureFromHttpError } from '../utils/test-result';
@@ -18,13 +19,14 @@ const TEST_CONNECTION_URL = '/server/config/test-connection';
 @Injectable({ providedIn: 'root' })
 export class ConnectionTestService {
   private readonly http = inject(HttpClient);
+  private readonly transloco = inject(TranslocoService);
 
   testConnection(): Observable<ConnectionTestResult> {
     return this.http.post(TEST_CONNECTION_URL, {}).pipe(
-      map(() => ({ success: true, message: 'Connection successful' })),
+      map(() => ({ success: true, message: this.transloco.translate('common.connectionSuccessful') })),
       catchError((err: HttpErrorResponse) =>
         of({
-          ...failureFromHttpError(err, 'Connection failed'),
+          ...failureFromHttpError(err, this.transloco.translate('common.connectionFailed')),
           credentialError: errorBodyFromHttpError(err)?.['credential_error'] === true,
         }),
       ),

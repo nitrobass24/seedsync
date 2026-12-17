@@ -2,6 +2,7 @@ import { Component, ChangeDetectionStrategy, ChangeDetectorRef, DestroyRef, inje
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { AsyncPipe, NgTemplateOutlet } from '@angular/common';
+import { TranslocoPipe } from '@jsverse/transloco';
 import { EMPTY } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 
@@ -21,7 +22,7 @@ interface InstanceForm {
 @Component({
   selector: 'app-integrations',
   standalone: true,
-  imports: [FormsModule, AsyncPipe, NgTemplateOutlet],
+  imports: [FormsModule, AsyncPipe, NgTemplateOutlet, TranslocoPipe],
   templateUrl: './integrations.component.html',
   styleUrls: ['./integrations.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -39,6 +40,7 @@ export class IntegrationsComponent implements OnDestroy {
   adding = false;
   addForm: InstanceForm = this.emptyForm();
 
+  /** Translation key of the current error. */
   errorMessage: string | null = null;
 
   // Per-instance test state
@@ -73,7 +75,7 @@ export class IntegrationsComponent implements OnDestroy {
 
   onSaveAdd(): void {
     if (!this.addForm.name.trim()) {
-      this.errorMessage = 'Name is required.';
+      this.errorMessage = 'integrations.errorName';
       return;
     }
     this.errorMessage = null;
@@ -86,14 +88,14 @@ export class IntegrationsComponent implements OnDestroy {
     };
     this.integrationsService.create(payload).pipe(
       catchError(() => {
-        this.errorMessage = 'An integration with that name already exists.';
+        this.errorMessage = 'integrations.errorExists';
         this.cdr.markForCheck();
         return EMPTY;
       }),
       takeUntilDestroyed(this.destroyRef),
     ).subscribe((created) => {
       if (!created) {
-        this.errorMessage = 'Failed to create integration. Please try again.';
+        this.errorMessage = 'integrations.errorCreate';
         this.cdr.markForCheck();
         return;
       }
@@ -135,14 +137,14 @@ export class IntegrationsComponent implements OnDestroy {
       enabled: this.editForm.enabled,
     }).pipe(
       catchError(() => {
-        this.errorMessage = 'An integration with that name already exists.';
+        this.errorMessage = 'integrations.errorExists';
         this.cdr.markForCheck();
         return EMPTY;
       }),
       takeUntilDestroyed(this.destroyRef),
     ).subscribe((updated) => {
       if (!updated) {
-        this.errorMessage = 'Failed to update integration. Please try again.';
+        this.errorMessage = 'integrations.errorUpdate';
         this.cdr.markForCheck();
         return;
       }
@@ -163,7 +165,7 @@ export class IntegrationsComponent implements OnDestroy {
           this.errorMessage = null;
           this.testResults.delete(id);
         } else {
-          this.errorMessage = 'Failed to delete integration. Please try again.';
+          this.errorMessage = 'integrations.errorDelete';
         }
         this.cdr.markForCheck();
       });
@@ -177,7 +179,7 @@ export class IntegrationsComponent implements OnDestroy {
       takeUntilDestroyed(this.destroyRef),
     ).subscribe((updated) => {
       if (!updated) {
-        this.errorMessage = 'Failed to toggle integration. Please try again.';
+        this.errorMessage = 'integrations.errorToggle';
         this.integrationsService.refresh();
         this.cdr.markForCheck();
       }

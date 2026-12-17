@@ -1,6 +1,6 @@
 <ng-template #instanceFormFields let-form="form">
   <div class="form-row">
-    <label>Type
+    <label>{{ 'integrations.type' | transloco }}
       <select class="form-select form-select-sm" [(ngModel)]="form.kind">
         @for (k of kinds; track k) {
           <option [value]="k">{{ kindLabel(k) }}</option>
@@ -9,8 +9,8 @@
     </label>
   </div>
   <div class="form-row">
-    <label>Name
-      <input type="text" class="form-control form-control-sm" [(ngModel)]="form.name" placeholder="Sonarr — TV" />
+    <label>{{ 'common.name' | transloco }}
+      <input type="text" class="form-control form-control-sm" [(ngModel)]="form.name" [placeholder]="'integrations.namePlaceholder' | transloco" />
     </label>
   </div>
   <div class="form-row">
@@ -19,21 +19,21 @@
     </label>
   </div>
   <div class="form-row">
-    <label>API Key
+    <label>{{ 'integrations.apiKey' | transloco }}
       <input type="password" class="form-control form-control-sm" [(ngModel)]="form.api_key" autocomplete="new-password" />
     </label>
   </div>
   <div class="form-row toggles">
     <label class="toggle-label">
       <input type="checkbox" class="form-check-input" [(ngModel)]="form.enabled" />
-      Enabled
+      {{ 'common.enabled' | transloco }}
     </label>
   </div>
 </ng-template>
 
 <div class="integrations">
   <div class="header">
-    <h3>Integrations</h3>
+    <h3>{{ 'integrations.title' | transloco }}</h3>
     @if (!adding) {
       <div class="add-buttons">
         <button type="button" class="btn-add" (click)="onStartAdd('sonarr')">+ Sonarr</button>
@@ -41,24 +41,24 @@
       </div>
     }
   </div>
-  <div class="restart-note">Attach instances to path pairs to control which downloads notify which *arr.</div>
+  <div class="restart-note">{{ 'integrations.note' | transloco }}</div>
   @if (errorMessage) {
-    <div class="error-message" role="alert">{{ errorMessage }}</div>
+    <div class="error-message" role="alert">{{ errorMessage | transloco }}</div>
   }
 
   @if (adding) {
     <div class="instance-form">
       <ng-container *ngTemplateOutlet="instanceFormFields; context: { form: addForm }"></ng-container>
       <div class="form-actions">
-        <button type="button" class="btn btn-sm btn-save" (click)="onSaveAdd()">Save</button>
-        <button type="button" class="btn btn-sm btn-cancel" (click)="onCancelAdd()">Cancel</button>
+        <button type="button" class="btn btn-sm btn-save" (click)="onSaveAdd()">{{ 'common.save' | transloco }}</button>
+        <button type="button" class="btn btn-sm btn-cancel" (click)="onCancelAdd()">{{ 'common.cancel' | transloco }}</button>
       </div>
     </div>
   }
 
   @if ((instances$ | async); as instances) {
     @if (instances.length === 0 && !adding) {
-      <div class="empty-state">No integrations configured.</div>
+      <div class="empty-state">{{ 'integrations.empty' | transloco }}</div>
     }
 
     @for (instance of instances; track instance.id) {
@@ -66,11 +66,11 @@
         <div class="instance-form">
           <ng-container *ngTemplateOutlet="instanceFormFields; context: { form: editForm }"></ng-container>
           @if (isApiKeyRedacted(editForm.api_key)) {
-            <div class="form-hint">Leave the API Key as-is to keep the existing key.</div>
+            <div class="form-hint">{{ 'integrations.keepKey' | transloco }}</div>
           }
           <div class="form-actions">
-            <button type="button" class="btn btn-sm btn-save" (click)="onSaveEdit()">Save</button>
-            <button type="button" class="btn btn-sm btn-cancel" (click)="onCancelEdit()">Cancel</button>
+            <button type="button" class="btn btn-sm btn-save" (click)="onSaveEdit()">{{ 'common.save' | transloco }}</button>
+            <button type="button" class="btn btn-sm btn-cancel" (click)="onCancelEdit()">{{ 'common.cancel' | transloco }}</button>
           </div>
         </div>
       } @else {
@@ -83,21 +83,21 @@
               {{ instance.name }}
             </div>
             <div class="instance-url">
-              <span class="path-label">URL:</span> {{ instance.url || '(not set)' }}
+              <span class="path-label">URL:</span> {{ instance.url || ('integrations.notSet' | transloco) }}
             </div>
             <div class="instance-toggles">
               <label class="toggle-label">
                 <input type="checkbox" class="form-check-input"
                        [checked]="instance.enabled"
                        (change)="onToggleEnabled(instance, $any($event.target).checked)" />
-                Enabled
+                {{ 'common.enabled' | transloco }}
               </label>
             </div>
             <div class="test-row">
               <button type="button" class="btn btn-sm btn-outline-secondary"
                       [disabled]="isTesting(instance.id)"
                       (click)="onTest(instance.id)">
-                {{ isTesting(instance.id) ? 'Testing...' : 'Test Connection' }}
+                {{ (isTesting(instance.id) ? 'common.testing' : 'common.testConnection') | transloco }}
               </button>
               @if (testResult(instance.id); as result) {
                 <span class="test-result" aria-live="polite" aria-atomic="true"
@@ -109,11 +109,11 @@
             </div>
           </div>
           <div class="instance-actions">
-            <button type="button" class="btn btn-sm btn-edit" (click)="onStartEdit(instance)">Edit</button>
+            <button type="button" class="btn btn-sm btn-edit" (click)="onStartEdit(instance)">{{ 'common.edit' | transloco }}</button>
             <button type="button" class="btn btn-sm btn-delete"
                     [class.confirming]="confirmingDeleteId === instance.id"
                     (click)="onDelete(instance.id)">
-              {{ confirmingDeleteId === instance.id ? 'Confirm?' : 'Delete' }}
+              {{ (confirmingDeleteId === instance.id ? 'action.confirm' : 'common.delete') | transloco }}
             </button>
           </div>
         </div>

@@ -1,15 +1,15 @@
+/** Translation keys (see src/app/i18n) for messages that are shown as notifications. */
 export const Localization = {
   Error: {
-    SERVER_DISCONNECTED: 'Lost connection to the SeedSync service.',
+    SERVER_DISCONNECTED: 'notification.disconnected',
   },
   Notification: {
-    CONFIG_RESTART: 'Restart the app to apply new settings.',
-    AUTOQUEUE_PATTERN_EMPTY: 'Cannot add an empty autoqueue pattern.',
-    STATUS_CONNECTION_WAITING: 'Waiting for SeedSync service to respond...',
-    STATUS_REMOTE_SCAN_WAITING: 'Waiting for remote server to respond...',
-    STATUS_REMOTE_SERVER_ERROR: (error: string) =>
-      `Lost connection to remote server. Retrying automatically. ${error ? '<br />' + error : ''}`,
-    STATUS_NO_ENABLED_PAIRS: 'All path pairs are disabled. Enable a pair in Settings to start syncing.',
+    CONFIG_RESTART: 'notification.configRestart',
+    AUTOQUEUE_PATTERN_EMPTY: 'notification.patternEmpty',
+    STATUS_CONNECTION_WAITING: 'notification.connectionWaiting',
+    STATUS_REMOTE_SCAN_WAITING: 'notification.remoteScanWaiting',
+    STATUS_REMOTE_SERVER_ERROR: 'notification.remoteServerError',
+    STATUS_NO_ENABLED_PAIRS: 'notification.noEnabledPairs',
     NEW_VERSION_AVAILABLE: (url: string) =>
       `A new version of SeedSync is available! Click <a href="${url}" target="blank">here</a> to grab the latest version.`,
   },

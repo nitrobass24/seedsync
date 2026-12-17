@@ -1,5 +1,6 @@
 import { Component, ChangeDetectionStrategy, OnInit, OnDestroy, input, output, computed } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { TranslocoPipe } from '@jsverse/transloco';
 import { Subject, Subscription, debounceTime, filter } from 'rxjs';
 import { REDACTED_SENTINEL } from '../../models/config';
 
@@ -25,7 +26,7 @@ let nextDirectoryInputId = 0;
 @Component({
   selector: 'app-option',
   standalone: true,
-  imports: [FormsModule],
+  imports: [FormsModule, TranslocoPipe],
   templateUrl: './option.component.html',
   styleUrls: ['./option.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,

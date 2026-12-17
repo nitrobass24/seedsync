@@ -1,4 +1,5 @@
 import { Injectable, inject } from '@angular/core';
+import { TranslocoService } from '@jsverse/transloco';
 import { BehaviorSubject, Observable, of } from 'rxjs';
 import { tap } from 'rxjs/operators';
 
@@ -10,6 +11,7 @@ import { Localization } from '../../models/localization';
 
 @Injectable({ providedIn: 'root' })
 export class AutoQueueService {
+  private readonly transloco = inject(TranslocoService);
   private readonly AUTOQUEUE_GET_URL = '/server/autoqueue/get';
 
   private readonly connectedService = inject(ConnectedService);
@@ -47,7 +49,7 @@ export class AutoQueueService {
       return of({
         success: false,
         data: null,
-        errorMessage: `Pattern '${pattern}' already exists.`,
+        errorMessage: this.transloco.translate('autoqueue.patternExists', { pattern }),
       });
     }
 
@@ -77,7 +79,7 @@ export class AutoQueueService {
       return of({
         success: false,
         data: null,
-        errorMessage: `Pattern '${pattern}' not found.`,
+        errorMessage: this.transloco.translate('autoqueue.patternNotFound', { pattern }),
       });
     }
 

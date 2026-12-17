@@ -58,7 +58,7 @@
                   class="btn btn-sm btn-outline-secondary directory-browse-btn"
                   [disabled]="disabled() || browseDisabled()"
                   (click)="onBrowseClick()">
-            Browse&hellip;
+            {{ 'common.browse' | transloco }}
           </button>
         </span>
         @if (description()) {
