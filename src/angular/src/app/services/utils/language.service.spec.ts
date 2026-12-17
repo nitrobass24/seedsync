@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
-import { throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 
 import { LanguageService } from './language.service';
 import { LoggerService } from './logger.service';
@@ -58,6 +58,21 @@ describe('LanguageService', () => {
     await service.use('fr');
     transloco.setTranslation({ nav: { settings: '' } }, 'fr', { merge: false });
     expect(transloco.translate('nav.logs')).toBe('Logs');
+  });
+
+  it('ignores a slow load that was superseded by a newer choice', async () => {
+    await service.init();
+    const french = new Subject<object>();
+    vi.spyOn(transloco, 'load').mockImplementation((lang) => (lang === 'fr' ? french : of({})));
+
+    const slow = service.use('fr');
+    await service.use('en');
+    french.next({});
+    await slow;
+
+    expect(service.language()).toBe('en');
+    expect(transloco.getActiveLang()).toBe('en');
+    expect(localStorage.getItem(StorageKeys.LANGUAGE)).toBe('en');
   });
 
   it('keeps the current language when the translation cannot be loaded', async () => {
