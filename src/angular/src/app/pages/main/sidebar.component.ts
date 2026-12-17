@@ -69,10 +69,16 @@ export class SidebarComponent implements OnInit {
     this._themeService.toggle();
   }
 
-  onLanguageChange(event: Event) {
-    const language = (event.target as HTMLSelectElement).value;
+  async onLanguageChange(event: Event) {
+    const select = event.target as HTMLSelectElement;
+    const language = select.value;
     if (isLanguage(language)) {
-      void this._languageService.use(language);
+      await this._languageService.use(language);
+      // On a failed load language() is unchanged, so the bindings would leave
+      // the browser's own selection in place. A newer choice is left alone.
+      if (select.value === language) {
+        select.value = this.language();
+      }
     }
   }
 }

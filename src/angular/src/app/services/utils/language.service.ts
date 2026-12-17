@@ -14,6 +14,9 @@ export class LanguageService {
   private readonly _language = signal<Language>(DEFAULT_LANGUAGE);
   readonly language = this._language.asReadonly();
 
+  /** Bumped per request, so a slow load can't override a newer choice. */
+  private requestSeq = 0;
+
   /** Activates the saved language. Awaited before first render to avoid a flash of English. */
   async init(): Promise<void> {
     let stored: string | null = null;
@@ -38,12 +41,17 @@ export class LanguageService {
     }
   }
 
+  /** @returns false when the load failed or a newer request took over. */
   private async activate(language: Language): Promise<boolean> {
+    const seq = ++this.requestSeq;
     try {
       await firstValueFrom(this.transloco.load(language));
     } catch (err) {
       // e.g. the lazy chunk is gone after an upgrade: keep the current language.
       this.logger.error('Failed to load language %s: %O', language, err);
+      return false;
+    }
+    if (seq !== this.requestSeq) {
       return false;
     }
     this.transloco.setActiveLang(language);

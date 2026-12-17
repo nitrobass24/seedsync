@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { TranslocoService } from '@jsverse/transloco';
+import { of, throwError } from 'rxjs';
 
 import { SidebarComponent } from './sidebar.component';
 import { ServerCommandService } from '../../services/server/server-command.service';
@@ -49,5 +50,12 @@ describe('SidebarComponent language selector', () => {
       expect(fixture.nativeElement.textContent).toContain('Mode clair');
     });
     expect(fixture.nativeElement.textContent).not.toContain('Restart');
+  });
+
+  it('goes back to the active language when the chosen one cannot be loaded', async () => {
+    vi.spyOn(TestBed.inject(TranslocoService), 'load').mockReturnValue(throwError(() => new Error('chunk missing')));
+    select.value = 'fr';
+    select.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => expect(select.value).toBe('en'));
   });
 });
