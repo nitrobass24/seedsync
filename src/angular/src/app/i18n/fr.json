@@ -436,5 +436,9 @@
     "remoteScanWaiting": "En attente de réponse du serveur distant...",
     "remoteServerError": "Connexion au serveur distant perdue. Nouvelle tentative automatique.",
     "noEnabledPairs": "Toutes les paires de dossiers sont désactivées. Activez-en une dans les réglages pour lancer la synchronisation."
+  },
+  "format": {
+    "dateTime": "EEE d MMM yyyy, HH:mm:ss",
+    "sizeUnits": "o,Ko,Mo,Go,To,Po"
   }
 }

@@ -1,3 +1,4 @@
+import { registerLocaleData } from '@angular/common';
 import { EnvironmentProviders, Injectable } from '@angular/core';
 import { Translation, TranslocoLoader, provideTransloco } from '@jsverse/transloco';
 import { Observable, from, of } from 'rxjs';
@@ -19,9 +20,14 @@ export function isLanguage(value: string | null): value is Language {
 }
 
 // English ships in the main bundle because it is also the fallback for missing
-// keys. Every other language is a lazy chunk, downloaded only when selected.
+// keys. Every other language is a lazy chunk, downloaded only when selected,
+// together with the Angular locale data that the date pipe needs.
 const LAZY_TRANSLATIONS: Record<Exclude<Language, 'en'>, () => Promise<Translation>> = {
-  fr: () => import('./fr.json').then((module) => module.default),
+  fr: async () => {
+    const [translation, locale] = await Promise.all([import('./fr.json'), import('@angular/common/locales/fr')]);
+    registerLocaleData(locale.default);
+    return translation.default;
+  },
 };
 
 @Injectable({ providedIn: 'root' })

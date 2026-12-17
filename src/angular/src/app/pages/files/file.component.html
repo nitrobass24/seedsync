@@ -1,4 +1,4 @@
-<ng-container *transloco="let t">
+<ng-container *transloco="let t; let lang = currentLang">
 <div class="file" [class.selected]="file().isSelected" [style.marginLeft.px]="depth() * 24" #fileElement>
     <div class="content">
         <div class="checkbox"
@@ -91,17 +91,17 @@
                         <div class="details-text">
                             {{ t('files.remoteFile') }}<br />
                             <span class="tab"></span>{{ t('files.created') }}
-                                {{(file().remoteCreatedTimestamp | date: 'EEE, MMM d yyyy, h:mm:ss a') ||
+                                {{(file().remoteCreatedTimestamp | date: t('format.dateTime') : undefined : lang) ||
                                    t('files.notAvailable')}}<br />
                             <span class="tab"></span>{{ t('files.modified') }}
-                                {{(file().remoteModifiedTimestamp | date: 'EEE, MMM d yyyy, h:mm:ss a') ||
+                                {{(file().remoteModifiedTimestamp | date: t('format.dateTime') : undefined : lang) ||
                                    t('files.notAvailable')}}<br />
                             {{ t('files.localFile') }} <br />
                             <span class="tab"></span>{{ t('files.created') }}
-                                {{(file().localCreatedTimestamp | date: 'EEE, MMM d yyyy, h:mm:ss a') ||
+                                {{(file().localCreatedTimestamp | date: t('format.dateTime') : undefined : lang) ||
                                    t('files.notAvailable')}}<br />
                             <span class="tab"></span>{{ t('files.modified') }}
-                                {{(file().localModifiedTimestamp | date: 'EEE, MMM d yyyy, h:mm:ss a') ||
+                                {{(file().localModifiedTimestamp | date: t('format.dateTime') : undefined : lang) ||
                                    t('files.notAvailable')}}
                         </div>
                     </div>
@@ -111,7 +111,7 @@
         <div class="pair">{{file().pairName}}</div>
         <div class="speed">
             @if (file().downloadingSpeed) {
-                <span>{{file().downloadingSpeed | fileSize:3}}/s</span>
+                <span>{{file().downloadingSpeed | fileSize: 3 : t('format.sizeUnits') : lang}}/s</span>
             }
             <!-- for mobile layout -->
             <div class="speed-eta">
@@ -147,7 +147,7 @@
                 </div>
             </div>
             <div class="size_info">
-                {{ t('files.sizeOf', { local: file().localSize | fileSize:3, remote: file().remoteSize | fileSize:3 }) }}
+                {{ t('files.sizeOf', { local: file().localSize | fileSize: 3 : t('format.sizeUnits') : lang, remote: file().remoteSize | fileSize: 3 : t('format.sizeUnits') : lang }) }}
             </div>
         </div>
     </div>

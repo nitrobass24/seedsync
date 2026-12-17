@@ -81,7 +81,7 @@ UI strings live in `src/angular/src/app/i18n/<lang>.json` and are rendered with 
 To add a language:
 
 1. Copy `en.json` to `<lang>.json` and translate the values (keep the keys and `{{placeholders}}`).
-2. Add it to `LANGUAGES` and `LAZY_TRANSLATIONS` in `i18n.ts`.
+2. Add it to `LANGUAGES` and `LAZY_TRANSLATIONS` in `i18n.ts`, with its Angular locale data.
 3. Run `npx ng test`: it fails if a key or placeholder is missing.
 
 ### Running Tests

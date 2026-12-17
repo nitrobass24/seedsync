@@ -436,5 +436,9 @@
     "remoteScanWaiting": "Waiting for remote server to respond...",
     "remoteServerError": "Lost connection to remote server. Retrying automatically.",
     "noEnabledPairs": "All path pairs are disabled. Enable a pair in Settings to start syncing."
+  },
+  "format": {
+    "dateTime": "EEE, MMM d yyyy, h:mm:ss a",
+    "sizeUnits": "B,KB,MB,GB,TB,PB"
   }
 }

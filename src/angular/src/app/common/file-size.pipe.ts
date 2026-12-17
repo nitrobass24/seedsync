@@ -2,7 +2,8 @@ import { Pipe, PipeTransform } from "@angular/core";
 
 /*
  * Convert bytes into largest possible unit.
- * Takes an precision argument that defaults to 2.
+ * Takes an precision argument that defaults to 2, then optionally the
+ * comma-separated unit names and the locale of the decimal separator.
  * Usage:
  *   bytes | fileSize:precision
  * Example:
@@ -14,16 +15,7 @@ import { Pipe, PipeTransform } from "@angular/core";
 @Pipe({name: "fileSize", standalone: true})
 export class FileSizePipe implements PipeTransform {
 
-  private units = [
-    "B",
-    "KB",
-    "MB",
-    "GB",
-    "TB",
-    "PB"
-  ];
-
-  transform(bytes = 0, precision = 2): string {
+  transform(bytes = 0, precision = 2, units = "B,KB,MB,GB,TB,PB", locale = "en"): string {
     if (isNaN(parseFloat(String(bytes))) || !isFinite(bytes)) { return "?"; }
 
     let unit = 0;
@@ -33,6 +25,8 @@ export class FileSizePipe implements PipeTransform {
       unit++;
     }
 
-    return Number(bytes.toPrecision(+precision)) + " " + this.units[unit];
+    const value = Number(bytes.toPrecision(+precision))
+      .toLocaleString(locale, { useGrouping: false, maximumFractionDigits: 20 });
+    return value + " " + units.split(",")[unit];
   }
 }

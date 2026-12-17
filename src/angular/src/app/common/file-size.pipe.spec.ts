@@ -43,4 +43,10 @@ describe("FileSizePipe", () => {
   it("should return '0 B' when called with no arguments", () => {
     expect(pipe.transform()).toBe("0 B");
   });
+
+  it("uses the given unit names and decimal separator", () => {
+    const units = "o,Ko,Mo,Go,To,Po";
+    expect(pipe.transform(1536, 3, units, "fr")).toBe("1,5 Ko");
+    expect(pipe.transform(0, 3, units, "fr")).toBe("0 o");
+  });
 });
