@@ -16,7 +16,7 @@ export interface ViewFile {
   isArchive: boolean;
   isSelected: boolean;
   isChecked: boolean;
-  /** Whether some (but not all) of this folder's descendants (any depth) are checked. */
+  /** Whether this folder is itself unchecked but has a checked descendant (any depth). */
   isIndeterminate: boolean;
   isQueueable: boolean;
   isStoppable: boolean;

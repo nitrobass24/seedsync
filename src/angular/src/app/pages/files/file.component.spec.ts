@@ -590,6 +590,16 @@ describe('FileComponent nested downloading indicator', () => {
     expect(text.textContent.trim()).toBe('Nested FilesDownloading');
   });
 
+  it('shows only the nested icon for a stopped folder with a downloading descendant', () => {
+    fixture.componentRef.setInput('file', makeViewFile({
+      status: ViewFileStatus.STOPPED, hasDownloadingDescendant: true, isStoppable: true,
+    }));
+    fixture.detectChanges();
+
+    const icons = [...fixture.nativeElement.querySelectorAll('.status img')].map((img: Element) => img.className);
+    expect(icons).toEqual(['nested-downloading']);
+  });
+
   it('does not fall through to the capitalized status text when hasDownloadingDescendant is true', () => {
     fixture.componentRef.setInput('file', makeViewFile({
       status: ViewFileStatus.QUEUED, hasDownloadingDescendant: true, isStoppable: true,

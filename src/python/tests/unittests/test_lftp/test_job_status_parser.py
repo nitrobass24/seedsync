@@ -2061,6 +2061,12 @@ class TestLftpJobStatusParserHelpers(unittest.TestCase):
         self.parser.set_base_remote_dir_path("/remote/path")
         self.assertEqual("TopDir/leaf.rar", self.parser._extract_name("/remote/path/TopDir/leaf.rar"))
 
+    def test_extract_name_with_a_current_directory_base(self):
+        """normpath drops the "./", so a "." base leaves nothing to strip."""
+        self.parser.set_base_remote_dir_path(".")
+        self.assertEqual("TopDir/leaf.rar", self.parser._extract_name("./TopDir/leaf.rar"))
+        self.assertEqual("leaf.rar", self.parser._extract_name("./leaf.rar"))
+
     def test_extract_name_returns_bare_name_for_top_level_job(self):
         self.parser.set_base_remote_dir_path("/remote/path")
         self.assertEqual("leaf.rar", self.parser._extract_name("/remote/path/leaf.rar"))
