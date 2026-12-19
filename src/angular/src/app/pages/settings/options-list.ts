@@ -368,6 +368,18 @@ export const OPTIONS_CONTEXT_ADVANCED_LFTP: IOptionsContext = {
     },
     {
       type: OptionType.Text,
+      label: 'setting.lftp.sftp_max_packets_in_flight.label',
+      valuePath: ['lftp', 'sftp_max_packets_in_flight'],
+      description: 'setting.lftp.sftp_max_packets_in_flight.description',
+    },
+    {
+      type: OptionType.Text,
+      label: 'setting.lftp.sftp_size_read.label',
+      valuePath: ['lftp', 'sftp_size_read'],
+      description: 'setting.lftp.sftp_size_read.description',
+    },
+    {
+      type: OptionType.Text,
       label: 'setting.lftp.pget_min_chunk_size.label',
       valuePath: ['lftp', 'pget_min_chunk_size'],
       description: 'setting.lftp.pget_min_chunk_size.description',

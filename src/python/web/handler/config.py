@@ -27,6 +27,8 @@ _LFTP_TUNING_KEYS: frozenset[tuple[str, str]] = frozenset(
         ("lftp", "use_temp_file"),
         ("lftp", "net_limit_rate"),
         ("lftp", "net_socket_buffer"),
+        ("lftp", "sftp_max_packets_in_flight"),
+        ("lftp", "sftp_size_read"),
         ("lftp", "pget_min_chunk_size"),
         ("lftp", "mirror_parallel_directories"),
         ("lftp", "net_timeout"),

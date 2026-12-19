@@ -199,6 +199,8 @@ These settings are collapsed by default under **Advanced LFTP** in the Settings 
 
 - **Socket Buffer Size**: Socket buffer size. Supports suffixes like `8M`, `16M`. Larger values improve throughput on fast links. (`net:socket-buffer`)
 - **Min Chunk Size**: Minimum chunk size for parallel file downloads. Supports suffixes like `100M`. (`pget:min-chunk-size`)
+- **SFTP Packets In Flight**: Number of SFTP read requests kept in flight per connection, defaults to `128` (LFTP's own default is `16`). Higher values greatly improve throughput on high-latency links. Only applies to SFTP transfers. (`sftp:max-packets-in-flight`)
+- **SFTP Read Size**: Size of each SFTP read request in bytes, defaults to `131072` (LFTP's own default is 32K). Per-connection throughput is capped near (packets in flight × read size) ÷ round-trip time, so on a slow-feeling high-latency link raise these two before adding connections. Only applies to SFTP transfers. (`sftp:size-read`)
 - **Parallel Directories**: Download directory contents in parallel rather than sequentially. (`mirror:parallel-directories`)
 - **Network Timeout (s)**: Seconds to wait for network operations before timing out. (`net:timeout`)
 - **Max Retries**: Maximum number of retries on network errors. `0` for unlimited. (`net:max-retries`)

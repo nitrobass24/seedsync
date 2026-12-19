@@ -156,6 +156,14 @@
         "label": "Socket Buffer Size",
         "description": "Socket buffer size. Supports suffixes: K, M (e.g. 8M, 16M). Larger values improve throughput on fast links.\n(net:socket-buffer)"
       },
+      "sftp_max_packets_in_flight": {
+        "label": "SFTP Packets In Flight",
+        "description": "Number of SFTP read requests kept in flight per connection. Higher values greatly improve throughput on high-latency links.\n(sftp:max-packets-in-flight)"
+      },
+      "sftp_size_read": {
+        "label": "SFTP Read Size",
+        "description": "Size of each SFTP read request, in bytes (e.g. 131072). Per-connection throughput is capped near (packets in flight × read size) ÷ round-trip time.\n(sftp:size-read)"
+      },
       "pget_min_chunk_size": {
         "label": "Min Chunk Size",
         "description": "Minimum chunk size for parallel file downloads. Supports suffixes: K, M, G (e.g. 100M).\n(pget:min-chunk-size)"

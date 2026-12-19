@@ -156,6 +156,14 @@
         "label": "Taille du tampon réseau",
         "description": "Taille du tampon réseau (socket). Suffixes acceptés : K, M (ex. 8M, 16M). Une valeur plus grande améliore le débit sur les liaisons rapides.\n(net:socket-buffer)"
       },
+      "sftp_max_packets_in_flight": {
+        "label": "Requêtes SFTP simultanées",
+        "description": "Nombre de requêtes de lecture SFTP en attente par connexion. Une valeur plus élevée améliore nettement le débit sur les liaisons à forte latence.\n(sftp:max-packets-in-flight)"
+      },
+      "sftp_size_read": {
+        "label": "Taille des lectures SFTP",
+        "description": "Taille de chaque requête de lecture SFTP, en octets (ex. 131072). Le débit par connexion est limité à environ (requêtes simultanées × taille de lecture) ÷ temps aller-retour.\n(sftp:size-read)"
+      },
       "pget_min_chunk_size": {
         "label": "Taille min. des segments",
         "description": "Taille minimale des segments pour le téléchargement parallèle des fichiers. Suffixes acceptés : K, M, G (ex. 100M).\n(pget:min-chunk-size)"
