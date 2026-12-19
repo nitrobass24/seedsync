@@ -500,7 +500,7 @@ class Seedsync:
         # pipelining lifts the per-connection ceiling; on low-latency links these
         # just act as generous caps.
         config.lftp.sftp_max_packets_in_flight = 128
-        config.lftp.sftp_size_read = "0x20000"
+        config.lftp.sftp_size_read = 131072
         config.lftp.pget_min_chunk_size = "100M"
         config.lftp.mirror_parallel_directories = True
         config.lftp.net_timeout = 20

@@ -148,7 +148,7 @@ def configure_lftp(lftp: Lftp, config: Config) -> None:
         lftp.net_socket_buffer = cfg.net_socket_buffer
     if cfg.sftp_max_packets_in_flight is not None:
         lftp.sftp_max_packets_in_flight = cfg.sftp_max_packets_in_flight
-    if cfg.sftp_size_read:
+    if cfg.sftp_size_read is not None:
         lftp.sftp_size_read = cfg.sftp_size_read
     if cfg.pget_min_chunk_size:
         lftp.min_chunk_size = cfg.pget_min_chunk_size

@@ -520,12 +520,14 @@ class Lftp:
         self.__set(Lftp.__SET_SFTP_MAX_PACKETS_IN_FLIGHT, str(value))
 
     @property
-    def sftp_size_read(self) -> str:
-        return self.__get(Lftp.__SET_SFTP_SIZE_READ)
+    def sftp_size_read(self) -> int:
+        return int(self.__get(Lftp.__SET_SFTP_SIZE_READ), 0)
 
     @sftp_size_read.setter
-    def sftp_size_read(self, value: str):
-        self.__set(Lftp.__SET_SFTP_SIZE_READ, value)
+    def sftp_size_read(self, value: int):
+        if value < 1:
+            raise ValueError("Read size must be positive")
+        self.__set(Lftp.__SET_SFTP_SIZE_READ, str(value))
 
     @property
     def net_socket_buffer(self) -> str:

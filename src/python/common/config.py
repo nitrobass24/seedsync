@@ -293,7 +293,7 @@ class Config(Persist):
         net_limit_rate = PROP("net_limit_rate", Checkers.string_allow_empty, Converters.null)
         net_socket_buffer = PROP("net_socket_buffer", Checkers.string_allow_empty, Converters.null)
         sftp_max_packets_in_flight = PROP("sftp_max_packets_in_flight", Checkers.int_positive, Converters.int)
-        sftp_size_read = PROP("sftp_size_read", Checkers.string_allow_empty, Converters.null)
+        sftp_size_read = PROP("sftp_size_read", Checkers.int_positive, Converters.int)
         pget_min_chunk_size = PROP("pget_min_chunk_size", Checkers.string_allow_empty, Converters.null)
         mirror_parallel_directories = PROP("mirror_parallel_directories", Checkers.null, Converters.bool)
         net_timeout = PROP("net_timeout", Checkers.int_non_negative, Converters.int)

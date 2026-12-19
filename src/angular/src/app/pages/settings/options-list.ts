@@ -407,7 +407,7 @@ export const OPTIONS_CONTEXT_ADVANCED_LFTP: IOptionsContext = {
       label: 'SFTP Read Size',
       valuePath: ['lftp', 'sftp_size_read'],
       description:
-        'Size of each SFTP read request, in bytes (hex like 0x20000 is accepted). ' +
+        'Size of each SFTP read request, in bytes (e.g. 131072). ' +
         'Per-connection throughput is capped near (packets in flight × read size) ÷ round-trip time.\n' +
         '(sftp:size-read)',
     },

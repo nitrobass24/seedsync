@@ -39,7 +39,7 @@ export interface Lftp {
   net_limit_rate: string | null;
   net_socket_buffer: string | null;
   sftp_max_packets_in_flight: number | null;
-  sftp_size_read: string | null;
+  sftp_size_read: number | null;
   pget_min_chunk_size: string | null;
   mirror_parallel_directories: boolean | null;
   net_timeout: number | null;

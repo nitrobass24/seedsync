@@ -224,7 +224,7 @@ class TestConfigureLftp(unittest.TestCase):
         config.lftp.net_limit_rate = "1M"
         config.lftp.net_socket_buffer = "65536"
         config.lftp.sftp_max_packets_in_flight = 128
-        config.lftp.sftp_size_read = "0x20000"
+        config.lftp.sftp_size_read = 131072
         config.lftp.pget_min_chunk_size = "100k"
 
         configure_lftp(lftp, config)
@@ -232,7 +232,7 @@ class TestConfigureLftp(unittest.TestCase):
         self.assertEqual(lftp.rate_limit, "1M")
         self.assertEqual(lftp.net_socket_buffer, "65536")
         self.assertEqual(lftp.sftp_max_packets_in_flight, 128)
-        self.assertEqual(lftp.sftp_size_read, "0x20000")
+        self.assertEqual(lftp.sftp_size_read, 131072)
         self.assertEqual(lftp.min_chunk_size, "100k")
 
     def test_optional_settings_skipped_when_falsy(self):
