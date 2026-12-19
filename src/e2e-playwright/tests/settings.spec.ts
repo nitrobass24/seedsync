@@ -165,14 +165,14 @@ test.describe("Settings Page", () => {
     await expect(body).toBeVisible();
   });
 
-  test("expanded Advanced LFTP section shows all 7 advanced options", async ({
+  test("expanded Advanced LFTP section shows all 9 advanced options", async ({
     page,
   }) => {
     await settings.expandSection("Advanced LFTP");
 
     const section = settings.getSection("Advanced LFTP");
     const options = section.locator("app-option");
-    await expect(options).toHaveCount(7);
+    await expect(options).toHaveCount(9);
   });
 
   test("restart notification appears after config change", async ({ apiGet, apiSetConfig }) => {
