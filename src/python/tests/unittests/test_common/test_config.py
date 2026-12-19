@@ -257,6 +257,8 @@ class TestConfig(unittest.TestCase):
             "use_temp_file": "True",
             "net_limit_rate": "500K",
             "net_socket_buffer": "8M",
+            "sftp_max_packets_in_flight": "128",
+            "sftp_size_read": "131072",
             "pget_min_chunk_size": "100M",
             "mirror_parallel_directories": "True",
             "net_timeout": "20",
@@ -284,6 +286,8 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(True, lftp.use_temp_file)
         self.assertEqual("500K", lftp.net_limit_rate)
         self.assertEqual("8M", lftp.net_socket_buffer)
+        self.assertEqual(128, lftp.sftp_max_packets_in_flight)
+        self.assertEqual(131072, lftp.sftp_size_read)
         self.assertEqual("100M", lftp.pget_min_chunk_size)
         self.assertEqual(True, lftp.mirror_parallel_directories)
         self.assertEqual(20, lftp.net_timeout)
@@ -618,6 +622,8 @@ class TestConfig(unittest.TestCase):
         config.lftp.use_temp_file = True
         config.lftp.net_limit_rate = "500K"
         config.lftp.net_socket_buffer = "8M"
+        config.lftp.sftp_max_packets_in_flight = 128
+        config.lftp.sftp_size_read = 131072
         config.lftp.pget_min_chunk_size = "100M"
         config.lftp.mirror_parallel_directories = True
         config.lftp.net_timeout = 20
@@ -666,6 +672,8 @@ class TestConfig(unittest.TestCase):
         use_temp_file = True
         net_limit_rate = 500K
         net_socket_buffer = 8M
+        sftp_max_packets_in_flight = 128
+        sftp_size_read = 131072
         pget_min_chunk_size = 100M
         mirror_parallel_directories = True
         net_timeout = 20
