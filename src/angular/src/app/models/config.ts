@@ -38,6 +38,8 @@ export interface Lftp {
   use_temp_file: boolean | null;
   net_limit_rate: string | null;
   net_socket_buffer: string | null;
+  sftp_max_packets_in_flight: number | null;
+  sftp_size_read: string | null;
   pget_min_chunk_size: string | null;
   mirror_parallel_directories: boolean | null;
   net_timeout: number | null;
@@ -133,6 +135,8 @@ export const DEFAULT_CONFIG: Config = {
     use_temp_file: null,
     net_limit_rate: null,
     net_socket_buffer: null,
+    sftp_max_packets_in_flight: null,
+    sftp_size_read: null,
     pget_min_chunk_size: null,
     mirror_parallel_directories: null,
     net_timeout: null,

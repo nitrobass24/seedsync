@@ -395,6 +395,24 @@ export const OPTIONS_CONTEXT_ADVANCED_LFTP: IOptionsContext = {
     },
     {
       type: OptionType.Text,
+      label: 'SFTP Packets In Flight',
+      valuePath: ['lftp', 'sftp_max_packets_in_flight'],
+      description:
+        'Number of SFTP read requests kept in flight per connection. ' +
+        'Higher values greatly improve throughput on high-latency links.\n' +
+        '(sftp:max-packets-in-flight)',
+    },
+    {
+      type: OptionType.Text,
+      label: 'SFTP Read Size',
+      valuePath: ['lftp', 'sftp_size_read'],
+      description:
+        'Size of each SFTP read request, in bytes (hex like 0x20000 is accepted). ' +
+        'Per-connection throughput is capped near (packets in flight × read size) ÷ round-trip time.\n' +
+        '(sftp:size-read)',
+    },
+    {
+      type: OptionType.Text,
       label: 'Min Chunk Size',
       valuePath: ['lftp', 'pget_min_chunk_size'],
       description:

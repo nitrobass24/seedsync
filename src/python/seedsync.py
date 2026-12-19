@@ -495,6 +495,12 @@ class Seedsync:
 
         config.lftp.net_limit_rate = ""
         config.lftp.net_socket_buffer = "8M"
+        # lftp's sftp defaults (16 packets x 32K reads = 512K in flight) cap each
+        # connection at ~window/RTT, e.g. ~4.4 MB/s at 115ms RTT. Deeper
+        # pipelining lifts the per-connection ceiling; on low-latency links these
+        # just act as generous caps.
+        config.lftp.sftp_max_packets_in_flight = 128
+        config.lftp.sftp_size_read = "0x20000"
         config.lftp.pget_min_chunk_size = "100M"
         config.lftp.mirror_parallel_directories = True
         config.lftp.net_timeout = 20
