@@ -253,6 +253,21 @@ describe('HeaderComponent notification text', () => {
     });
   });
 
+  it('shows the remote scan error with the server text as is', async () => {
+    const transloco = TestBed.inject(TranslocoService);
+    await firstValueFrom(transloco.load('en'));
+    TestBed.inject(NotificationService).show(
+      createNotification(NotificationLevel.WARNING, Localization.Notification.STATUS_REMOTE_SERVER_ERROR_DETAILS, false, {
+        error: 'Timeout {{ name }}',
+      }),
+    );
+
+    const fixture = TestBed.createComponent(HeaderComponent);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Lost connection to remote server. Retrying automatically.');
+    expect(fixture.nativeElement.textContent).toContain('Timeout {{ name }}');
+  });
+
   it('translates a key when shown, in the current language, and shows other text as is', async () => {
     const transloco = TestBed.inject(TranslocoService);
     await firstValueFrom(transloco.load('en'));

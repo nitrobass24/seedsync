@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { firstValueFrom } from 'rxjs';
+import { formatDate } from '@angular/common';
 import { TestBed } from '@angular/core/testing';
 import { Translation, TranslocoService } from '@jsverse/transloco';
 
@@ -65,6 +66,32 @@ describe('translations', () => {
     await firstValueFrom(transloco.load('en'));
     expect(() => transloco.translate('optoins.all')).toThrow('optoins.all');
     expect(transloco.translate('Some server message.')).toBe('Some server message.');
+  });
+
+  it('does not interpolate placeholders found inside a parameter value', async () => {
+    const transloco = TestBed.inject(TranslocoService);
+    await firstValueFrom(transloco.load('en'));
+    expect(transloco.translate('autoqueue.patternExists', { pattern: '*{{pattern}}*' })).toBe(
+      "Pattern '*{{pattern}}*' already exists.",
+    );
+    expect(transloco.translate('notification.remoteServerErrorDetails', { error: 'bad {{ name }} {{nav.dashboard}}' })).toBe(
+      'Lost connection to remote server. Retrying automatically. <br />bad {{ name }} {{nav.dashboard}}',
+    );
+  });
+
+  for (const { id } of LANGUAGES) {
+    it(`${id} has a usable date format and six size units`, async () => {
+      const translation = await load(id);
+      expect(translation['format.sizeUnits'].split(',')).toHaveLength(6);
+      expect(translation['format.sizeUnits'].split(',').every((unit) => unit.trim() !== '')).toBe(true);
+      expect(formatDate(new Date(2026, 11, 17, 15, 4, 5), translation['format.dateTime'], 'en')).toMatch(/2026/);
+    });
+  }
+
+  it('fails specs on a missing hyphenated key', async () => {
+    const transloco = TestBed.inject(TranslocoService);
+    await firstValueFrom(transloco.load('en'));
+    expect(() => transloco.translate('section.advanced-lftpp')).toThrow('section.advanced-lftpp');
   });
 
   it('only accepts known languages', () => {

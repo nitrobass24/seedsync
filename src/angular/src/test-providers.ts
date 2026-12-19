@@ -8,7 +8,7 @@ import { DEFAULT_LANGUAGE, provideI18n } from './app/i18n/i18n';
 class FailOnMissingKey implements TranslocoMissingHandler {
   handle(key: string): string {
     // Literal text, such as a server message in a notification, is shown as is.
-    if (/^[a-z]\w*(\.\w+)+$/.test(key)) {
+    if (/^[a-z][\w-]*(\.[\w-]+)+$/.test(key)) {
       throw new Error(`Missing translation key: ${key}`);
     }
     return key;

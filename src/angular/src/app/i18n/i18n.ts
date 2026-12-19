@@ -1,6 +1,13 @@
 import { registerLocaleData } from '@angular/common';
 import { EnvironmentProviders, Injectable } from '@angular/core';
-import { Translation, TranslocoLoader, provideTransloco } from '@jsverse/transloco';
+import {
+  DefaultTranspiler,
+  Translation,
+  TranslocoLoader,
+  TranspileParams,
+  provideTransloco,
+  provideTranslocoTranspiler,
+} from '@jsverse/transloco';
 import { Observable, from, of } from 'rxjs';
 
 import en from './en.json';
@@ -38,16 +45,45 @@ export class BundledTranslationLoader implements TranslocoLoader {
   }
 }
 
+const PLACEHOLDER = /{{\s*([^{}]*?)\s*}}/g;
+
+/**
+ * Fills each placeholder once. Transloco's default transpiler scans its own output
+ * again, so a `{{x}}` inside a parameter (a pattern, a file name, server text)
+ * would be replaced too, or loop forever when it names itself.
+ */
+@Injectable()
+export class SinglePassTranspiler extends DefaultTranspiler {
+  override transpile(args: TranspileParams): unknown {
+    const { value, params = {}, translation } = args;
+    if (typeof value !== 'string') {
+      return super.transpile(args);
+    }
+    return value.replace(PLACEHOLDER, (_match, name: string) => {
+      const param: unknown = (params as Record<string, unknown>)[name];
+      if (param !== undefined && param !== null) {
+        return String(param);
+      }
+      // A reference to another translation, as the default transpiler allows.
+      const other: unknown = translation[name];
+      return typeof other === 'string' ? String(this.transpile({ ...args, value: other })) : '';
+    });
+  }
+}
+
 export function provideI18n(): EnvironmentProviders[] {
-  return provideTransloco({
-    config: {
-      availableLangs: LANGUAGES.map((language) => language.id),
-      defaultLang: DEFAULT_LANGUAGE,
-      fallbackLang: DEFAULT_LANGUAGE,
-      // Not logged: notifications may carry the server's own text, which is not a key.
-      missingHandler: { useFallbackTranslation: true, logMissingKey: false },
-      reRenderOnLangChange: true,
-    },
-    loader: BundledTranslationLoader,
-  });
+  return [
+    ...provideTransloco({
+      config: {
+        availableLangs: LANGUAGES.map((language) => language.id),
+        defaultLang: DEFAULT_LANGUAGE,
+        fallbackLang: DEFAULT_LANGUAGE,
+        // Not logged: notifications may carry the server's own text, which is not a key.
+        missingHandler: { useFallbackTranslation: true, logMissingKey: false },
+        reRenderOnLangChange: true,
+      },
+      loader: BundledTranslationLoader,
+    }),
+    provideTranslocoTranspiler(SinglePassTranspiler),
+  ];
 }
