@@ -6,6 +6,8 @@ import { LoggerService } from './logger.service';
 import { StorageKeys } from '../../common/storage-keys';
 import { DEFAULT_LANGUAGE, Language, isLanguage } from '../../i18n/i18n';
 
+export const START_TIMEOUT_MS = 3000;
+
 @Injectable({ providedIn: 'root' })
 export class LanguageService {
   private readonly logger = inject(LoggerService);
@@ -17,7 +19,11 @@ export class LanguageService {
   /** Bumped per request, so a slow load can't override a newer choice. */
   private requestSeq = 0;
 
-  /** Activates the saved language. Awaited before first render to avoid a flash of English. */
+  /**
+   * Activates the saved language. Awaited before first render to avoid a flash
+   * of English, but for at most START_TIMEOUT_MS: a stalled load must not keep
+   * the page blank. The UI then starts in English and switches when it arrives.
+   */
   async init(): Promise<void> {
     let stored: string | null = null;
     try {
@@ -27,7 +33,11 @@ export class LanguageService {
     }
     // Always load English: it is the fallback for keys a translation is missing.
     await firstValueFrom(this.transloco.load(DEFAULT_LANGUAGE));
-    await this.activate(isLanguage(stored) ? stored : DEFAULT_LANGUAGE);
+    const activated = this.activate(isLanguage(stored) ? stored : DEFAULT_LANGUAGE);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => (timer = setTimeout(resolve, START_TIMEOUT_MS)));
+    await Promise.race([activated, timeout]);
+    clearTimeout(timer);
   }
 
   async use(language: Language): Promise<void> {

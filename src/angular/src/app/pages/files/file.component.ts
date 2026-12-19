@@ -3,7 +3,7 @@ import {
   ViewChild, ElementRef, input, output, inject
 } from '@angular/core';
 import { AsyncPipe, DatePipe } from '@angular/common';
-import { TranslocoDirective } from '@jsverse/transloco';
+import { TranslocoDirective, TranslocoPipe } from '@jsverse/transloco';
 
 import { ViewFile, ViewFileStatus } from '../../models/view-file';
 import { ViewFileOptions } from '../../models/view-file-options';
@@ -49,6 +49,7 @@ export interface FileCleanupEvent {
     FileSizePipe,
     EtaPipe,
     TranslocoDirective,
+    TranslocoPipe,
     ClickStopPropagationDirective,
   ],
   templateUrl: './file.component.html',

@@ -1,14 +1,15 @@
 import '@angular/compiler';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TestBed } from '@angular/core/testing';
-import { BehaviorSubject } from 'rxjs';
+import { TranslocoService } from '@jsverse/transloco';
+import { BehaviorSubject, firstValueFrom } from 'rxjs';
 
 import { HeaderComponent } from './header.component';
 import { ServerStatusService } from '../../services/server/server-status.service';
 import { NotificationService } from '../../services/utils/notification.service';
 import { LoggerService } from '../../services/utils/logger.service';
 import { ServerStatus } from '../../models/server-status';
-import { Notification, NotificationLevel } from '../../models/notification';
+import { Notification, NotificationLevel, createNotification } from '../../models/notification';
 import { Localization } from '../../models/localization';
 
 function makeStatus(overrides: Partial<{
@@ -111,7 +112,8 @@ describe('HeaderComponent', () => {
 
     const warning = notifications.find(n => n.level === NotificationLevel.WARNING);
     expect(warning).toBeDefined();
-    expect(warning!.text).toContain('Timeout');
+    expect(warning!.text).toBe(Localization.Notification.STATUS_REMOTE_SERVER_ERROR_DETAILS);
+    expect(warning!.params).toEqual({ error: 'Timeout' });
   });
 
   // --- No enabled pairs ---
@@ -220,7 +222,7 @@ describe('HeaderComponent', () => {
       },
     }));
 
-    expect(notifications.some(n => n.text.includes('Timeout'))).toBe(false);
+    expect(notifications.some(n => n.params?.['error'] === 'Timeout')).toBe(false);
   });
 
   it('should clean up all notifications when server recovers from complex state', () => {
@@ -237,5 +239,35 @@ describe('HeaderComponent', () => {
       controller: { latestRemoteScanTime: new Date(), noEnabledPairs: false },
     }));
     expect(notifications.length).toBe(0);
+  });
+});
+
+describe('HeaderComponent notification text', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: ServerStatusService, useValue: { status$: new BehaviorSubject<ServerStatus>(makeStatus()).asObservable() } },
+        NotificationService,
+        { provide: LoggerService, useValue: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
+      ],
+    });
+  });
+
+  it('translates a key when shown, in the current language, and shows other text as is', async () => {
+    const transloco = TestBed.inject(TranslocoService);
+    await firstValueFrom(transloco.load('en'));
+    const notifications = TestBed.inject(NotificationService);
+    notifications.show(createNotification(NotificationLevel.DANGER, 'action.bulkFailed', true, { failures: 1, total: 2 }));
+    notifications.show(createNotification(NotificationLevel.DANGER, 'Remote error: disk full', true));
+
+    const fixture = TestBed.createComponent(HeaderComponent);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('1 of 2 items failed');
+    expect(fixture.nativeElement.textContent).toContain('Remote error: disk full');
+
+    await firstValueFrom(transloco.load('fr'));
+    transloco.setActiveLang('fr');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Échec pour 1 élément(s) sur 2');
   });
 });

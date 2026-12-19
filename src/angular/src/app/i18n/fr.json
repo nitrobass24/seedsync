@@ -435,6 +435,7 @@
     "connectionWaiting": "En attente de réponse du service SeedSync...",
     "remoteScanWaiting": "En attente de réponse du serveur distant...",
     "remoteServerError": "Connexion au serveur distant perdue. Nouvelle tentative automatique.",
+    "remoteServerErrorDetails": "Connexion au serveur distant perdue. Nouvelle tentative automatique. <br />{{error}}",
     "noEnabledPairs": "Toutes les paires de dossiers sont désactivées. Activez-en une dans les réglages pour lancer la synchronisation."
   },
   "format": {

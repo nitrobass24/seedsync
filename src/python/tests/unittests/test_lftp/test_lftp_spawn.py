@@ -304,6 +304,18 @@ class TestLftpStatusTimeout(unittest.TestCase):
         with patch.object(fake, "expect", side_effect=lftp_mod.pexpect.exceptions.TIMEOUT("timed out")):
             self.assertIsNone(lftp.status())
 
+    def test_kill_raises_when_status_is_unavailable(self):
+        """An unreadable job list isn't "no such job": Stop must not report
+        that there was nothing to stop, or count it as a finished job."""
+        lftp, fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+        with patch.object(fake, "expect", side_effect=lftp_mod.pexpect.exceptions.TIMEOUT("timed out")):
+            with self.assertRaises(LftpError):
+                lftp.kill("a.mkv")
+
+    def test_kill_returns_false_when_the_job_is_not_listed(self):
+        lftp, _fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+        self.assertFalse(lftp.kill("a.mkv"))
+
     def test_status_is_empty_list_when_there_are_no_jobs(self):
         lftp, _fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
         self.assertEqual([], lftp.status())

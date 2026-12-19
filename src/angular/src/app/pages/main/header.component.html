@@ -12,7 +12,7 @@
           <span>&#10006;</span>
         </button>
       }
-      <span [innerHTML]="notif.text | transloco"></span>
+      <span [innerHTML]="notif.text | transloco: notif.params"></span>
     </div>
   }
 </div>

@@ -435,6 +435,7 @@
     "connectionWaiting": "Waiting for SeedSync service to respond...",
     "remoteScanWaiting": "Waiting for remote server to respond...",
     "remoteServerError": "Lost connection to remote server. Retrying automatically.",
+    "remoteServerErrorDetails": "Lost connection to remote server. Retrying automatically. <br />{{error}}",
     "noEnabledPairs": "All path pairs are disabled. Enable a pair in Settings to start syncing."
   },
   "format": {
