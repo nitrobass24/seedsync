@@ -92,6 +92,6 @@ describe('DirectoryBrowserService', () => {
     httpMock.expectOne((r) => r.url === '/server/browse/local').error(new ProgressEvent('error'));
 
     expect(result!.success).toBe(false);
-    expect(result!.errorMessage).toBe('Failed to browse directory');
+    expect(result!.errorMessage).toBe('picker.failed');
   });
 });

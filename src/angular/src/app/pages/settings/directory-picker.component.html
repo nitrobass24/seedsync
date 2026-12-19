@@ -5,7 +5,7 @@
     </h4>
     <div class="directory-picker-path">{{ currentPath }}</div>
     @if (errorMessage) {
-      <div class="directory-picker-error">{{ errorMessage }}</div>
+      <div class="directory-picker-error">{{ errorMessage | transloco }}</div>
     }
     <div class="directory-picker-list">
       @if (loading) {

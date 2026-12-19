@@ -8,7 +8,9 @@ import { LoggerService } from './logger.service';
 export interface WebReaction {
   readonly success: boolean;
   readonly data: string | null;
+  /** A translation key, or the server's own text, which is shown as is. */
   readonly errorMessage: string | null;
+  readonly errorParams?: Record<string, unknown>;
 }
 
 @Injectable({ providedIn: 'root' })

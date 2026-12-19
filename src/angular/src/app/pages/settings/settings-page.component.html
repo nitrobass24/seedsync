@@ -35,7 +35,7 @@
                       [class.test-result-empty]="!connectionResult"
                       [class.text-success]="connectionResult && connectionResult.success"
                       [class.text-danger]="connectionResult && !connectionResult.success">
-                  {{ connectionResult?.message }}
+                  @if (connectionResult) {{{ connectionResult.message | transloco: connectionResult.params }}}
                 </span>
               </div>
               @if (connectionLockedOut) {
@@ -149,7 +149,7 @@
                   <span class="test-result" aria-live="polite" aria-atomic="true"
                         [class.text-success]="result.success"
                         [class.text-danger]="!result.success">
-                    {{ result.message }}
+                    {{ result.message | transloco: result.params }}
                   </span>
                 }
               </div>

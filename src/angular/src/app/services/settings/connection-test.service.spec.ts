@@ -35,7 +35,7 @@ describe('ConnectionTestService', () => {
     req.flush({ success: true });
 
     expect(result!.success).toBe(true);
-    expect(result!.message).toBe('Connection successful');
+    expect(result!.message).toBe('common.connectionSuccessful');
   });
 
   it('testConnection() surfaces server-provided error message on failure', () => {
@@ -58,7 +58,7 @@ describe('ConnectionTestService', () => {
     httpMock.expectOne('/server/config/test-connection').error(new ProgressEvent('error'));
 
     expect(result!.success).toBe(false);
-    expect(result!.message).toBe('Connection failed');
+    expect(result!.message).toBe('common.connectionFailed');
   });
 
   it('testConnection() forwards credentialError: true from the server', () => {

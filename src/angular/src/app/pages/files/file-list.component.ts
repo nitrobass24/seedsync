@@ -203,7 +203,7 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
     if (reaction.success) {
       this.logger.info(reaction.data);
     } else {
-      this.failAction(reaction.errorMessage ?? 'action.failed', event);
+      this.failAction(reaction.errorMessage ?? 'action.failed', event, reaction.errorParams);
     }
   }
 
@@ -216,8 +216,12 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
   // ngOnChanges can't recover the row. Surface the error and clear the child's
   // activeAction so the buttons re-enable and the spinner stops without a reload.
   // `text` is a translation key or the server's own message.
-  private failAction(text: string, event: Pick<FileActionEvent, 'clearActiveAction'>): void {
-    this.notifService.show(createNotification(NotificationLevel.DANGER, text, true));
+  private failAction(
+    text: string,
+    event: Pick<FileActionEvent, 'clearActiveAction'>,
+    params?: Record<string, unknown>,
+  ): void {
+    this.notifService.show(createNotification(NotificationLevel.DANGER, text, true, params));
     event.clearActiveAction();
     this.logger.error(text);
   }

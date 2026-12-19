@@ -1,5 +1,4 @@
 import { Injectable, inject } from '@angular/core';
-import { TranslocoService } from '@jsverse/transloco';
 import { Observable, of, from } from 'rxjs';
 import { mergeMap, toArray, tap, catchError } from 'rxjs/operators';
 
@@ -54,7 +53,6 @@ function collectBulkTargets(
  */
 @Injectable({ providedIn: 'root' })
 export class ViewFileCommandService {
-  private readonly transloco = inject(TranslocoService);
   private readonly logger = inject(LoggerService);
   private readonly modelFileService = inject(ModelFileService);
   private readonly selection = inject(ViewFileSelectionService);
@@ -90,7 +88,7 @@ export class ViewFileCommandService {
     const modelFile = resolve(key);
     if (modelFile === undefined) {
       this.logger.error('File not found: ' + key);
-      return of<WebReaction>({ success: false, data: null, errorMessage: this.transloco.translate('action.fileNotFound', { name: file.name }) });
+      return of<WebReaction>({ success: false, data: null, errorMessage: 'action.fileNotFound', errorParams: { name: file.name } });
     }
     // Return the inner observable's pipeline directly (no manual subscribe) so
     // the caller's subscription drives the request and unsubscribing cancels the

@@ -1,7 +1,8 @@
 import '@angular/compiler';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { TestBed } from '@angular/core/testing';
-import { BehaviorSubject, of, throwError } from 'rxjs';
+import { TranslocoService } from '@jsverse/transloco';
+import { BehaviorSubject, firstValueFrom, of, throwError } from 'rxjs';
 
 import { IntegrationsComponent } from './integrations.component';
 import { IntegrationsService } from '../../services/settings/integrations.service';
@@ -178,5 +179,30 @@ describe('IntegrationsComponent', () => {
     component.onSaveAdd();
 
     expect(component.errorMessage).toBe('integrations.errorExists');
+  });
+});
+
+describe('IntegrationsComponent test result', () => {
+  it('shows the result in the current language, including after a switch', async () => {
+    const test = vi.fn().mockReturnValue(of({ success: true, message: 'integrations.connectedVersion', params: { version: '4.0' } }));
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: IntegrationsService,
+          useValue: { instances$: of([makeInstance()]), create: vi.fn(), update: vi.fn(), remove: vi.fn(), refresh: vi.fn(), test },
+        },
+      ],
+    });
+    const transloco = TestBed.inject(TranslocoService);
+    await firstValueFrom(transloco.load('en'));
+    const fixture = TestBed.createComponent(IntegrationsComponent);
+    fixture.componentInstance.onTest('inst-1');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Connected (v4.0)');
+
+    await firstValueFrom(transloco.load('fr'));
+    transloco.setActiveLang('fr');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Connecté (v4.0)');
   });
 });

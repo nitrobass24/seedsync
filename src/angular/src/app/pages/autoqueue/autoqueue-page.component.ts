@@ -67,6 +67,7 @@ export class AutoQueuePageComponent implements OnInit {
             NotificationLevel.DANGER,
             reaction.errorMessage!,
             true,
+            reaction.errorParams,
           );
           this.notifService.show(notif);
         }
@@ -82,6 +83,7 @@ export class AutoQueuePageComponent implements OnInit {
             NotificationLevel.DANGER,
             reaction.errorMessage!,
             true,
+            reaction.errorParams,
           );
           this.notifService.show(notif);
         }
