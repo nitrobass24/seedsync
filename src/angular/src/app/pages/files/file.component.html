@@ -116,7 +116,7 @@
             <!-- for mobile layout -->
             <div class="speed-eta">
                 @if (file().status === ViewFileStatus.DOWNLOADING) {
-                    <span>{{ t('files.etaInline', { eta: file().eta | eta }) }}</span>
+                    <span>{{ 'files.etaInline' | transloco: { eta: file().eta | eta } }}</span>
                 }
             </div>
         </div>
@@ -147,7 +147,7 @@
                 </div>
             </div>
             <div class="size_info">
-                {{ t('files.sizeOf', { local: file().localSize | fileSize:3, remote: file().remoteSize | fileSize:3 }) }}
+                {{ 'files.sizeOf' | transloco: { local: file().localSize | fileSize:3, remote: file().remoteSize | fileSize:3 } }}
             </div>
         </div>
     </div>
