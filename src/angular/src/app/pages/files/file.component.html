@@ -1,10 +1,11 @@
+<ng-container *transloco="let t">
 <div class="file" [class.selected]="file().isSelected" [style.marginLeft.px]="depth() * 24" #fileElement>
     <div class="content">
         <div class="checkbox"
              role="checkbox"
              tabindex="0"
              [attr.aria-checked]="file().isIndeterminate ? 'mixed' : file().isChecked"
-             [attr.aria-label]="'Toggle selection for ' + file().name"
+             [attr.aria-label]="t('files.toggleSelection', { name: file().name })"
              (click)="onCheck($event, file())"
              (keyup.enter)="onCheck($event, file())"
              (keydown.space)="$event.preventDefault(); onCheck($event, file())">
@@ -14,7 +15,7 @@
         @if (hasChildren()) {
             <button type="button" class="expand-toggle" appClickStopPropagation
                     [attr.aria-expanded]="isExpanded()"
-                    [attr.aria-label]="(isExpanded() ? 'Collapse ' : 'Expand ') + file().name"
+                    [attr.aria-label]="t(isExpanded() ? 'files.collapse' : 'files.expand', { name: file().name })"
                     (click)="onToggleExpand($event, file())">
                 <span class="chevron" [class.expanded]="isExpanded()">&#9656;</span>
             </button>
@@ -65,9 +66,9 @@
             }
             <!-- don't show text for default status -->
             @if (file().hasDownloadingDescendant) {
-                <span class="text">Nested Files<br>Downloading</span>
+                <span class="text">{{ t('status.nestedFiles') }}<br>{{ t('status.nestedDownloading') }}</span>
             } @else if (file().status !== ViewFileStatus.DEFAULT) {
-                <span class="text">{{file().status | capitalize}}</span>
+                <span class="text">{{ t('status.' + file().status) }}</span>
             }
         </div>
         <div class="name">
@@ -90,20 +91,20 @@
                 @if ((options() | async)?.showDetails) {
                     <div class="details">
                         <div class="details-text">
-                            Remote File<br />
-                            <span class="tab"></span>Created:
+                            {{ t('files.remoteFile') }}<br />
+                            <span class="tab"></span>{{ t('files.created') }}
                                 {{(file().remoteCreatedTimestamp | date: 'EEE, MMM d yyyy, h:mm:ss a') ||
-                                   "Not Available"}}<br />
-                            <span class="tab"></span>Modified:
+                                   t('files.notAvailable')}}<br />
+                            <span class="tab"></span>{{ t('files.modified') }}
                                 {{(file().remoteModifiedTimestamp | date: 'EEE, MMM d yyyy, h:mm:ss a') ||
-                                   "Not Available"}}<br />
-                            Local File <br />
-                            <span class="tab"></span>Created:
+                                   t('files.notAvailable')}}<br />
+                            {{ t('files.localFile') }} <br />
+                            <span class="tab"></span>{{ t('files.created') }}
                                 {{(file().localCreatedTimestamp | date: 'EEE, MMM d yyyy, h:mm:ss a') ||
-                                   "Not Available"}}<br />
-                            <span class="tab"></span>Modified:
+                                   t('files.notAvailable')}}<br />
+                            <span class="tab"></span>{{ t('files.modified') }}
                                 {{(file().localModifiedTimestamp | date: 'EEE, MMM d yyyy, h:mm:ss a') ||
-                                   "Not Available"}}
+                                   t('files.notAvailable')}}
                         </div>
                     </div>
                 }
@@ -117,7 +118,7 @@
             <!-- for mobile layout -->
             <div class="speed-eta">
                 @if (file().status === ViewFileStatus.DOWNLOADING) {
-                    <span>eta: {{file().eta | eta}}</span>
+                    <span>{{ 'files.etaInline' | transloco: { eta: file().eta | eta } }}</span>
                 }
             </div>
         </div>
@@ -148,7 +149,7 @@
                 </div>
             </div>
             <div class="size_info">
-                {{file().localSize | fileSize:3}} of {{file().remoteSize | fileSize:3}}
+                {{ 'files.sizeOf' | transloco: { local: file().localSize | fileSize:3, remote: file().remoteSize | fileSize:3 } }}
             </div>
         </div>
     </div>
@@ -161,7 +162,7 @@
              [class.loading]="activeAction === FileAction.QUEUE">
             <span class="loader"></span>
             <img src="assets/icons/queue.svg" alt="" aria-hidden="true" />
-            <span class="text">Queue</span>
+            <span class="text">{{ t('action.queue') }}</span>
         </button>
         <button type="button" class="button" appClickStopPropagation
              [disabled]="!canDo(FileAction.STOP)"
@@ -169,7 +170,7 @@
              [class.loading]="activeAction === FileAction.STOP">
             <span class="loader"></span>
             <img src="assets/icons/stop.svg" alt="" aria-hidden="true" />
-            <span class="text">{{ file().hasDownloadingDescendant ? 'Stop Nested Downloads' : 'Stop' }}</span>
+            <span class="text">{{ t(file().hasDownloadingDescendant ? 'action.stopNested' : 'action.stop') }}</span>
         </button>
         <button type="button" class="button" appClickStopPropagation
              [disabled]="!canDo(FileAction.EXTRACT)"
@@ -177,16 +178,16 @@
              [class.loading]="activeAction === FileAction.EXTRACT">
             <span class="loader"></span>
             <img src="assets/icons/extract.svg" alt="" aria-hidden="true" />
-            <span class="text">Extract</span>
+            <span class="text">{{ t('action.extract') }}</span>
         </button>
         <button type="button" class="button" appClickStopPropagation
              [disabled]="!canDo(FileAction.VALIDATE)"
-             [title]="file().validateTooltip ?? ''"
+             [title]="file().validateTooltip ? t('action.validateUnavailable') : ''"
              (click)="onAction(FileAction.VALIDATE, file())"
              [class.loading]="activeAction === FileAction.VALIDATE">
             <span class="loader"></span>
             <img src="assets/icons/validate.svg" alt="" aria-hidden="true" />
-            <span class="text">Validate</span>
+            <span class="text">{{ t('action.validate') }}</span>
         </button>
         <button type="button" class="button" appClickStopPropagation
              [disabled]="!canDo(FileAction.DELETE_LOCAL)"
@@ -195,7 +196,7 @@
              [class.confirming]="confirmingDelete === 'local'">
             <span class="loader"></span>
             <img src="assets/icons/delete-local.svg" alt="" aria-hidden="true" />
-            <span class="text">{{ confirmingDelete === 'local' ? 'Confirm?' : 'Delete Local' }}</span>
+            <span class="text">{{ t(confirmingDelete === 'local' ? 'action.confirm' : 'action.deleteLocal') }}</span>
         </button>
         <button type="button" class="button" appClickStopPropagation
              [disabled]="!isCleanupLocalable()"
@@ -204,7 +205,7 @@
              [class.confirming]="confirmingDelete === 'cleanup'">
             <span class="loader"></span>
             <img src="assets/icons/cleanup-local.svg" alt="" aria-hidden="true" />
-            <span class="text">{{ confirmingDelete === 'cleanup' ? 'Confirm?' : 'Cleanup Local' }}</span>
+            <span class="text">{{ t(confirmingDelete === 'cleanup' ? 'action.confirm' : 'action.cleanupLocal') }}</span>
         </button>
         <button type="button" class="button" appClickStopPropagation
              [disabled]="!canDo(FileAction.DELETE_REMOTE)"
@@ -213,7 +214,8 @@
              [class.confirming]="confirmingDelete === 'remote'">
             <span class="loader"></span>
             <img src="assets/icons/delete-remote.svg" alt="" aria-hidden="true" />
-            <span class="text">{{ confirmingDelete === 'remote' ? 'Confirm?' : 'Delete Remote' }}</span>
+            <span class="text">{{ t(confirmingDelete === 'remote' ? 'action.confirm' : 'action.deleteRemote') }}</span>
         </button>
     </div>
 </div>
+</ng-container>

@@ -9,7 +9,8 @@ import { AboutPageComponent } from './pages/about/about-page.component';
 
 export interface RouteInfo {
   path: string;
-  name: string;
+  /** Translation key of the page title. */
+  titleKey: string;
   icon: string;
   component: Type<unknown>;
 }
@@ -17,31 +18,31 @@ export interface RouteInfo {
 export const ROUTE_INFOS: RouteInfo[] = [
   {
     path: 'dashboard',
-    name: 'Dashboard',
+    titleKey: 'nav.dashboard',
     icon: 'assets/icons/dashboard.svg',
     component: FilesPageComponent
   },
   {
     path: 'settings',
-    name: 'Settings',
+    titleKey: 'nav.settings',
     icon: 'assets/icons/settings.svg',
     component: SettingsPageComponent
   },
   {
     path: 'autoqueue',
-    name: 'AutoQueue',
+    titleKey: 'nav.autoqueue',
     icon: 'assets/icons/autoqueue.svg',
     component: AutoQueuePageComponent
   },
   {
     path: 'logs',
-    name: 'Logs',
+    titleKey: 'nav.logs',
     icon: 'assets/icons/logs.svg',
     component: LogsPageComponent
   },
   {
     path: 'about',
-    name: 'About',
+    titleKey: 'nav.about',
     icon: 'assets/icons/about.svg',
     component: AboutPageComponent
   }

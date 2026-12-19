@@ -45,6 +45,15 @@ describe("NotificationService", () => {
     expect(result![0]).toEqual(n1);
   });
 
+  it("should keep notifications with the same key but different parameters", () => {
+    service.show({ ...makeNotification(NotificationLevel.DANGER, "action.bulkFailed", 1000), params: { failures: 1 } });
+    service.show({ ...makeNotification(NotificationLevel.DANGER, "action.bulkFailed", 2000), params: { failures: 2 } });
+
+    let result: Notification[] | undefined;
+    service.notifications$.subscribe((n) => (result = n));
+    expect(result!.length).toBe(2);
+  });
+
   it("should sort by priority (DANGER first, SUCCESS last)", () => {
     const success = makeNotification(NotificationLevel.SUCCESS, "s", 1000);
     const info = makeNotification(NotificationLevel.INFO, "i", 1000);

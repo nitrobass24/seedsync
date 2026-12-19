@@ -74,6 +74,16 @@ seedsync/
 3. **Rebuild**: Run `make build`
 4. **Test**: Run `make run` and check http://localhost:8800
 
+### Translations
+
+UI strings live in `src/angular/src/app/i18n/<lang>.json` and are rendered with [Transloco](https://jsverse.gitbook.io/transloco). English is bundled and is the fallback; other languages are loaded on demand.
+
+To add a language:
+
+1. Copy `en.json` to `<lang>.json` and translate the values (keep the keys and `{{placeholders}}`).
+2. Add it to `LANGUAGES` and `LAZY_TRANSLATIONS` in `i18n.ts`.
+3. Run `cd src/angular && npm ci && npx ng test`: it fails if a key or placeholder is missing.
+
 ### Running Tests
 
 ```bash
