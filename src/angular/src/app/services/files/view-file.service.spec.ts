@@ -496,6 +496,14 @@ describe("ViewFileService", () => {
     expect(latestFiles()[0].hasDownloadingDescendant).toBe(true);
   });
 
+  it("should not set hasDownloadingDescendant on a subfolder whose ancestor's own job is active", () => {
+    // "dir" is mirroring: "sub" has no independent job, its leaf is just part of that mirror.
+    const leaf = makeModelFile({ name: "leaf.rar", state: ModelFileState.DOWNLOADING });
+    const sub = makeModelFile({ name: "sub", is_dir: true, state: ModelFileState.DEFAULT, children: [leaf] });
+    emitModelFiles([makeModelFile({ name: "dir", is_dir: true, state: ModelFileState.DOWNLOADING, children: [sub] })]);
+    expect(latestFiles()[0].children[0].hasDownloadingDescendant).toBe(false);
+  });
+
   it("should set hasDownloadingDescendant when a deeply nested (grandchild) descendant is Downloading", () => {
     const grandchild = makeModelFile({ name: "leaf.rar", state: ModelFileState.DOWNLOADING });
     const child = makeModelFile({ name: "Sub", is_dir: true, state: ModelFileState.DEFAULT, children: [grandchild] });
@@ -1188,6 +1196,16 @@ describe("ViewFileService", () => {
     // Pairs arrive — view should rebuild automatically without new model file emission
     pairsSubject.next([{ id: "pair-a", name: "Seedbox", remote_path: "/r", local_path: "/l", enabled: true, auto_queue: false, arr_target_ids: [] }]);
     expect(latestFiles()[0].pairName).toBe("Seedbox");
+  });
+
+  it("should update pairName on nested rows when pairs$ emits after model files", () => {
+    pairsSubject.next([]);
+    const child = makeModelFile({ name: "child", pair_id: "pair-a", remote_size: 100 });
+    emitModelFiles([makeModelFile({ name: "dir", is_dir: true, pair_id: "pair-a", remote_size: 100, children: [child] })]);
+    expect(latestFiles()[0].children[0].pairName).toBeNull();
+
+    pairsSubject.next([{ id: "pair-a", name: "Seedbox", remote_path: "/r", local_path: "/l", enabled: true, auto_queue: false, arr_target_ids: [] }]);
+    expect(latestFiles()[0].children[0].pairName).toBe("Seedbox");
   });
 
   // --- Validation / isValidatable / validateTooltip ---

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections import deque
 from collections.abc import Callable, Iterator
 from queue import Queue
 
@@ -114,6 +115,11 @@ class CommandPipeline:
         # validate worker is surfaced once at ERROR rather than every cycle.
         self.__reported_dead_workers: set[int] = set()
 
+        # (pair_id, full_path) of every Queue accepted in the current step().
+        # The model only shows a new job after the next update, so commands
+        # drained in the same step can't see it there.
+        self._queued_this_step: list[tuple[str | None, str]] = []
+
     def queue(self, command: Command) -> None:
         """Put a command on the queue for processing."""
         self.command_queue.put(command)
@@ -127,6 +133,7 @@ class CommandPipeline:
                 _callback.on_failure(_msg)
 
         deferred: list[Command] = []
+        self._queued_this_step.clear()
 
         while not self.command_queue.empty():
             command = self.command_queue.get()
@@ -202,7 +209,7 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the QUEUE action. Returns True on success, False on failure."""
-        conflict = self._find_active_job_conflict(file)
+        conflict = self._job_conflict(file, pc)
         if conflict is not None:
             _notify_failure(command, conflict)
             return False
@@ -220,7 +227,20 @@ class CommandPipeline:
         except LftpError as e:
             _notify_failure(command, f"Lftp error: {e!s}")
             return False
+        self._queued_this_step.append((pc.pair_id, file.full_path))
         return True
+
+    def _job_conflict(self, file: ModelFile, pc: PairContext) -> str | None:
+        """`_find_active_job_conflict`, plus Queues accepted earlier in this
+        step() that the model doesn't show as active yet."""
+        conflict = self._find_active_job_conflict(file)
+        if conflict is not None:
+            return conflict
+        path = file.full_path
+        for pair_id, queued in self._queued_this_step:
+            if pair_id == pc.pair_id and (path.startswith(queued + "/") or queued.startswith(path + "/")):
+                return f"'{queued}' was just queued, which overlaps '{path}'"
+        return None
 
     @staticmethod
     def _iter_active_descendants(file: ModelFile) -> Iterator[ModelFile]:
@@ -234,9 +254,9 @@ class CommandPipeline:
         via the same lftp job.
         """
         active_states = (ModelFile.State.QUEUED, ModelFile.State.DOWNLOADING)
-        frontier = list(file.get_children())
+        frontier = deque(file.get_children())
         while frontier:
-            descendant = frontier.pop(0)
+            descendant = frontier.popleft()
             if descendant.state in active_states:
                 yield descendant
             else:
@@ -361,6 +381,11 @@ class CommandPipeline:
         ):
             _notify_failure(command, f"File '{command.filename}' in state {file.state!s} cannot be extracted")
             return False
+        # Extraction overwrites files in the folder a nested job is writing to
+        conflict = self._job_conflict(file, pc)
+        if conflict is not None:
+            _notify_failure(command, conflict)
+            return False
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
@@ -402,7 +427,7 @@ class CommandPipeline:
                 f"Local file '{command.filename}' cannot be deleted in state {file.state!s}",
             )
             return False
-        conflict = self._find_active_job_conflict(file)
+        conflict = self._job_conflict(file, pc)
         if conflict is not None:
             _notify_failure(command, conflict)
             return False
@@ -460,7 +485,7 @@ class CommandPipeline:
                 f"Remote file '{command.filename}' cannot be deleted in state {file.state!s}",
             )
             return False
-        conflict = self._find_active_job_conflict(file)
+        conflict = self._job_conflict(file, pc)
         if conflict is not None:
             _notify_failure(command, conflict)
             return False
@@ -569,7 +594,7 @@ class CommandPipeline:
         in-flight download's partial files look local-only), and while the
         remote listing can't be trusted.
         """
-        conflict = self._find_active_job_conflict(file)
+        conflict = self._job_conflict(file, pc)
         if conflict is not None:
             return conflict
         remote_failure_reason = _remote_listing_failure_reason(pc, file)

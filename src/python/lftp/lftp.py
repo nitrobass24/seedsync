@@ -670,13 +670,14 @@ class Lftp:
         Kill a queued or running job
         :param name:
         :return: True if job of given name was found, False otherwise
+        :raises LftpError: if the job list couldn't be read, so it's unknown
+                           whether the job exists
         """
         # look for this name in the status list
         job_to_kill = None
         statuses = self.status()
         if statuses is None:
-            self.logger.debug(f"Kill failed - status unavailable for job '{name}'")
-            return False
+            raise LftpError(f"lftp status unavailable, cannot stop '{name}'; try again")
         for status in statuses:
             if status.name == name:
                 job_to_kill = status

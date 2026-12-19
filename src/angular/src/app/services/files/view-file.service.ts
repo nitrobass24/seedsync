@@ -86,12 +86,11 @@ export class ViewFileService {
       if (this.files.length > 0) {
         let changed = false;
         const nextFiles = this.files.map(f => {
-          const pairName = f.pairId ? (this.pairNameMap.get(f.pairId) ?? null) : null;
-          if (pairName === f.pairName) {
-            return f;
+          const updated = withPairName(f, this.pairNameMap);
+          if (updated !== f) {
+            changed = true;
           }
-          changed = true;
-          return { ...f, pairName };
+          return updated;
         });
         if (changed) {
           // pairName changed for some rows; if the active sort keys on pairName
@@ -531,6 +530,19 @@ function hasActiveDescendant(modelFile: ModelFile): boolean {
   });
 }
 
+// Re-resolve pairName on a row and its nested rows, which are built with the
+// names known at the time and so miss a pair list that arrives later.
+// Unchanged nodes keep their identity.
+function withPairName(file: ViewFile, pairNameMap: Map<string, string>): ViewFile {
+  const pairName = file.pairId ? (pairNameMap.get(file.pairId) ?? null) : null;
+  const children = file.children.map((child) => withPairName(child, pairNameMap));
+  const childrenChanged = children.some((child, i) => child !== file.children[i]);
+  if (pairName === file.pairName && !childrenChanged) {
+    return file;
+  }
+  return { ...file, pairName, children: childrenChanged ? children : file.children };
+}
+
 // A top-level ModelFile's equality must include its nested subtree: a nested
 // child's state change (e.g. DOWNLOADING -> DOWNLOADED) doesn't touch any of
 // the root's own fields, so without this the root would look unchanged and
@@ -574,9 +586,12 @@ function createViewFile(
   // stops nested jobs then). The state guard is required: while the folder's
   // own mirror job runs, its children take Queued/Downloading from it
   // (ModelBuilder._determine_child_state), which isn't an independent job.
+  // The same goes for a subfolder of a folder whose mirror job is running,
+  // hence !ancestorActive.
   const hasDownloadingDescendant =
     includeChildren &&
     modelFile.is_dir &&
+    !ancestorActive &&
     modelFile.state !== ModelFileState.QUEUED &&
     modelFile.state !== ModelFileState.DOWNLOADING &&
     hasActiveDescendant(modelFile);

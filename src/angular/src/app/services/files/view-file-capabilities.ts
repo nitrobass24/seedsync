@@ -149,8 +149,8 @@ export function deriveCapabilities(
   //    queued, stopped or deleted on its own (_find_active_job_conflict,
   //    "no independent download job to stop").
   //  - hasDownloadingDescendant: a new job on the folder would race the nested
-  //    one, and deleting it would remove an in-flight download
-  //    (_find_active_job_conflict); Stop becomes "Stop Nested Downloads".
+  //    one, and deleting it or extracting into it would hit an in-flight
+  //    download (_find_active_job_conflict); Stop becomes "Stop Nested Downloads".
   //  - nested rows: EXTRACT/VALIDATE are top-level only, and so is QUEUE while
   //    staging is on.
   const nestedQueueBlocked = !tree.isTopLevel && tree.stagingEnabled;
@@ -161,7 +161,8 @@ export function deriveCapabilities(
     !nestedQueueBlocked;
   const isStoppable =
     (STOPPABLE_STATUSES.includes(status) || tree.hasDownloadingDescendant) && !tree.ancestorActive;
-  const isExtractable = LOCAL_ACTION_STATUSES.includes(status) && localSize > 0 && tree.isTopLevel;
+  const isExtractable =
+    LOCAL_ACTION_STATUSES.includes(status) && localSize > 0 && tree.isTopLevel && !tree.hasDownloadingDescendant;
   const deleteBlocked = tree.ancestorActive || tree.hasDownloadingDescendant;
   const isLocallyDeletable = LOCAL_ACTION_STATUSES.includes(status) && localSize > 0 && !deleteBlocked;
   const isRemotelyDeletable = REMOTELY_DELETABLE_STATUSES.includes(status) && remoteSize > 0 && !deleteBlocked;
