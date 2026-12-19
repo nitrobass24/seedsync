@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
 import { Subject, of, throwError } from 'rxjs';
 
-import { LanguageService } from './language.service';
+import { LanguageService, START_TIMEOUT_MS } from './language.service';
 import { LoggerService } from './logger.service';
 import { StorageKeys } from '../../common/storage-keys';
 
@@ -73,6 +73,25 @@ describe('LanguageService', () => {
     expect(service.language()).toBe('en');
     expect(transloco.getActiveLang()).toBe('en');
     expect(localStorage.getItem(StorageKeys.LANGUAGE)).toBe('en');
+  });
+
+  it('starts in English when the saved language stalls, then switches when it arrives', async () => {
+    vi.useFakeTimers();
+    try {
+      localStorage.setItem(StorageKeys.LANGUAGE, 'fr');
+      const french = new Subject<object>();
+      vi.spyOn(transloco, 'load').mockImplementation((lang) => (lang === 'fr' ? french : of({})));
+
+      const started = service.init();
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS);
+      await started;
+      expect(service.language()).toBe('en');
+
+      french.next({});
+      await vi.waitFor(() => expect(service.language()).toBe('fr'));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the current language when the translation cannot be loaded', async () => {

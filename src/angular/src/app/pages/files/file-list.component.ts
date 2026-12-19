@@ -14,7 +14,7 @@ import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { AsyncPipe, NgTemplateOutlet } from '@angular/common';
 import { Observable, combineLatest, map } from 'rxjs';
 import { CdkVirtualScrollViewport, CdkFixedSizeVirtualScroll, CdkVirtualForOf } from '@angular/cdk/scrolling';
-import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
+import { TranslocoPipe } from '@jsverse/transloco';
 
 import { ViewFileService } from '../../services/files/view-file.service';
 import { WebReaction } from '../../services/utils/rest.service';
@@ -46,7 +46,6 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
   private readonly logger = inject(LoggerService);
   private readonly viewFileService = inject(ViewFileService);
   private readonly viewFileOptionsService = inject(ViewFileOptionsService);
-  private readonly transloco = inject(TranslocoService);
   private readonly notifService = inject(NotificationService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly elRef = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -204,18 +203,19 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
     if (reaction.success) {
       this.logger.info(reaction.data);
     } else {
-      this.failAction(reaction.errorMessage ?? this.transloco.translate('action.failed'), event);
+      this.failAction(reaction.errorMessage ?? 'action.failed', event);
     }
   }
 
   private handleActionError(err: unknown, event: Pick<FileActionEvent, 'clearActiveAction'>): void {
-    this.failAction(this.transloco.translate('action.failed'), event);
+    this.failAction('action.failed', event);
     this.logger.error('Action failed:', err);
   }
 
   // A backend rejection leaves the file model unchanged, so the child's
   // ngOnChanges can't recover the row. Surface the error and clear the child's
   // activeAction so the buttons re-enable and the spinner stops without a reload.
+  // `text` is a translation key or the server's own message.
   private failAction(text: string, event: Pick<FileActionEvent, 'clearActiveAction'>): void {
     this.notifService.show(createNotification(NotificationLevel.DANGER, text, true));
     event.clearActiveAction();
@@ -260,8 +260,9 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
           this.logger.warn(`Bulk action: ${failures} of ${reactions.length} items failed`);
           this.notifService.show(createNotification(
             NotificationLevel.DANGER,
-            this.transloco.translate('action.bulkFailed', { failures, total: reactions.length }),
+            'action.bulkFailed',
             true,
+            { failures, total: reactions.length },
           ));
         }
       },

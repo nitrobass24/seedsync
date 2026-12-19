@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { firstValueFrom } from 'rxjs';
 import { TestBed } from '@angular/core/testing';
-import { Translation } from '@jsverse/transloco';
+import { Translation, TranslocoService } from '@jsverse/transloco';
 
 import { BundledTranslationLoader, LANGUAGES, isLanguage } from './i18n';
 import { ViewFileStatus } from '../models/view-file';
@@ -38,6 +38,13 @@ describe('translations', () => {
     for (const key of [...statuses.map((status) => `status.${status}`), ...ROUTE_INFOS.map((r) => r.titleKey)]) {
       expect(en[key], key).toBeTruthy();
     }
+  });
+
+  it('makes specs fail on a key that is not in en.json', async () => {
+    const transloco = TestBed.inject(TranslocoService);
+    await firstValueFrom(transloco.load('en'));
+    expect(() => transloco.translate('optoins.all')).toThrow('optoins.all');
+    expect(transloco.translate('Some server message.')).toBe('Some server message.');
   });
 
   it('only accepts known languages', () => {
