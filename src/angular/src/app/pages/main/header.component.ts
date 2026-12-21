@@ -15,7 +15,9 @@ interface NotificationRule {
   key: string;
   shouldShow: (status: ServerStatus) => boolean;
   level: NotificationLevel;
+  /** A translation key, or the server's own text. */
   text: (status: ServerStatus) => string;
+  params?: (status: ServerStatus) => Record<string, unknown> | undefined;
 }
 
 @Component({
@@ -57,9 +59,12 @@ export class HeaderComponent implements OnInit {
       shouldShow: status =>
         status.server.up && status.controller.latestRemoteScanFailed === true && !status.controller.noEnabledPairs,
       level: NotificationLevel.WARNING,
-      text: status => Localization.Notification.STATUS_REMOTE_SERVER_ERROR(
-        status.controller.latestRemoteScanError ?? ''
-      ),
+      text: status => status.controller.latestRemoteScanError
+        ? Localization.Notification.STATUS_REMOTE_SERVER_ERROR_DETAILS
+        : Localization.Notification.STATUS_REMOTE_SERVER_ERROR,
+      params: status => status.controller.latestRemoteScanError
+        ? { error: status.controller.latestRemoteScanError }
+        : undefined,
     },
     {
       key: 'noEnabledPairs',
@@ -94,13 +99,14 @@ export class HeaderComponent implements OnInit {
 
     if (rule.shouldShow(status)) {
       const text = rule.text(status);
-      if (prev != null && prev.text === text) {
+      const params = rule.params?.(status);
+      if (prev != null && prev.text === text && JSON.stringify(prev.params) === JSON.stringify(params)) {
         return;
       }
       if (prev != null) {
         this._notificationService.hide(prev);
       }
-      const notification = createNotification(rule.level, text);
+      const notification = createNotification(rule.level, text, false, params);
       this._activeNotifications.set(rule.key, notification);
       this._notificationService.show(notification);
       if (rule.key === 'server') {

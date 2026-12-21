@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { AsyncPipe } from '@angular/common';
+import { TranslocoPipe } from '@jsverse/transloco';
 
 import { AutoQueueService } from '../../services/autoqueue/autoqueue.service';
 import { AutoQueuePattern } from '../../models/autoqueue-pattern';
@@ -13,7 +14,7 @@ import { ClickStopPropagationDirective } from '../../common/click-stop-propagati
 @Component({
   selector: 'app-autoqueue-page',
   standalone: true,
-  imports: [FormsModule, AsyncPipe, ClickStopPropagationDirective],
+  imports: [FormsModule, AsyncPipe, ClickStopPropagationDirective, TranslocoPipe],
   templateUrl: './autoqueue-page.component.html',
   styleUrls: ['./autoqueue-page.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -66,6 +67,7 @@ export class AutoQueuePageComponent implements OnInit {
             NotificationLevel.DANGER,
             reaction.errorMessage!,
             true,
+            reaction.errorParams,
           );
           this.notifService.show(notif);
         }
@@ -81,6 +83,7 @@ export class AutoQueuePageComponent implements OnInit {
             NotificationLevel.DANGER,
             reaction.errorMessage!,
             true,
+            reaction.errorParams,
           );
           this.notifService.show(notif);
         }

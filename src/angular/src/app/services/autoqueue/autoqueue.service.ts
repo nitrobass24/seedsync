@@ -47,7 +47,8 @@ export class AutoQueueService {
       return of({
         success: false,
         data: null,
-        errorMessage: `Pattern '${pattern}' already exists.`,
+        errorMessage: 'autoqueue.patternExists',
+        errorParams: { pattern },
       });
     }
 
@@ -77,7 +78,8 @@ export class AutoQueueService {
       return of({
         success: false,
         data: null,
-        errorMessage: `Pattern '${pattern}' not found.`,
+        errorMessage: 'autoqueue.patternNotFound',
+        errorParams: { pattern },
       });
     }
 

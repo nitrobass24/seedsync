@@ -17,6 +17,7 @@ import {
   CdkVirtualForOf,
   CdkVirtualScrollViewport,
 } from '@angular/cdk/scrolling';
+import { TranslocoPipe } from '@jsverse/transloco';
 import { Subject } from 'rxjs';
 import { auditTime, debounceTime, switchMap, catchError } from 'rxjs/operators';
 import { of } from 'rxjs';
@@ -35,6 +36,7 @@ import { LoggerService } from '../../services/utils/logger.service';
     CdkVirtualScrollViewport,
     CdkFixedSizeVirtualScroll,
     CdkVirtualForOf,
+    TranslocoPipe,
   ],
   templateUrl: './logs-page.component.html',
   styleUrls: ['./logs-page.component.scss'],

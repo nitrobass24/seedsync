@@ -112,7 +112,8 @@ describe('HeaderComponent', () => {
 
     const warning = notifications.find(n => n.level === NotificationLevel.WARNING);
     expect(warning).toBeDefined();
-    expect(warning!.text).toContain('Timeout');
+    expect(warning!.text).toBe(Localization.Notification.STATUS_REMOTE_SERVER_ERROR_DETAILS);
+    expect(warning!.params).toEqual({ error: 'Timeout' });
   });
 
   // --- No enabled pairs ---
@@ -221,7 +222,7 @@ describe('HeaderComponent', () => {
       },
     }));
 
-    expect(notifications.some(n => n.text.includes('Timeout'))).toBe(false);
+    expect(notifications.some(n => n.params?.['error'] === 'Timeout')).toBe(false);
   });
 
   it('should clean up all notifications when server recovers from complex state', () => {
@@ -250,6 +251,21 @@ describe('HeaderComponent notification text', () => {
         { provide: LoggerService, useValue: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
       ],
     });
+  });
+
+  it('shows the remote scan error with the server text as is', async () => {
+    const transloco = TestBed.inject(TranslocoService);
+    await firstValueFrom(transloco.load('en'));
+    TestBed.inject(NotificationService).show(
+      createNotification(NotificationLevel.WARNING, Localization.Notification.STATUS_REMOTE_SERVER_ERROR_DETAILS, false, {
+        error: 'Timeout {{ name }}',
+      }),
+    );
+
+    const fixture = TestBed.createComponent(HeaderComponent);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Lost connection to remote server. Retrying automatically.');
+    expect(fixture.nativeElement.textContent).toContain('Timeout {{ name }}');
   });
 
   it('translates a key when shown, in the current language, and shows other text as is', async () => {

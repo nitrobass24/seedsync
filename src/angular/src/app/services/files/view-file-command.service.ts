@@ -88,7 +88,7 @@ export class ViewFileCommandService {
     const modelFile = resolve(key);
     if (modelFile === undefined) {
       this.logger.error('File not found: ' + key);
-      return of<WebReaction>({ success: false, data: null, errorMessage: `File '${file.name}' not found` });
+      return of<WebReaction>({ success: false, data: null, errorMessage: 'action.fileNotFound', errorParams: { name: file.name } });
     }
     // Return the inner observable's pipeline directly (no manual subscribe) so
     // the caller's subscription drives the request and unsubscribing cancels the

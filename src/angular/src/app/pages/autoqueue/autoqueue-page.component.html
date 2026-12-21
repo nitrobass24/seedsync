@@ -2,15 +2,15 @@
   @if (connected) {
     <span id="description">
       @if (enabled && patternsOnly) {
-        Files matching these patterns will be automatically queued.
-        Wildcards (*) are supported. <br />
-        Add/Remove these patterns below.
+        {{ 'autoqueue.matching' | transloco }}
+        {{ 'autoqueue.wildcards' | transloco }} <br />
+        {{ 'autoqueue.addRemove' | transloco }}
       } @else if (enabled && !patternsOnly) {
-        Patterns are disabled. <b>All files will be auto-queued.</b><br />
-        To restrict which files are auto-queued, enable patterns in Settings.
+        {{ 'autoqueue.patternsDisabled' | transloco }} <b>{{ 'autoqueue.allQueued' | transloco }}</b><br />
+        {{ 'autoqueue.restrict' | transloco }}
       } @else {
-        Auto-Queue is disabled. <br />
-        Enable AutoQueue in Settings to queue files automatically.
+        {{ 'autoqueue.disabled' | transloco }} <br />
+        {{ 'autoqueue.enableHint' | transloco }}
       }
     </span>
   }
@@ -22,7 +22,7 @@
           type="button"
           class="button"
           appClickStopPropagation
-          [attr.aria-label]="'Remove pattern ' + pattern.pattern"
+          [attr.aria-label]="'autoqueue.removePattern' | transloco: { pattern: pattern.pattern }"
           [disabled]="!(enabled && patternsOnly)"
           (click)="!(enabled && patternsOnly) || onRemovePattern(pattern)">
           <span>&#8722;</span>
@@ -35,7 +35,7 @@
         type="button"
         class="button"
         appClickStopPropagation
-        aria-label="Add pattern"
+        [attr.aria-label]="'autoqueue.addPattern' | transloco"
         (click)="!(newPattern && enabled && patternsOnly) || onAddPattern()"
         [disabled]="!(newPattern && enabled && patternsOnly)">
         <span>&#43;</span>

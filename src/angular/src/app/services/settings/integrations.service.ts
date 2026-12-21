@@ -44,9 +44,12 @@ export class IntegrationsService extends CollectionService<ArrInstance> {
     ).pipe(
       map((data) => ({
         success: true,
-        message: `Connected${data.version ? ` (v${data.version})` : ''}`,
+        message: data.version
+          ? 'integrations.connectedVersion'
+          : 'integrations.connected',
+        params: data.version ? { version: data.version } : undefined,
       })),
-      catchError((err: HttpErrorResponse) => of(failureFromHttpError(err, 'Connection failed'))),
+      catchError((err: HttpErrorResponse) => of(failureFromHttpError(err, 'common.connectionFailed'))),
     );
   }
 }
