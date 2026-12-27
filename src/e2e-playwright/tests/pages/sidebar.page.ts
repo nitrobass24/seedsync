@@ -9,6 +9,7 @@ export class SidebarPage {
   readonly aboutLink: Locator;
   readonly restartButton: Locator;
   readonly themeToggle: Locator;
+  readonly languageSelect: Locator;
 
   constructor(page: Page) {
     this.page = page;
@@ -23,6 +24,7 @@ export class SidebarPage {
     this.themeToggle = page.locator("#sidebar button.button", {
       hasText: /Dark Mode|Light Mode/,
     });
+    this.languageSelect = page.locator("#sidebar select.language-select");
   }
 
   async navigateTo(link: Locator) {

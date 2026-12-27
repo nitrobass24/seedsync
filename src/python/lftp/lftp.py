@@ -12,7 +12,7 @@ from typing import Any
 import pexpect
 
 # my libs
-from common import AppError
+from common import AppError, Constants
 
 from .job_status_parser import (
     LftpJobStatus,
@@ -57,6 +57,8 @@ class Lftp:
     __SET_TEMP_FILE_NAME = "xfer:temp-file-name"
     __SET_SFTP_AUTO_CONFIRM = "sftp:auto-confirm"
     __SET_SFTP_CONNECT_PROGRAM = "sftp:connect-program"
+    __SET_SFTP_MAX_PACKETS_IN_FLIGHT = "sftp:max-packets-in-flight"
+    __SET_SFTP_SIZE_READ = "sftp:size-read"
     __SET_MIRROR_SET_PERMISSIONS = "mirror:set-permissions"
     __SET_NET_SOCKET_BUFFER = "net:socket-buffer"
     __SET_MIRROR_PARALLEL_DIRECTORIES = "mirror:parallel-directories"
@@ -508,6 +510,26 @@ class Lftp:
         self.__set(Lftp.__SET_SFTP_CONNECT_PROGRAM, program)
 
     @property
+    def sftp_max_packets_in_flight(self) -> int:
+        return int(self.__get(Lftp.__SET_SFTP_MAX_PACKETS_IN_FLIGHT))
+
+    @sftp_max_packets_in_flight.setter
+    def sftp_max_packets_in_flight(self, value: int):
+        if value < 1:
+            raise ValueError("Number of packets in flight must be positive")
+        self.__set(Lftp.__SET_SFTP_MAX_PACKETS_IN_FLIGHT, str(value))
+
+    @property
+    def sftp_size_read(self) -> int:
+        return int(self.__get(Lftp.__SET_SFTP_SIZE_READ), 0)
+
+    @sftp_size_read.setter
+    def sftp_size_read(self, value: int):
+        if value < 1:
+            raise ValueError("Read size must be positive")
+        self.__set(Lftp.__SET_SFTP_SIZE_READ, str(value))
+
+    @property
     def net_socket_buffer(self) -> str:
         return self.__get(Lftp.__SET_NET_SOCKET_BUFFER)
 
@@ -640,12 +662,17 @@ class Lftp:
             except OSError as e:
                 raise LftpError(f"Cannot create local directory '{dest_dir}': {e}") from e
 
-        parts = [
-            "queue",
-            "'",
-            "pget" if not is_dir else "mirror",
-            "-c",
-        ]
+        # Continue (-c) only when there is something to continue. On a fresh
+        # file, `pget -c` skips lftp's immediate .lftp-pget-status write (the
+        # first save waits out pget:save-status, 10s). A Stop in that window
+        # leaves a sparse file with no status, and the next `pget -c` resumes
+        # at its apparent end without ever filling the holes (#827).
+        local_file = os.path.join(dest_dir, os.path.basename(name))
+        resume = is_dir or any(os.path.exists(p) for p in (local_file, local_file + Constants.LFTP_TEMP_FILE_SUFFIX))
+
+        parts = ["queue", "'", "pget" if not is_dir else "mirror"]
+        if resume:
+            parts.append("-c")
         if exclude_flags:
             parts.append(exclude_flags)
         parts.extend(
@@ -665,13 +692,14 @@ class Lftp:
         Kill a queued or running job
         :param name:
         :return: True if job of given name was found, False otherwise
+        :raises LftpError: if the job list couldn't be read, so it's unknown
+                           whether the job exists
         """
         # look for this name in the status list
         job_to_kill = None
         statuses = self.status()
         if statuses is None:
-            self.logger.debug(f"Kill failed - status unavailable for job '{name}'")
-            return False
+            raise LftpError(f"lftp status unavailable, cannot stop '{name}'; try again")
         for status in statuses:
             if status.name == name:
                 job_to_kill = status

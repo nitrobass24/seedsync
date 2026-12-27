@@ -8,7 +8,6 @@ Extracted from controller.py as part of the controller decomposition
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 
 from common import AppError, Config, Constants, Context
@@ -67,25 +66,13 @@ class PairContext:
     # nested row's remote size can be resolved (see ModelUpdater._spawn_nested_moves)
     remote_scan_in_model: bool = False
     local_scan_received: bool = False
+    # pending_completion names get their local size from the active scanner;
+    # until its first scan, a row with none isn't known to be gone
+    active_scan_received: bool = False
 
     # Temporary storage for latest scan results (set during ModelUpdater._update_pair_model_state)
     latest_remote_scan: ScannerResult | None = None
     latest_local_scan: ScannerResult | None = None
-
-
-def staged_top_level_names(staging_dir: str) -> set[str]:
-    """Names of the top-level downloads with something in staging_dir.
-
-    lftp's "<name>.lftp" temp file is listed as <name>; its
-    "<name>.lftp-pget-status" progress file is skipped. A missing dir lists
-    nothing.
-    """
-    try:
-        entries = os.listdir(staging_dir)
-    except FileNotFoundError:
-        return set()
-    suffix = Constants.LFTP_TEMP_FILE_SUFFIX
-    return {entry.removesuffix(suffix) for entry in entries if not entry.endswith(suffix + "-pget-status")}
 
 
 def validate_config(context: Context) -> None:
@@ -172,6 +159,10 @@ def configure_lftp(lftp: Lftp, config: Config) -> None:
         lftp.rate_limit = cfg.net_limit_rate
     if cfg.net_socket_buffer:
         lftp.net_socket_buffer = cfg.net_socket_buffer
+    if cfg.sftp_max_packets_in_flight is not None:
+        lftp.sftp_max_packets_in_flight = cfg.sftp_max_packets_in_flight
+    if cfg.sftp_size_read is not None:
+        lftp.sftp_size_read = cfg.sftp_size_read
     if cfg.pget_min_chunk_size:
         lftp.min_chunk_size = cfg.pget_min_chunk_size
     if cfg.mirror_parallel_directories is not None:

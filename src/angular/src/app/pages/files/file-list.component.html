@@ -1,14 +1,14 @@
 <div id="file-list">
     <div id="header">
         <div class="checkbox">
-            <input type="checkbox" aria-label="Select all files" (change)="$any($event.target).checked ? onCheckAll() : onUncheckAll()" />
+            <input type="checkbox" [attr.aria-label]="'files.selectAll' | transloco" (change)="$any($event.target).checked ? onCheckAll() : onUncheckAll()" />
         </div>
-        <div class="name">Filename</div>
-        <div class="pair">Pair</div>
-        <div class="status">Status</div>
-        <div class="speed">Speed</div>
-        <div class="eta">ETA</div>
-        <div class="size">Size</div>
+        <div class="name">{{ 'files.filename' | transloco }}</div>
+        <div class="pair">{{ 'files.pair' | transloco }}</div>
+        <div class="status">{{ 'files.status' | transloco }}</div>
+        <div class="speed">{{ 'files.speed' | transloco }}</div>
+        <div class="eta">{{ 'files.eta' | transloco }}</div>
+        <div class="size">{{ 'files.size' | transloco }}</div>
     </div>
     @if ((checked$ | async); as checked) {
       @if (checked.size) {

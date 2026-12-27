@@ -1,7 +1,5 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
-import os
-import tempfile
 import unittest
 from unittest.mock import MagicMock
 
@@ -10,7 +8,6 @@ from controller.pair_context import (
     ControllerError,
     PairContext,
     configure_lftp,
-    staged_top_level_names,
     validate_config,
 )
 
@@ -226,12 +223,16 @@ class TestConfigureLftp(unittest.TestCase):
         config.lftp.use_temp_file = True
         config.lftp.net_limit_rate = "1M"
         config.lftp.net_socket_buffer = "65536"
+        config.lftp.sftp_max_packets_in_flight = 128
+        config.lftp.sftp_size_read = 131072
         config.lftp.pget_min_chunk_size = "100k"
 
         configure_lftp(lftp, config)
 
         self.assertEqual(lftp.rate_limit, "1M")
         self.assertEqual(lftp.net_socket_buffer, "65536")
+        self.assertEqual(lftp.sftp_max_packets_in_flight, 128)
+        self.assertEqual(lftp.sftp_size_read, 131072)
         self.assertEqual(lftp.min_chunk_size, "100k")
 
     def test_optional_settings_skipped_when_falsy(self):
@@ -263,6 +264,8 @@ class TestConfigureLftp(unittest.TestCase):
 
         self.assertNotIn("rate_limit", lftp._set_attrs)
         self.assertNotIn("net_socket_buffer", lftp._set_attrs)
+        self.assertNotIn("sftp_max_packets_in_flight", lftp._set_attrs)
+        self.assertNotIn("sftp_size_read", lftp._set_attrs)
         self.assertNotIn("min_chunk_size", lftp._set_attrs)
 
     def test_xfer_verify_enabled(self):
@@ -344,20 +347,3 @@ class TestConfigureLftp(unittest.TestCase):
         self.assertEqual(lftp.num_connections_per_root_file, 20)
         self.assertEqual(lftp.num_connections_per_dir_file, 20)
         self.assertEqual(lftp.num_max_total_connections, 0)
-
-
-class TestStagedTopLevelNames(unittest.TestCase):
-    def test_lists_downloads_in_staging_by_their_final_name(self):
-        """lftp's "<name>.lftp" temp file is the download <name>; its
-        "<name>.lftp-pget-status" progress file is not a download."""
-        with tempfile.TemporaryDirectory() as staging:
-            os.makedirs(os.path.join(staging, "Show.S01"))
-            for name in ("movie.mkv", "partial.mkv.lftp", "movie.mkv.lftp-pget-status"):
-                with open(os.path.join(staging, name), "w") as f:
-                    f.write("x")
-
-            self.assertEqual({"Show.S01", "movie.mkv", "partial.mkv"}, staged_top_level_names(staging))
-
-    def test_missing_staging_dir_lists_nothing(self):
-        with tempfile.TemporaryDirectory() as parent:
-            self.assertEqual(set(), staged_top_level_names(os.path.join(parent, "nope")))

@@ -60,7 +60,7 @@ _QUEUE_DONE_REGEX = r"^\[(?P<id>\d+)\]\sDone\s\(queue\s\(.+\)\)"
 _RE_PGET_HEADER = re.compile(
     r"^\[(?P<id>\d+)\]\s+"
     r"pget\s+"
-    r"(?P<flags>.*?)\s+"
+    r"(?:(?P<flags>-\S+)\s+)?"  # absent on a fresh download (no -c)
     r"(?P<lq>['\"]|)(?P<remote>.+)(?P=lq)\s+"  # greedy on purpose
     r"-o\s+"
     r"(?P<rq>['\"]|)(?P<local>.+)(?P=rq)$"  # greedy on purpose
@@ -212,6 +212,9 @@ class LftpJobStatusParser:
         normalized = os.path.normpath(remote)
         if self.__base_remote_dir_path:
             base = os.path.normpath(self.__base_remote_dir_path)
+            if base == os.curdir and not os.path.isabs(normalized):
+                # normpath already dropped the "./", so there's no prefix left to strip
+                return normalized
             prefix = base + os.sep
             if normalized.startswith(prefix):
                 return normalized[len(prefix) :]
@@ -387,7 +390,7 @@ class LftpJobStatusParser:
 
         id_ = int(result.group("id"))
         name = self._extract_name(result.group("remote"))
-        flags = result.group("flags")
+        flags = result.group("flags") or ""
         status = LftpJobStatus(
             job_id=id_, job_type=LftpJobStatus.Type.PGET, state=LftpJobStatus.State.RUNNING, name=name, flags=flags
         )
@@ -697,7 +700,7 @@ class LftpJobStatusParser:
                 queue_pget_pattern = (
                     r"^(?P<id>\d+)\.\s+"
                     r"pget\s+"
-                    r"(?P<flags>.*?)\s+"
+                    r"(?:(?P<flags>-\S+)\s+)?"  # absent on a fresh download (no -c)
                     r"(?P<lq>[\'\"]|)(?P<remote>.+)(?P=lq)\s+"  # greedy on purpose
                     r"(?:-o\s+)"
                     r"(?P<rq>[\'\"]|)(?P<local>.+)(?P=rq)$"
@@ -729,7 +732,7 @@ class LftpJobStatusParser:
                             raise ValueError(f"Failed to parse queue line: {line}")
                         id_ = int(result.group("id"))
                         name = self._extract_name(result.group("remote"))
-                        flags = result.group("flags")
+                        flags = result.group("flags") or ""
                         status = LftpJobStatus(
                             job_id=id_, job_type=type_, state=LftpJobStatus.State.QUEUED, name=name, flags=flags
                         )

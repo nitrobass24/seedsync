@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from common import Args, Config, Constants, Context, Status
-from controller.controller import Controller
+from controller.controller import Controller, staged_top_level_names
 
 
 def _make_context(protocol: str, remote_port: int, remote_ftp_port: int | None, verify_cert: bool) -> Context:
@@ -144,7 +144,7 @@ class TestControllerLftpWiring(unittest.TestCase):
         ):
             pc = controller._create_pair_context(pair_id="p1", name="pair", remote_path="/remote", local_path="/local")
         # The scanner's first scan covers them too, ahead of the first update cycle
-        mock_active_scanner.return_value.set_active_files.assert_called_once_with(sorted(pc.pending_completion))
+        self.assertEqual(sorted(pc.pending_completion), mock_active_scanner.call_args.kwargs["initial_files"])
         return pc.pending_completion
 
     def test_downloads_left_in_staging_are_scanned_after_a_restart(self):
@@ -162,6 +162,23 @@ class TestControllerLftpWiring(unittest.TestCase):
     def test_nothing_seeded_with_staging_off(self):
         ctx = _make_context(protocol="sftp", remote_port=22, remote_ftp_port=21, verify_cert=False)
         self.assertEqual(set(), self._pending_completion_for(ctx))
+
+
+class TestStagedTopLevelNames(unittest.TestCase):
+    def test_lists_downloads_in_staging_by_their_final_name(self):
+        """lftp's "<name>.lftp" temp file is the download <name>; its
+        "<name>.lftp-pget-status" progress file is not a download."""
+        with tempfile.TemporaryDirectory() as staging:
+            os.makedirs(os.path.join(staging, "Show.S01"))
+            for name in ("movie.mkv", "partial.mkv.lftp", "movie.mkv.lftp-pget-status"):
+                with open(os.path.join(staging, name), "w") as f:
+                    f.write("x")
+
+            self.assertEqual({"Show.S01", "movie.mkv", "partial.mkv"}, staged_top_level_names(staging))
+
+    def test_missing_staging_dir_lists_nothing(self):
+        with tempfile.TemporaryDirectory() as parent:
+            self.assertEqual(set(), staged_top_level_names(os.path.join(parent, "nope")))
 
 
 if __name__ == "__main__":

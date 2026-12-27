@@ -140,7 +140,8 @@ describe('ViewFileCommandService', () => {
     service.command(FileAction.QUEUE, vf, resolverFor([])).subscribe((r) => (result = r));
 
     expect(result!.success).toBe(false);
-    expect(result!.errorMessage).toBe("File 'missing' not found");
+    expect(result!.errorMessage).toBe('action.fileNotFound');
+    expect(result!.errorParams).toEqual({ name: 'missing' });
     expect(mockModelFileService.command).not.toHaveBeenCalled();
   });
 

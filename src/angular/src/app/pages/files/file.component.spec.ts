@@ -4,7 +4,8 @@ import { SimpleChange } from '@angular/core';
 import { FileComponent } from './file.component';
 import { FileAction } from '../../models/file-action';
 import { ViewFile, ViewFileStatus } from '../../models/view-file';
-import { of } from 'rxjs';
+import { TranslocoService } from '@jsverse/transloco';
+import { firstValueFrom, of } from 'rxjs';
 
 function makeViewFile(overrides: Partial<ViewFile> = {}): ViewFile {
   return {
@@ -590,6 +591,16 @@ describe('FileComponent nested downloading indicator', () => {
     expect(text.textContent.trim()).toBe('Nested FilesDownloading');
   });
 
+  it('shows only the nested icon for a stopped folder with a downloading descendant', () => {
+    fixture.componentRef.setInput('file', makeViewFile({
+      status: ViewFileStatus.STOPPED, hasDownloadingDescendant: true, isStoppable: true,
+    }));
+    fixture.detectChanges();
+
+    const icons = [...fixture.nativeElement.querySelectorAll('.status img')].map((img: Element) => img.className);
+    expect(icons).toEqual(['nested-downloading']);
+  });
+
   it('does not fall through to the capitalized status text when hasDownloadingDescendant is true', () => {
     fixture.componentRef.setInput('file', makeViewFile({
       status: ViewFileStatus.QUEUED, hasDownloadingDescendant: true, isStoppable: true,
@@ -657,5 +668,24 @@ describe('FileComponent nested downloading indicator', () => {
     fixture.detectChanges();
 
     expect(getStopButton().disabled).toBe(false);
+  });
+});
+
+describe('FileComponent in French', () => {
+  it('formats dates and sizes for the language', async () => {
+    const transloco = TestBed.inject(TranslocoService);
+    await firstValueFrom(transloco.load('fr'));
+    transloco.setActiveLang('fr');
+
+    const fixture = TestBed.createComponent(FileComponent);
+    fixture.componentRef.setInput('file', makeViewFile({
+      localSize: 1536, remoteSize: 3 * 1024 ** 3, remoteModifiedTimestamp: new Date(2026, 11, 17, 15, 4, 5),
+    }));
+    fixture.componentRef.setInput('options', of({ showDetails: true }));
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent;
+    expect(text).toContain('jeu. 17 déc. 2026, 15:04:05');
+    expect(text).toContain('1,5 Ko sur 3 Go');
   });
 });

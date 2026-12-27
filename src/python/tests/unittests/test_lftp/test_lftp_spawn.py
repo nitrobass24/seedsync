@@ -124,6 +124,21 @@ class TestLftpSpawn(unittest.TestCase):
         self.assertNotIn("ftp:ssl-force", settings)
         self.assertNotIn("ssl:verify-certificate", settings)
 
+    def test_sftp_pipelining_settings_send_the_exact_set_commands(self):
+        """The lftp `set` stream is a contract: pin the variable names and values."""
+        lftp, fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+
+        lftp.sftp_max_packets_in_flight = 128
+        lftp.sftp_size_read = 131072
+
+        self.assertIn("set sftp:max-packets-in-flight 128", fake.sendlines)
+        self.assertIn("set sftp:size-read 131072", fake.sendlines)
+        for bad in (0, -1):
+            with self.assertRaises(ValueError):
+                lftp.sftp_max_packets_in_flight = bad
+            with self.assertRaises(ValueError):
+                lftp.sftp_size_read = bad
+
     def test_lftp_spawn_ftps(self):
         """FTPS protocol uses ftp:// + the FTP transfer port and issues the
         TLS settings, skipping the sftp:* settings."""
@@ -303,6 +318,18 @@ class TestLftpStatusTimeout(unittest.TestCase):
         lftp, fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
         with patch.object(fake, "expect", side_effect=lftp_mod.pexpect.exceptions.TIMEOUT("timed out")):
             self.assertIsNone(lftp.status())
+
+    def test_kill_raises_when_status_is_unavailable(self):
+        """An unreadable job list isn't "no such job": Stop must not report
+        that there was nothing to stop, or count it as a finished job."""
+        lftp, fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+        with patch.object(fake, "expect", side_effect=lftp_mod.pexpect.exceptions.TIMEOUT("timed out")):
+            with self.assertRaises(LftpError):
+                lftp.kill("a.mkv")
+
+    def test_kill_returns_false_when_the_job_is_not_listed(self):
+        lftp, _fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+        self.assertFalse(lftp.kill("a.mkv"))
 
     def test_status_is_empty_list_when_there_are_no_jobs(self):
         lftp, _fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)

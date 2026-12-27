@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -38,6 +40,31 @@ class TestLftpQueueCommand(unittest.TestCase):
         cmd = lftp._Lftp__run_command.call_args[0][0]
         self.assertIn("pget", cmd)
         self.assertNotIn("--exclude", cmd)
+
+    def test_queue_fresh_file_does_not_continue(self):
+        """No local file yet: a bare pget, so lftp writes its status file
+        at once instead of after pget:save-status (#827)."""
+        lftp = self._make_lftp()
+        lftp.queue("myfile.mkv", False)
+        cmd = lftp._Lftp__run_command.call_args[0][0]
+        self.assertIn('pget "/remote/path/myfile.mkv"', cmd)
+        self.assertNotIn("-c", cmd)
+
+    def test_queue_file_continues_an_existing_local_file(self):
+        for local_name in ("myfile.mkv", "myfile.mkv.lftp"):
+            with self.subTest(local_name=local_name), tempfile.TemporaryDirectory() as local_dir:
+                open(os.path.join(local_dir, local_name), "w").close()
+                lftp = self._make_lftp()
+                lftp._Lftp__base_local_dir_path = local_dir
+                lftp.queue("myfile.mkv", False)
+                cmd = lftp._Lftp__run_command.call_args[0][0]
+                self.assertIn('pget -c "/remote/path/myfile.mkv"', cmd)
+
+    def test_queue_dir_always_continues(self):
+        lftp = self._make_lftp()
+        lftp.queue("mydir", True)
+        cmd = lftp._Lftp__run_command.call_args[0][0]
+        self.assertIn('mirror -c "/remote/path/mydir"', cmd)
 
     def test_queue_dir_with_excludes(self):
         lftp = self._make_lftp()

@@ -15,7 +15,8 @@ export class NotificationService {
 
   show(notification: Notification): void {
     const exists = this.notifications.some(
-      (n) => n.level === notification.level && n.text === notification.text,
+      (n) => n.level === notification.level && n.text === notification.text &&
+        JSON.stringify(n.params) === JSON.stringify(notification.params),
     );
     if (!exists) {
       this.notifications = [...this.notifications, notification].sort(

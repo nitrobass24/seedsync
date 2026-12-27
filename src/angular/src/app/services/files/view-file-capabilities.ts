@@ -155,7 +155,8 @@ export function deriveCapabilities(
     !tree.hasDownloadingDescendant;
   const isStoppable =
     (STOPPABLE_STATUSES.includes(status) || tree.hasDownloadingDescendant) && !tree.ancestorActive;
-  const isExtractable = LOCAL_ACTION_STATUSES.includes(status) && localSize > 0 && tree.isTopLevel;
+  const isExtractable =
+    LOCAL_ACTION_STATUSES.includes(status) && localSize > 0 && tree.isTopLevel && !tree.hasDownloadingDescendant;
   const deleteBlocked = tree.ancestorActive || tree.hasDownloadingDescendant;
   const isLocallyDeletable = LOCAL_ACTION_STATUSES.includes(status) && localSize > 0 && !deleteBlocked;
   const isRemotelyDeletable = REMOTELY_DELETABLE_STATUSES.includes(status) && remoteSize > 0 && !deleteBlocked;
