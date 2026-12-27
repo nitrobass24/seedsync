@@ -694,25 +694,24 @@ class ModelUpdater:
         diffs, so they start here. Driven by the queue rather than a
         running->gone transition, which a job finishing between two status
         polls (a small file, or one already complete in staging) never shows.
-        The job ending doesn't mean it finished (a Stop ends it too), so the
-        move gets the row's remote size to check.
+        The job ending doesn't mean it finished (a Stop ends it too), and the
+        scan showing its last bytes can trail the job, so a name stays pending
+        until the model has it complete: a stopped partial until it is queued
+        again or deleted. It also waits out a move that overlaps it.
         """
         if not pc.remote_scan_in_model:
             # After a restart the pending moves come back before the first remote
             # scan; without it in the model every row looks unresolvable.
             return
         for name in pc.pending_nested_moves - lftp_job_names:
-            pc.pending_nested_moves.discard(name)
-            try:
-                expected_size = self._registry.resolve_full_path(name, pair_id=pc.pair_id).remote_size
-            except ModelError:
-                expected_size = None
-            if expected_size is None:
-                # Without the remote size a Stop's partial can't be told from a
-                # finished download, so leave it in staging rather than move it.
-                self._logger.warning(f"Not moving '{name}' out of staging: its remote size is unknown")
-                continue
-            self._pipeline.spawn_move_process(name, pc, expected_size=expected_size)
+            if not self._pipeline.in_staging(name, pc):
+                # Deleted, or carried to local_path by an ancestor's move
+                pc.pending_nested_moves.discard(name)
+            elif self._pipeline.find_overlapping_move(name, pc) is None and self._pipeline.staged_nested_complete(
+                name, pc
+            ):
+                pc.pending_nested_moves.discard(name)
+                self._pipeline.spawn_move_process(name, pc)
 
     def _note_remote_scans_in_model(self) -> None:
         """Mark each pair whose remote scan has reached the registry."""

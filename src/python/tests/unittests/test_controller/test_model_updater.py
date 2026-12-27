@@ -327,33 +327,27 @@ class TestSpawnNestedMoves(unittest.TestCase):
     def _running(self, name):
         return LftpJobStatus(0, LftpJobStatus.Type.PGET, LftpJobStatus.State.RUNNING, name, "")
 
+    def _pending(self, *, in_staging=True, overlapping_move=None, complete=True):
+        """A pair with 'Top/leaf.rar' pending, and the pipeline's view of it."""
+        pc = self._make_pair_context("pair-1")
+        pc.pending_nested_moves = {"Top/leaf.rar"}
+        updater, pipeline, _registry = self._make_updater([pc], self._make_persist())
+        pipeline.in_staging.return_value = in_staging
+        pipeline.find_overlapping_move.return_value = overlapping_move
+        pipeline.staged_nested_complete.return_value = complete
+        return updater, pipeline, pc
+
     def test_pending_nested_move_spawned_once_lftp_no_longer_lists_it(self):
-        pc = self._make_pair_context("pair-1")
-        pc.pending_nested_moves = {"Top/leaf.rar"}
-        updater, pipeline, registry = self._make_updater([pc], self._make_persist())
-        resolved = MagicMock()
-        resolved.remote_size = 12345
-        registry.resolve_full_path.return_value = resolved
+        """Also covers a job that finishes between two status polls (a small
+        file, or one already complete in staging) and never shows as running:
+        the pending set is driven by the queue."""
+        updater, pipeline, pc = self._pending()
 
         updater._detect_lftp_completions(pc, [])
 
-        registry.resolve_full_path.assert_called_once_with("Top/leaf.rar", pair_id="pair-1")
-        pipeline.spawn_move_process.assert_called_once_with("Top/leaf.rar", pc, expected_size=12345)
+        pipeline.staged_nested_complete.assert_called_once_with("Top/leaf.rar", pc)
+        pipeline.spawn_move_process.assert_called_once_with("Top/leaf.rar", pc)
         self.assertEqual(set(), pc.pending_nested_moves)
-
-    def test_job_never_seen_running_still_spawns_move(self):
-        """A job that finishes between two status polls (a small file, or one
-        already complete in staging) never shows as running; the queue-driven
-        pending set still moves it."""
-        pc = self._make_pair_context("pair-1")
-        pc.pending_nested_moves = {"Top/leaf.rar"}
-        pc.prev_downloading_file_names = set()
-        updater, pipeline, registry = self._make_updater([pc], self._make_persist())
-        registry.resolve_full_path.return_value.remote_size = 10
-
-        updater._detect_lftp_completions(pc, [])
-
-        pipeline.spawn_move_process.assert_called_once_with("Top/leaf.rar", pc, expected_size=10)
 
     def test_pending_nested_move_waits_while_lftp_lists_it(self):
         pc = self._make_pair_context("pair-1")
@@ -365,29 +359,41 @@ class TestSpawnNestedMoves(unittest.TestCase):
         pipeline.spawn_move_process.assert_not_called()
         self.assertEqual({"Top/leaf.rar"}, pc.pending_nested_moves)
 
-    def test_pending_nested_move_with_unresolvable_row_stays_in_staging(self):
-        """The row can be gone by the time this runs (e.g. a remote delete
-        raced the completion). Without a remote size a stopped partial can't be
-        told from a finished download, so nothing is moved."""
-        pc = self._make_pair_context("pair-1")
-        pc.pending_nested_moves = {"Top/leaf.rar"}
-        updater, pipeline, registry = self._make_updater([pc], self._make_persist())
-        registry.resolve_full_path.side_effect = ModelError("not found")
+    def test_unfinished_download_stays_pending_until_the_model_has_it_complete(self):
+        """A Stop ends the job too, and the scan showing a finished job's last
+        bytes can trail it. Either way the name is checked again next cycle,
+        not dropped: dropping it left a finished download in staging for good."""
+        updater, pipeline, pc = self._pending(complete=False)
+
+        updater._detect_lftp_completions(pc, [])
+
+        pipeline.spawn_move_process.assert_not_called()
+        self.assertEqual({"Top/leaf.rar"}, pc.pending_nested_moves)
+
+        pipeline.staged_nested_complete.return_value = True
+        updater._detect_lftp_completions(pc, [])
+
+        pipeline.spawn_move_process.assert_called_once_with("Top/leaf.rar", pc)
+        self.assertEqual(set(), pc.pending_nested_moves)
+
+    def test_pending_name_no_longer_in_staging_is_forgotten(self):
+        """Deleted, or carried to local_path by an ancestor's move."""
+        updater, pipeline, pc = self._pending(in_staging=False)
 
         updater._detect_lftp_completions(pc, [])
 
         pipeline.spawn_move_process.assert_not_called()
         self.assertEqual(set(), pc.pending_nested_moves)
 
-    def test_pending_nested_move_with_no_remote_size_stays_in_staging(self):
-        pc = self._make_pair_context("pair-1")
-        pc.pending_nested_moves = {"Top/leaf.rar"}
-        updater, pipeline, registry = self._make_updater([pc], self._make_persist())
-        registry.resolve_full_path.return_value.remote_size = None
+    def test_pending_nested_move_waits_for_an_overlapping_move(self):
+        """With staging on another device a root's copy and a nested copy
+        would otherwise run over the same tree."""
+        updater, pipeline, pc = self._pending(overlapping_move="Top")
 
         updater._detect_lftp_completions(pc, [])
 
         pipeline.spawn_move_process.assert_not_called()
+        self.assertEqual({"Top/leaf.rar"}, pc.pending_nested_moves)
 
     def test_completion_without_pending_entry_spawns_nothing(self):
         """Only names queued under staging are moved: a nested job ending with

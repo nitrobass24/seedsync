@@ -64,6 +64,11 @@ class ModelBuilder:
         if len(active_files) > 0 or (self.__active_files, self.__staged_nested_files) != prev:
             self.__cached_model = None
 
+    def has_staged_nested(self, name: str) -> bool:
+        """True if the last active scan found nested download `name` in staging,
+        so its row's local side is the staging copy and not local_path's."""
+        return name in self.__staged_nested_files
+
     def set_local_files(self, local_files: list[SystemFile]):
         prev_local_files = self.__local_files
         self.__local_files = {file.name: file for file in local_files}

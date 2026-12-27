@@ -352,44 +352,6 @@ class TestMoveProcess(unittest.TestCase):
         self.assertFalse(os.path.exists(src_file))
         self.assertEqual([], process.pop_failed())
 
-    # --- expected_size: skip (not fail) an in-flight nested download (#811) ---
-
-    def test_expected_size_larger_than_source_skips_move_without_failure(self):
-        """A nested job's lftp process ending early (e.g. a Stop) leaves a
-        smaller-than-expected source; the move must be skipped, not failed, and
-        the source left untouched for a later re-queue to resume."""
-        src_file = os.path.join(self.src_dir, "test.txt")
-        with open(src_file, "w") as f:
-            f.write("12345")  # 5 bytes
-
-        process = self._make_process(
-            source_path=self.src_dir, dest_path=self.dst_dir, file_name="test.txt", expected_size=100
-        )
-        self._run_process(process)
-
-        self.assertEqual([], process.pop_failed())
-        self.assertTrue(os.path.exists(src_file))
-        self.assertFalse(os.path.exists(os.path.join(self.dst_dir, "test.txt")))
-
-    def test_expected_size_set_with_temp_files_skips_without_failure(self):
-        """With expected_size set, lftp temp files present also means skip (not
-        the recoverable-failure path used when expected_size is None)."""
-        src_subdir = os.path.join(self.src_dir, "mydir")
-        os.makedirs(src_subdir)
-        with open(os.path.join(src_subdir, "done.mkv"), "w") as f:
-            f.write("finished")
-        with open(os.path.join(src_subdir, "inprogress.mkv.lftp"), "w") as f:
-            f.write("partial")
-
-        process = self._make_process(
-            source_path=self.src_dir, dest_path=self.dst_dir, file_name="mydir", expected_size=1000
-        )
-        self._run_process(process)
-
-        self.assertEqual([], process.pop_failed())
-        self.assertTrue(os.path.exists(src_subdir))
-        self.assertFalse(os.path.exists(os.path.join(self.dst_dir, "mydir")))
-
     def test_move_applies_umask_modes_at_destination(self):
         """#811: lftp leaves 0664/0775 in staging; the moved copy gets 0666/0777 & ~umask."""
         import stat
@@ -411,11 +373,11 @@ class TestMoveProcess(unittest.TestCase):
         self.assertEqual(0o777, stat.S_IMODE(os.stat(dst_tree).st_mode))
         self.assertEqual(0o666, stat.S_IMODE(os.stat(os.path.join(dst_tree, "ep1.mkv")).st_mode))
 
-    # --- nested_expected_sizes: leave a stopped nested job's partial in staging ---
+    # --- leave_in_staging: an unfinished nested download stays in staging ---
 
     def test_top_level_move_leaves_incomplete_nested_download_in_staging(self):
         """Repro: a top-level staging->final move used to carry a stopped nested
-        partial out of staging into the final dir. With nested_expected_sizes set,
+        partial out of staging into the final dir. With it listed in leave_in_staging,
         the complete sibling must still move while the nested partial under it
         stays in staging for its own job to resume."""
         top_dir = os.path.join(self.src_dir, "Top")
@@ -423,13 +385,13 @@ class TestMoveProcess(unittest.TestCase):
         with open(os.path.join(top_dir, "a.bin"), "w") as f:
             f.write("complete")
         with open(os.path.join(top_dir, "Sub", "big.bin"), "w") as f:
-            f.write("short")  # 5 bytes, far under expected
+            f.write("short")
 
         process = self._make_process(
             source_path=self.src_dir,
             dest_path=self.dst_dir,
             file_name="Top",
-            nested_expected_sizes={"Sub/big.bin": 1000},
+            leave_in_staging=["Sub/big.bin"],
         )
         self._run_process(process)
 
@@ -455,7 +417,7 @@ class TestMoveProcess(unittest.TestCase):
             source_path=self.src_dir,
             dest_path=self.dst_dir,
             file_name="Top",
-            nested_expected_sizes={"Sub/big.bin": 1000},
+            leave_in_staging=["Sub/big.bin"],
         )
         self._run_process(process)
 
@@ -464,50 +426,33 @@ class TestMoveProcess(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.src_dir, "Top", "Sub", "big.bin.lftp")))
         self.assertFalse(os.path.exists(os.path.join(self.dst_dir, "Top", "Sub")))
 
-    def test_top_level_move_moves_everything_when_nested_download_complete(self):
-        """A nested download whose size has caught up to expected moves along
-        with the rest of the tree; nothing is left behind."""
+    def test_listed_nested_file_stays_with_its_pget_status_file_whatever_its_size(self):
+        """pget writes each segment at its offset, so a stopped segmented file
+        is full-size on disk while its status file still records holes. The
+        controller lists it; here both it and its status file stay put, or a
+        later re-queue would resume a file with nothing to say what's missing."""
         top_dir = os.path.join(self.src_dir, "Top")
         os.makedirs(os.path.join(top_dir, "Sub"))
-        with open(os.path.join(top_dir, "a.bin"), "w") as f:
+        with open(os.path.join(top_dir, "Sub", "a.bin"), "w") as f:
             f.write("complete")
         with open(os.path.join(top_dir, "Sub", "big.bin"), "w") as f:
-            f.write("12345")  # 5 bytes, matches expected
+            f.write("full size, with holes")
+        with open(os.path.join(top_dir, "Sub", "big.bin.lftp-pget-status"), "w") as f:
+            f.write("size=21\n0.pos=5\n0.limit=10\n")
 
         process = self._make_process(
             source_path=self.src_dir,
             dest_path=self.dst_dir,
             file_name="Top",
-            nested_expected_sizes={"Sub/big.bin": 5},
+            leave_in_staging=["Sub/big.bin"],
         )
         self._run_process(process)
 
         self.assertEqual([], process.pop_failed())
-        self.assertTrue(os.path.exists(os.path.join(self.dst_dir, "Top", "a.bin")))
-        self.assertTrue(os.path.exists(os.path.join(self.dst_dir, "Top", "Sub", "big.bin")))
-        self.assertFalse(os.path.exists(os.path.join(self.src_dir, "Top")))
-
-    def test_nested_expected_size_none_leaves_download_in_staging(self):
-        """An unresolved nested row (ModelError during lookup in the pipeline)
-        maps to a None size here, which is always treated as incomplete."""
-        top_dir = os.path.join(self.src_dir, "Top")
-        os.makedirs(os.path.join(top_dir, "Sub"))
-        with open(os.path.join(top_dir, "a.bin"), "w") as f:
-            f.write("complete")
-        with open(os.path.join(top_dir, "Sub", "big.bin"), "w") as f:
-            f.write("anything")
-
-        process = self._make_process(
-            source_path=self.src_dir,
-            dest_path=self.dst_dir,
-            file_name="Top",
-            nested_expected_sizes={"Sub/big.bin": None},
+        self.assertEqual(["a.bin"], os.listdir(os.path.join(self.dst_dir, "Top", "Sub")))
+        self.assertEqual(
+            ["big.bin", "big.bin.lftp-pget-status"], sorted(os.listdir(os.path.join(self.src_dir, "Top", "Sub")))
         )
-        self._run_process(process)
-
-        self.assertEqual([], process.pop_failed())
-        self.assertTrue(os.path.exists(os.path.join(self.dst_dir, "Top", "a.bin")))
-        self.assertTrue(os.path.exists(os.path.join(self.src_dir, "Top", "Sub", "big.bin")))
 
     def test_nested_lftp_temp_file_in_listed_path_skipped_without_deferral(self):
         """An lftp temp file inside a listed (incomplete) nested path must not
@@ -523,7 +468,7 @@ class TestMoveProcess(unittest.TestCase):
             source_path=self.src_dir,
             dest_path=self.dst_dir,
             file_name="Top",
-            nested_expected_sizes={"Sub2": 999},
+            leave_in_staging=["Sub2"],
         )
         self._run_process(process)
 
@@ -546,7 +491,7 @@ class TestMoveProcess(unittest.TestCase):
             source_path=self.src_dir,
             dest_path=self.dst_dir,
             file_name="Top",
-            nested_expected_sizes={},
+            leave_in_staging=[],
             pair_id="pair-5",
         )
         self._run_process(process)
@@ -557,7 +502,7 @@ class TestMoveProcess(unittest.TestCase):
         self.assertTrue(os.path.exists(top_dir))
         self.assertFalse(os.path.exists(os.path.join(self.dst_dir, "Top")))
 
-    def test_nested_expected_sizes_entry_missing_from_staging_is_ignored(self):
+    def test_leave_in_staging_entry_missing_from_staging_is_ignored(self):
         """A listed nested path that no longer exists in staging (already moved
         or never downloaded) is ignored - the top-level move proceeds normally."""
         top_dir = os.path.join(self.src_dir, "Top")
@@ -569,7 +514,7 @@ class TestMoveProcess(unittest.TestCase):
             source_path=self.src_dir,
             dest_path=self.dst_dir,
             file_name="Top",
-            nested_expected_sizes={"Sub/big.bin": 1000},
+            leave_in_staging=["Sub/big.bin"],
         )
         self._run_process(process)
 
@@ -594,7 +539,7 @@ class TestMoveProcess(unittest.TestCase):
             source_path=self.src_dir,
             dest_path=self.dst_dir,
             file_name="Top",
-            nested_expected_sizes={"Sub/big.bin": 1000},
+            leave_in_staging=["Sub/big.bin"],
         )
         dst_other = os.path.join(self.dst_dir, "Top", "Other")
         with mock.patch("controller.move.move_process.os.rename", side_effect=os.rename) as mock_rename:
@@ -621,7 +566,7 @@ class TestMoveProcess(unittest.TestCase):
             source_path=self.src_dir,
             dest_path=self.dst_dir,
             file_name="Top",
-            nested_expected_sizes={"Sub/big.bin": 1000},
+            leave_in_staging=["Sub/big.bin"],
         )
         with mock.patch("controller.move.move_process.os.rename", side_effect=OSError(errno.EXDEV, "cross-device")):
             self._run_process(process)
@@ -684,7 +629,7 @@ class TestMoveProcess(unittest.TestCase):
             dest_path=self.dst_dir,
             file_name="Top",
             umask=0o000,
-            nested_expected_sizes={"New/Sub/big.bin": 1000},
+            leave_in_staging=["New/Sub/big.bin"],
         )
         self._run_process(process)
 

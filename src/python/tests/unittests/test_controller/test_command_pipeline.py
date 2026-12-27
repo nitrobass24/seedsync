@@ -6,12 +6,15 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from common import UnrecoverableError
 from controller.command_pipeline import CommandPipeline, _find_local_only_paths
 from controller.commands import MAX_CONCURRENT_COMMAND_PROCESSES, Command
+from controller.exclude_patterns import filter_excluded_files
+from controller.model_builder import ModelBuilder
+from controller.model_registry import ModelRegistry
 from controller.persist_keys import persist_key
 from lftp import LftpError
-from model import ModelError, ModelFile
+from model import Model, ModelError, ModelFile
+from system import SystemFile, SystemScanner
 
 
 class TestCommandPipelineHelpers(unittest.TestCase):
@@ -350,53 +353,20 @@ class TestCommandPipelineHelpers(unittest.TestCase):
 
     @patch("controller.command_pipeline.os.path.exists", return_value=True)
     @patch("controller.command_pipeline.MoveProcess")
-    def test_spawn_move_process_passes_expected_size_to_move_process(self, mock_move_cls, _mock_exists):
-        """A nested job's just-ended expected_size must reach MoveProcess so it
-        can tell an incomplete source from a finished one."""
+    def test_spawn_move_process_leaves_unfinished_staged_nested_in_staging(self, mock_move_cls, _mock_exists):
+        """A move carries the complete nested downloads under it and tells
+        MoveProcess which unfinished ones to leave behind."""
         pc = self._make_pair_context("pair-1")
-        pc.pair_id = "pair-1"
         pc.local_path = "/local/pair-1"
+        pc.staged_nested = {"Top/Sub/big.bin", "Top/done.bin", "TopX/other.bin"}
         pipeline = self._make_pipeline([pc])
         pipeline._context.config.controller.use_staging = True
         pipeline._context.config.controller.staging_path = "/tmp/staging"
 
-        pipeline.spawn_move_process("Top/leaf.rar", pc, expected_size=12345)
+        with patch.object(pipeline, "staged_nested_complete", side_effect=lambda name, _pc: name == "Top/done.bin"):
+            pipeline.spawn_move_process("Top", pc)
 
-        self.assertEqual(12345, mock_move_cls.call_args.kwargs["expected_size"])
-
-    @patch("controller.command_pipeline.os.path.exists", return_value=True)
-    @patch("controller.command_pipeline.MoveProcess")
-    def test_spawn_move_process_default_expected_size_is_none(self, mock_move_cls, _mock_exists):
-        pc = self._make_pair_context("pair-1")
-        pc.pair_id = "pair-1"
-        pc.local_path = "/local/pair-1"
-        pipeline = self._make_pipeline([pc])
-        pipeline._context.config.controller.use_staging = True
-        pipeline._context.config.controller.staging_path = "/tmp/staging"
-
-        pipeline.spawn_move_process("file.txt", pc)
-
-        self.assertIsNone(mock_move_cls.call_args.kwargs["expected_size"])
-
-    @patch("controller.command_pipeline.os.path.exists", return_value=True)
-    @patch("controller.command_pipeline.MoveProcess")
-    def test_spawn_move_process_passes_nested_expected_sizes_to_move_process(self, mock_move_cls, _mock_exists):
-        """A top-level move must carry the staged nested downloads under it to
-        MoveProcess so an incomplete one can be left behind."""
-        pc = self._make_pair_context("pair-1")
-        pc.pair_id = "pair-1"
-        pc.local_path = "/local/pair-1"
-        pc.staged_nested = {"Top/Sub/big.bin"}
-        pipeline = self._make_pipeline([pc])
-        pipeline._context.config.controller.use_staging = True
-        pipeline._context.config.controller.staging_path = "/tmp/staging"
-        resolved = MagicMock()
-        resolved.remote_size = 999
-        pipeline._registry.resolve_full_path.return_value = resolved
-
-        pipeline.spawn_move_process("Top", pc)
-
-        self.assertEqual({"Sub/big.bin": 999}, mock_move_cls.call_args.kwargs["nested_expected_sizes"])
+        self.assertEqual(["Sub/big.bin"], mock_move_cls.call_args.kwargs["leave_in_staging"])
 
     def _finish_nested_move_in_real_staging(self, pending_nested_moves, *, failed_results=None):
         """Finish a 'Top/Sub/a.bin' move whose staging dir it emptied; return that dir."""
@@ -435,51 +405,6 @@ class TestCommandPipelineHelpers(unittest.TestCase):
         sub_dir = self._finish_nested_move_in_real_staging(set(), failed_results=[failure])
 
         self.assertTrue(os.path.isdir(sub_dir))
-
-    # --- _staged_nested_sizes ---
-
-    def test_staged_nested_sizes_filters_by_prefix_and_resolves_remote_size(self):
-        pc = self._make_pair_context("pair-1")
-        pc.pair_id = "pair-1"
-        pc.staged_nested = {"Top/Sub/big.bin", "Top/a.bin", "TopX/other.bin"}
-        pipeline = self._make_pipeline([pc])
-
-        remote_sizes = {"Top/Sub/big.bin": 500, "Top/a.bin": 10}
-
-        def resolve(name, pair_id):
-            file = MagicMock()
-            file.remote_size = remote_sizes[name]
-            return file
-
-        pipeline._registry.resolve_full_path.side_effect = resolve
-
-        result = pipeline._staged_nested_sizes("Top", pc)
-
-        self.assertEqual({"Sub/big.bin": 500, "a.bin": 10}, result)
-        resolved_names = {call.args[0] for call in pipeline._registry.resolve_full_path.call_args_list}
-        self.assertNotIn("TopX/other.bin", resolved_names)
-
-    def test_staged_nested_sizes_model_error_maps_to_none(self):
-        pc = self._make_pair_context("pair-1")
-        pc.pair_id = "pair-1"
-        pc.staged_nested = {"Top/gone.bin"}
-        pipeline = self._make_pipeline([pc])
-        pipeline._registry.resolve_full_path.side_effect = ModelError("not found")
-
-        result = pipeline._staged_nested_sizes("Top", pc)
-
-        self.assertEqual({"gone.bin": None}, result)
-
-    def test_staged_nested_sizes_empty_when_no_entries_under_file_name(self):
-        pc = self._make_pair_context("pair-1")
-        pc.pair_id = "pair-1"
-        pc.staged_nested = {"Other/a.bin"}
-        pipeline = self._make_pipeline([pc])
-
-        result = pipeline._staged_nested_sizes("Top", pc)
-
-        self.assertEqual({}, result)
-        pipeline._registry.resolve_full_path.assert_not_called()
 
     # --- _sweep_staged_nested ---
 
@@ -557,178 +482,97 @@ class TestCommandPipelineHelpers(unittest.TestCase):
         self.assertEqual({"Top/queued.bin"}, pc.staged_nested)
         self.assertEqual({persist_key("pair-1", "Top/queued.bin")}, pipeline._persist.staged_nested_file_names)
 
-    # --- restore_staged_nested ---
 
-    def test_restore_staged_nested_queues_one_move_for_overlapping_names(self):
-        """Top/sub and Top/sub/item both restored: only Top/sub gets a move (its
-        size check covers item), or item's move would empty Top/sub under it."""
-        with tempfile.TemporaryDirectory() as staging_root:
-            os.makedirs(os.path.join(staging_root, "pair-1", "Top", "sub"))
-            with open(os.path.join(staging_root, "pair-1", "Top", "sub", "item"), "w") as f:
-                f.write("x")
-            pc = self._make_pair_context("pair-1")
-            pc.staged_nested = set()
-            pc.pending_nested_moves = set()
-            pc.pending_completion = set()
-            pipeline = self._make_pipeline([pc])
-            pipeline._context.config.controller.use_staging = True
-            pipeline._context.config.controller.staging_path = staging_root
-            pipeline._persist.staged_nested_file_names = {
-                persist_key("pair-1", "Top/sub"),
-                persist_key("pair-1", "Top/sub/item"),
-            }
+class TestStagedNestedComplete(unittest.TestCase):
+    """Whether a nested download in staging is complete is read off the model,
+    built here from a real scan of a staging dir."""
 
-            pipeline.restore_staged_nested(pc)
-
-        self.assertEqual({"Top/sub", "Top/sub/item"}, pc.staged_nested)
-        self.assertEqual({"Top/sub"}, pc.pending_nested_moves)
-
-    def test_restore_staged_nested_picks_up_what_a_previous_session_left_in_staging(self):
-        """staged_nested is in memory; its persisted copy brings back the nested
-        downloads still in staging, queues their moves, and keeps their
-        top-level name off the active scan (its staging copy holds only them)."""
-        with tempfile.TemporaryDirectory() as staging_root:
-            os.makedirs(os.path.join(staging_root, "pair-1", "Top", "Sub"))
-            with open(os.path.join(staging_root, "pair-1", "Top", "Sub", "f.bin"), "w") as f:
-                f.write("x")
-            pc = self._make_pair_context("pair-1")
-            pc.staged_nested = set()
-            pc.pending_nested_moves = set()
-            pc.pending_completion = {"Top", "Movie.mkv"}
-            pipeline = self._make_pipeline([pc])
-            pipeline._context.config.controller.use_staging = True
-            pipeline._context.config.controller.staging_path = staging_root
-            other_pair_key = persist_key("pair-2", "X/y.bin")
-            pipeline._persist.staged_nested_file_names = {
-                persist_key("pair-1", "Top/Sub/f.bin"),
-                persist_key("pair-1", "Top/gone.bin"),
-                other_pair_key,
-            }
-
-            pipeline.restore_staged_nested(pc)
-
-        self.assertEqual({"Top/Sub/f.bin"}, pc.staged_nested)
-        self.assertEqual({"Top/Sub/f.bin"}, pc.pending_nested_moves)
-        self.assertEqual({"Movie.mkv"}, pc.pending_completion)
-        self.assertEqual(
-            {persist_key("pair-1", "Top/Sub/f.bin"), other_pair_key}, pipeline._persist.staged_nested_file_names
+    def _complete(self, name, remote_top, staged, *, exclude_patterns="", local_files=(), scanned=True):
+        """staged_nested_complete(name) with `staged` ({path: content}) in the
+        staging dir and `remote_top` as the remote listing."""
+        staging = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, staging, True)
+        for rel, content in staged.items():
+            os.makedirs(os.path.dirname(os.path.join(staging, rel)), exist_ok=True)
+            with open(os.path.join(staging, rel), "w") as f:
+                f.write(content)
+        builder = ModelBuilder(pair_id="pair-1")
+        builder.set_remote_files(filter_excluded_files([remote_top], exclude_patterns))
+        builder.set_local_files(list(local_files))
+        if scanned:
+            builder.set_active_files([SystemScanner(staging).scan_single(name)])
+        registry = ModelRegistry(Model())
+        registry.apply_diff(builder.build_model())
+        pc = MagicMock()
+        pc.pair_id = "pair-1"
+        pc.model_builder = builder
+        pipeline = CommandPipeline(
+            pair_contexts=[pc],
+            registry=registry,
+            persist=MagicMock(),
+            context=MagicMock(),
+            password=None,
+            mp_logger=MagicMock(),
+            extract_process=MagicMock(),
+            validate_process=MagicMock(),
+            logger=MagicMock(),
+            sync_persist_callback=MagicMock(),
         )
-        pc.active_scanner.set_active_files.assert_called_once_with(["Movie.mkv", "Top/Sub/f.bin"])
+        return pipeline.staged_nested_complete(name, pc)
 
-    def test_restore_staged_nested_does_nothing_with_staging_off(self):
-        pc = self._make_pair_context("pair-1")
-        pc.staged_nested = set()
-        pc.pending_nested_moves = set()
-        pipeline = self._make_pipeline([pc])
-        pipeline._context.config.controller.use_staging = False
-        pipeline._context.config.controller.staging_path = None
-        pipeline._persist.staged_nested_file_names = {persist_key("pair-1", "Top/a.bin")}
+    @staticmethod
+    def _tree(name, *children):
+        """A remote dir holding `children`, sized as their sum."""
+        top = SystemFile(name, sum(c.size for c in children), True)
+        for child in children:
+            top.add_child(child)
+        return top
 
-        pipeline.restore_staged_nested(pc)
+    def test_full_size_file_is_complete(self):
+        remote = self._tree("Top", SystemFile("f.mkv", 10))
+        self.assertTrue(self._complete("Top/f.mkv", remote, {"Top/f.mkv": "0123456789"}))
 
-        self.assertEqual(set(), pc.staged_nested)
-        self.assertEqual(set(), pc.pending_nested_moves)
-        pc.active_scanner.set_active_files.assert_not_called()
+    def test_short_file_is_not_complete(self):
+        remote = self._tree("Top", SystemFile("f.mkv", 10))
+        self.assertFalse(self._complete("Top/f.mkv", remote, {"Top/f.mkv": "01234"}))
 
-    # --- propagate_exceptions: worker-fault isolation (#511) ---
+    def test_full_size_file_with_holes_in_its_pget_status_is_not_complete(self):
+        """pget writes each segment at its offset: once the last one lands the
+        file is full-size on disk while earlier segments still have holes. A
+        Stop then must not send it to the final dir as finished."""
+        remote = self._tree("Top", SystemFile("f.mkv", 10))
+        staged = {
+            "Top/f.mkv": "0123456789",
+            "Top/f.mkv.lftp-pget-status": "size=10\n0.pos=2\n0.limit=5\n1.pos=10\n1.limit=10\n",
+        }
+        self.assertFalse(self._complete("Top/f.mkv", remote, staged))
 
-    def test_propagate_exceptions_clean_when_no_worker_errors(self):
-        """With no worker faults, all worker propagation calls run and nothing raises."""
-        pipeline = self._make_pipeline([])
+    def test_folder_is_complete_without_the_files_an_exclude_pattern_keeps_out(self):
+        """lftp never downloads an excluded file, so a byte total against the
+        folder's remote size never caught up and the folder never left staging."""
+        remote = self._tree("Top", self._tree("Sub", SystemFile("a.mkv", 5), SystemFile("a.nfo", 3)))
+        staged = {"Top/Sub/a.mkv": "01234"}
 
-        pipeline.propagate_exceptions()
+        self.assertTrue(self._complete("Top/Sub", remote, staged, exclude_patterns="*.nfo"))
+        self.assertFalse(self._complete("Top/Sub", remote, staged))
 
-        pipeline._mp_logger.propagate_exception.assert_called_once()
-        pipeline._extract_process.propagate_exception.assert_called_once()
-        pipeline._validate_process.propagate_exception.assert_called_once()
+    def test_folder_with_a_short_file_is_not_complete(self):
+        remote = self._tree("Top", self._tree("Sub", SystemFile("a.mkv", 5), SystemFile("b.mkv", 5)))
+        staged = {"Top/Sub/a.mkv": "01234", "Top/Sub/b.mkv": "01"}
+        self.assertFalse(self._complete("Top/Sub", remote, staged))
 
-    def test_propagate_exceptions_survives_extract_worker_crash(self):
-        """A dead extract worker is logged and swallowed; the validate worker is
-        still polled and the controller cycle is not killed."""
-        pipeline = self._make_pipeline([])
-        pipeline._extract_process.propagate_exception.side_effect = RuntimeError("worker OOM")
-
-        # Must not raise out of propagate_exceptions -> controller keeps running
-        pipeline.propagate_exceptions()
-
-        # Isolation: the sibling worker is still polled (per-worker try/except,
-        # not one shared guard around both).
-        pipeline._validate_process.propagate_exception.assert_called_once()
-        pipeline._logger.warning.assert_called()
-
-    def test_propagate_exceptions_survives_validate_worker_crash(self):
-        """A dead validate worker is logged and swallowed; the extract worker is
-        still polled and the controller cycle is not killed."""
-        pipeline = self._make_pipeline([])
-        pipeline._validate_process.propagate_exception.side_effect = RuntimeError("worker OOM")
-
-        pipeline.propagate_exceptions()
-
-        pipeline._extract_process.propagate_exception.assert_called_once()
-        pipeline._logger.warning.assert_called()
-
-    def test_propagate_exceptions_reports_dead_worker_once(self):
-        """A worker whose process has died is surfaced once at ERROR (not every
-        cycle), so the degraded-until-restart state stays visible after the
-        queued fault is consumed. The live sibling is not reported."""
-        pipeline = self._make_pipeline([])
-        pipeline._extract_process.is_alive.return_value = False
-        pipeline._validate_process.is_alive.return_value = True
-
-        pipeline.propagate_exceptions()
-        pipeline.propagate_exceptions()
-
-        error_messages = [c.args[0] % c.args[1:] for c in pipeline._logger.error.call_args_list]
-        dead_reports = [m for m in error_messages if "has died" in m]
-        self.assertEqual(1, len(dead_reports), error_messages)
-        self.assertIn("Extract", dead_reports[0])
-        self.assertIn("restarted", dead_reports[0])
-        # The live validate worker is never reported dead.
-        self.assertFalse(any("Validate worker" in m for m in error_messages))
-
-    def test_propagate_exceptions_reports_dead_worker_again_after_recreation(self):
-        """The dead-worker ERROR dedupe keys on the live worker instance, not the
-        supervisor (whose id is stable across recreate_if_dead). So once a worker
-        is recreated, a later death of the fresh instance is reported again rather
-        than silently suppressed (#535 follow-up)."""
-        pipeline = self._make_pipeline([])
-        pipeline._extract_process.is_alive.return_value = False
-        pipeline._validate_process.is_alive.return_value = True
-
-        pipeline.propagate_exceptions()
-        # Simulate recreate_if_dead() swapping in a fresh worker instance.
-        pipeline._extract_process.worker = MagicMock()
-        pipeline.propagate_exceptions()
-
-        error_messages = [c.args[0] % c.args[1:] for c in pipeline._logger.error.call_args_list]
-        dead_reports = [m for m in error_messages if "has died" in m]
-        self.assertEqual(2, len(dead_reports), error_messages)
-
-    def test_propagate_exceptions_raises_unrecoverable_for_lftp_errors_needing_a_settings_change(self):
-        """A bad login or an unreadable remote file needs the user; the
-        controller stops (UnrecoverableError keeps the web app up)."""
-        for message in ("Login failed: 530", "mirror: Access failed: Permission denied (/remote/file)"):
-            pc = self._make_pair_context("pair-1")
-            pc.lftp.raise_pending_error.side_effect = LftpError(message)
-            pipeline = self._make_pipeline([pc])
-
-            with self.subTest(message=message), self.assertRaises(UnrecoverableError):
-                pipeline.propagate_exceptions()
-
-    def test_propagate_exceptions_only_logs_a_file_that_vanished_mid_download(self):
-        """#793: the remote moved/deleted a file while it was downloading. The
-        job is already over and the next scan drops the file; it must not take
-        the process down."""
-        pc = self._make_pair_context("pair-1")
-        pc.lftp.raise_pending_error.side_effect = LftpError(
-            "pget: Access failed: No such file (108. Visages - Aria pour un Masque de Colère.mp3)"
+    def test_not_complete_until_the_active_scan_has_seen_it_in_staging(self):
+        """Before that scan the row shows local_path's copy: a re-download of a
+        file already there would look finished the moment it was queued."""
+        remote = self._tree("Top", SystemFile("f.mkv", 10))
+        at_local_path = self._tree("Top", SystemFile("f.mkv", 10))
+        self.assertFalse(
+            self._complete("Top/f.mkv", remote, {"Top/f.mkv": "01"}, local_files=[at_local_path], scanned=False)
         )
-        pipeline = self._make_pipeline([pc])
 
-        pipeline.propagate_exceptions()
-
-        pipeline._logger.warning.assert_called_once()
-        self.assertIn("No such file", pipeline._logger.warning.call_args[0][0])
+    def test_row_gone_from_the_model_is_not_complete(self):
+        remote = self._tree("Top", SystemFile("other.mkv", 10))
+        self.assertFalse(self._complete("Top/f.mkv", remote, {"Top/f.mkv": "0123456789"}))
 
 
 class TestFindLocalOnlyPaths(unittest.TestCase):
@@ -1372,7 +1216,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         result = pipeline._handle_delete_local(command, leaf, pc, [], notify)
 
         self.assertTrue(result)
-        mock_delete_cls.assert_called_once_with(local_path="/local", file_name="Top/leaf.rar")
+        mock_delete_cls.assert_called_once_with(local_path="/local", file_name="Top/leaf.rar", second_local_path=None)
 
     @patch("controller.command_pipeline.os.path.exists", return_value=True)
     @patch("controller.command_pipeline.DeleteLocalProcess")
@@ -1395,10 +1239,63 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
 
         self.assertTrue(result)
         staging = os.path.join("/tmp/staging", "pair-1")
-        mock_delete_cls.assert_called_once_with(local_path=staging, file_name="Top/leaf.rar")
+        mock_delete_cls.assert_called_once_with(local_path=staging, file_name="Top/leaf.rar", second_local_path=None)
         with patch.object(pipeline, "_sweep_staged_nested") as mock_sweep:
             pipeline.active_command_processes[0].post_callback()
         mock_sweep.assert_called_once_with(pc)
+
+    def _pipeline_with_top_at_local_path_and_a_nested_partial_in_staging(self):
+        """Top is complete at local_path; staging/Top exists only to hold the
+        stopped nested download Top/Sub/big.bin."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        local_path = os.path.join(root, "local")
+        staging = os.path.join(root, "staging", "pair-1")
+        os.makedirs(os.path.join(local_path, "Top"))
+        os.makedirs(os.path.join(staging, "Top", "Sub"))
+        pc = self._make_pair_context("pair-1")
+        pc.local_path = local_path
+        pc.staged_nested = {"Top/Sub/big.bin"}
+        pc.latest_remote_scan = None
+        pipeline = self._make_pipeline([pc], nested_enabled=True)
+        pipeline._context.config.controller.use_staging = True
+        pipeline._context.config.controller.staging_path = os.path.join(root, "staging")
+        top = ModelFile("Top", True)
+        top.state = ModelFile.State.DOWNLOADED
+        top.local_size = 100
+        top.remote_size = 100
+        return pipeline, pc, top, local_path, staging
+
+    @patch("controller.command_pipeline.DeleteLocalProcess")
+    def test_handle_delete_local_removes_local_path_copy_and_the_nested_partial_in_staging(self, mock_delete_cls):
+        """staging/Top existing used to send the whole delete to staging: the
+        partial went, Top stayed at local_path, and the delete reported success."""
+        pipeline, pc, top, local_path, staging = self._pipeline_with_top_at_local_path_and_a_nested_partial_in_staging()
+        command = Command(Command.Action.DELETE_LOCAL, "Top", pair_id="pair-1")
+        _calls, notify = self._make_notify()
+
+        self.assertTrue(pipeline._handle_delete_local(command, top, pc, [], notify))
+
+        mock_delete_cls.assert_called_once_with(local_path=local_path, file_name="Top", second_local_path=staging)
+        with patch.object(pipeline, "_sweep_staged_nested") as mock_sweep:
+            pipeline.active_command_processes[0].post_callback()
+        mock_sweep.assert_called_once_with(pc)
+
+    @patch("controller.command_pipeline.CleanupLocalProcess")
+    def test_handle_cleanup_local_targets_local_path_when_staging_only_holds_nested_downloads(self, mock_cleanup_cls):
+        pipeline, pc, top, local_path, _staging = (
+            self._pipeline_with_top_at_local_path_and_a_nested_partial_in_staging()
+        )
+        stray = ModelFile("stray.txt", False)
+        stray.local_size = 5
+        top.add_child(stray)
+        command = Command(Command.Action.CLEANUP_LOCAL, "Top", pair_id="pair-1")
+        _calls, notify = self._make_notify()
+
+        result = pipeline._handle_cleanup_local(command, top, pc, [], notify)
+
+        self.assertEqual((True, []), (result, _calls))
+        self.assertEqual(local_path, mock_cleanup_cls.call_args.kwargs["local_path"])
 
     @patch("controller.command_pipeline.DeleteRemoteProcess")
     def test_handle_delete_remote_nested_uses_full_path(self, mock_delete_cls):

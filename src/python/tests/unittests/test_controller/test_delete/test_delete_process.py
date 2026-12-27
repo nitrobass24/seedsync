@@ -31,6 +31,18 @@ class TestDeleteLocalProcess(unittest.TestCase):
         proc.run_once()
         mock_rmtree.assert_called_once_with("/base/mydir", ignore_errors=True)
 
+    def test_second_local_path_is_deleted_too(self):
+        """A download split between the final dir and staging goes from both."""
+        with tempfile.TemporaryDirectory() as root:
+            for base in ("local", "staging"):
+                os.makedirs(os.path.join(root, base, "Top", "Sub"))
+                os.makedirs(os.path.join(root, base, "Other"))
+
+            DeleteLocalProcess(os.path.join(root, "local"), "Top", os.path.join(root, "staging")).run_once()
+
+            self.assertEqual(["Other"], os.listdir(os.path.join(root, "local")))
+            self.assertEqual(["Other"], os.listdir(os.path.join(root, "staging")))
+
     @patch("controller.delete.delete_process.os.remove")
     @patch("controller.delete.delete_process.os.path.isfile", return_value=True)
     @patch("controller.delete.delete_process.os.path.exists", return_value=True)

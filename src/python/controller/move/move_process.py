@@ -8,6 +8,7 @@ import errno
 import os
 import shutil
 import stat
+from collections.abc import Collection
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import override
@@ -61,8 +62,7 @@ class MoveProcess(AppOneShotProcess):
         file_name: str,
         pair_id: str | None = None,
         umask: int | None = None,
-        expected_size: int | None = None,
-        nested_expected_sizes: dict[str, int | None] | None = None,
+        leave_in_staging: Collection[str] = (),
     ):
         super().__init__(name=self.__class__.__name__)
         self.__source_path = source_path
@@ -72,13 +72,11 @@ class MoveProcess(AppOneShotProcess):
         # When set, the moved tree is chmod'ed to 0666/0777 & ~umask here, in
         # this process, rather than on the controller thread (#811).
         self.__umask = umask
-        # When set, a source smaller than this or still holding lftp temp files
-        # is left in place, with no failure reported.
-        self.__expected_size = expected_size
-        # {path relative to file_name: expected size} of descendants to check
-        # the same way; an incomplete one (or one of unknown size) is left in
-        # place while the rest of the tree moves.
-        self.__nested_expected_sizes = nested_expected_sizes or {}
+        # Paths relative to file_name of unfinished nested downloads: each stays
+        # in staging while the rest of the tree moves. The controller decides
+        # which from the model, whose sizes account for pget's status file and
+        # the exclude patterns; a byte total here can't see either.
+        self.__leave_in_staging = leave_in_staging
         self.__failed_result_stream = PipeStream()
 
     @property
@@ -159,13 +157,7 @@ class MoveProcess(AppOneShotProcess):
             self._report_failure(f"Move failed: source does not exist: {src}")
             return
 
-        if self.__expected_size is not None and (
-            self._has_lftp_temp_files(src) or self._get_total_size(src) < self.__expected_size
-        ):
-            self.logger.info(f"Move skipped for {self.__file_name}: download incomplete, left in staging")
-            return
-
-        incomplete = self._incomplete_nested(src)
+        incomplete = self._left_in_staging(src)
 
         # Defer while lftp is still finalizing the staging tree. lftp renames
         # "<name>.lftp" -> "<name>" on completion; copying (or renaming the
@@ -194,21 +186,20 @@ class MoveProcess(AppOneShotProcess):
             left = ", ".join(sorted(os.path.relpath(p, self.__source_path) for p in incomplete))
             self.logger.info(f"Left incomplete nested downloads in staging: {left}")
 
-    def _incomplete_nested(self, src: str) -> frozenset[str]:
-        """Absolute staging paths of the listed nested downloads under src that
-        aren't complete yet (temp files, short, or of unknown size)."""
-        incomplete: set[str] = set()
-        for rel, size in self.__nested_expected_sizes.items():
+    def _left_in_staging(self, src: str) -> frozenset[str]:
+        """Absolute staging paths of the unfinished nested downloads under src,
+        each with its lftp temp file and pget status file when present."""
+        temp = Constants.LFTP_TEMP_FILE_SUFFIX
+        status = temp + "-pget-status"
+        left: set[str] = set()
+        for rel in self.__leave_in_staging:
             path = os.path.join(src, rel)
-            temp_path = path + Constants.LFTP_TEMP_FILE_SUFFIX
-            if not os.path.exists(path) and os.path.isfile(temp_path):
-                # An unfinished file with lftp temp files on: "<name>.lftp" until done
-                incomplete.add(temp_path)
-            elif os.path.exists(path) and (
-                size is None or self._has_lftp_temp_files(path) or self._get_total_size(path) < size
-            ):
-                incomplete.add(path)
-        return frozenset(incomplete)
+            # "<name>.lftp" until done with lftp temp files on; pget's progress
+            # sits next to whichever it is writing
+            for candidate in (path, path + temp, path + status, path + temp + status):
+                if os.path.lexists(candidate):
+                    left.add(candidate)
+        return frozenset(left)
 
     def _move_tree(self, src: str, dst: str, incomplete: frozenset[str]) -> bool:
         """Move src to dst, leaving the paths in ``incomplete`` (and the dirs

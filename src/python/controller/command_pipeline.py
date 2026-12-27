@@ -27,7 +27,7 @@ from .extract import ExtractProcess, ExtractRequest
 from .model_registry import ModelRegistry
 from .move import MoveProcess, prune_empty_staging_parents
 from .pair_context import PairContext
-from .persist_keys import persist_key, strip_persist_key
+from .persist_keys import persist_key
 from .validate import ValidateProcess, ValidateRequest
 from .worker_supervisor import WorkerSupervisor
 
@@ -50,6 +50,15 @@ def _find_local_only_paths(file: ModelFile) -> list[str]:
 
     _walk(file, "")
     return local_only_paths
+
+
+def _is_fully_local(file: ModelFile) -> bool:
+    """True if `file`, or every remote file under it, is at full size locally."""
+    if file.remote_size is None:
+        return False
+    if not file.is_dir:
+        return file.local_size is not None and file.local_size >= file.remote_size
+    return all(_is_fully_local(child) for child in file.iter_children() if child.remote_size is not None)
 
 
 def _remote_listing_failure_reason(pc: PairContext, file: ModelFile) -> str | None:
@@ -456,18 +465,17 @@ class CommandPipeline:
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
-        delete_path = pc.local_path
-        pair_staging = self._pair_staging_dir(pc)
-        if pair_staging:
-            staging_file = os.path.join(pair_staging, command.filename)
-            if os.path.exists(staging_file):
-                delete_path = pair_staging
-        process = DeleteLocalProcess(local_path=delete_path, file_name=command.filename)
+        delete_path, staged_nested_path = self._local_copy_dirs(command.filename, pc)
+        process = DeleteLocalProcess(
+            local_path=delete_path, file_name=command.filename, second_local_path=staged_nested_path
+        )
         process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
 
-        def post_callback(delete_path: str = delete_path, _pc: PairContext = pc) -> None:
+        touched_staging = delete_path != pc.local_path or staged_nested_path is not None
+
+        def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
             _pc.local_scan_process.force_scan()
-            if delete_path != _pc.local_path:
+            if touched_staging:
                 _pc.active_scan_process.force_scan()
                 self._sweep_staged_nested(_pc)
 
@@ -581,12 +589,7 @@ class CommandPipeline:
         if not local_only_paths:
             _notify_failure(command, f"No local-only content found in '{command.filename}'")
             return False
-        cleanup_path = pc.local_path
-        pair_staging = self._pair_staging_dir(pc)
-        if pair_staging:
-            staging_file = os.path.join(pair_staging, command.filename)
-            if os.path.exists(staging_file):
-                cleanup_path = pair_staging
+        cleanup_path, _ = self._local_copy_dirs(command.filename, pc)
         process = CleanupLocalProcess(
             local_path=cleanup_path,
             file_name=command.filename,
@@ -609,6 +612,20 @@ class CommandPipeline:
             return False
         self.active_command_processes.append(command_wrapper)
         return True
+
+    def _local_copy_dirs(self, name: str, pc: PairContext) -> tuple[str, str | None]:
+        """Where `name`'s local copy is: staging while it is there, else local_path.
+
+        With nested downloads staged under `name`, staging/<name> exists just to
+        hold them once local_path has `name` too. The copy is then local_path's,
+        and the staging dir is returned second (None otherwise)."""
+        staging = self._pair_staging_dir(pc)
+        if staging is None or not os.path.exists(os.path.join(staging, name)):
+            return pc.local_path, None
+        holds_nested = any(staged.startswith(name + "/") for staged in pc.staged_nested)
+        if holds_nested and os.path.exists(os.path.join(pc.local_path, name)):
+            return pc.local_path, staging
+        return staging, None
 
     def _cleanup_blocked_reason(self, command: Command, file: ModelFile, pc: PairContext) -> str | None:
         """Why cleanup of `file` must be rejected right now, or None.
@@ -834,7 +851,7 @@ class CommandPipeline:
             return
         self.spawn_move_process(file_name, pc)
 
-    def spawn_move_process(self, file_name: str, pc: PairContext, expected_size: int | None = None) -> bool:
+    def spawn_move_process(self, file_name: str, pc: PairContext) -> bool:
         """Spawn a MoveProcess to move a file from staging to the final local_path.
 
         Returns True if a move process was actually spawned, False if the call was
@@ -842,8 +859,7 @@ class CommandPipeline:
         staging). A retry of a failed move uses this to tell a real retry from a
         resolved no-op so it can clear a stale MOVE_FAILED state (#536 follow-up).
 
-        expected_size is passed to MoveProcess: a source short of it, or still
-        holding lftp temp files, is left in staging with no failure reported.
+        Unfinished nested downloads under file_name stay in staging.
         """
         pair_id = pc.pair_id
         move_key = persist_key(pair_id, file_name)
@@ -870,8 +886,7 @@ class CommandPipeline:
             file_name=file_name,
             pair_id=pair_id,
             umask=self._context.args.umask,
-            expected_size=expected_size,
-            nested_expected_sizes=self._staged_nested_sizes(file_name, pc),
+            leave_in_staging=self._unfinished_staged_nested(file_name, pc),
         )
         process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
         # Start before publishing bookkeeping: if start() raises we must not leave
@@ -884,63 +899,50 @@ class CommandPipeline:
         self._logger.info(f"Spawned move process for {file_name} (staging -> local)")
         return True
 
-    def _staged_nested_sizes(self, file_name: str, pc: PairContext) -> dict[str, int | None]:
-        """{path relative to file_name: remote size} for each staged nested
-        download under file_name (None when the row can't be resolved)."""
-        sizes: dict[str, int | None] = {}
+    def staged_nested_complete(self, name: str, pc: PairContext) -> bool:
+        """True if the model has every remote file of nested download `name`
+        at full size locally. A row that can't be resolved isn't complete.
+
+        The model's local sizes come from the scanner, which reads pget's
+        status file, and its remote tree has the exclude patterns applied."""
+        if not pc.model_builder.has_staged_nested(name):
+            # Not scanned in staging yet: the row would show local_path's copy
+            return False
+        try:
+            return _is_fully_local(self._registry.resolve_full_path(name, pair_id=pc.pair_id))
+        except ModelError:
+            return False
+
+    def _unfinished_staged_nested(self, file_name: str, pc: PairContext) -> list[str]:
+        """Paths relative to file_name of the staged nested downloads under it
+        that aren't complete."""
         prefix = file_name + "/"
-        for name in pc.staged_nested:
-            if name.startswith(prefix):
-                try:
-                    sizes[name[len(prefix) :]] = self._registry.resolve_full_path(name, pair_id=pc.pair_id).remote_size
-                except ModelError:
-                    sizes[name[len(prefix) :]] = None
-        return sizes
+        return [
+            name[len(prefix) :]
+            for name in pc.staged_nested
+            if name.startswith(prefix) and not self.staged_nested_complete(name, pc)
+        ]
+
+    def in_staging(self, name: str, pc: PairContext) -> bool:
+        """True if `name`, or its lftp temp file, is in the pair's staging dir."""
+        staging = self._pair_staging_dir(pc)
+        if staging is None:
+            return False
+        path = os.path.join(staging, name)
+        return os.path.exists(path) or os.path.exists(path + Constants.LFTP_TEMP_FILE_SUFFIX)
 
     def _sweep_staged_nested(self, pc: PairContext) -> None:
         """Forget staged nested downloads that are no longer pending and no
         longer in staging (moved, deleted, or carried along by an ancestor's move)."""
-        staging = self._pair_staging_dir(pc)
-        # An unfinished file with lftp temp files on is "<name>.lftp"
-        suffix = Constants.LFTP_TEMP_FILE_SUFFIX
         # A name still pending stays: a queued job has nothing in staging yet
         gone = [
             name
             for name in pc.staged_nested
-            if staging is None
-            or (
-                name not in pc.pending_nested_moves
-                and not os.path.exists(os.path.join(staging, name))
-                and not os.path.exists(os.path.join(staging, name + suffix))
-            )
+            if self._pair_staging_dir(pc) is None
+            or (name not in pc.pending_nested_moves and not self.in_staging(name, pc))
         ]
         pc.staged_nested.difference_update(gone)
         self._persist.staged_nested_file_names.difference_update(persist_key(pc.pair_id, name) for name in gone)
-
-    def restore_staged_nested(self, pc: PairContext) -> None:
-        """Pick up the nested downloads a previous session left in staging.
-
-        Restores pc.staged_nested from its persisted copy (dropping names no
-        longer in staging) and queues a move for each outermost one; the move
-        checks its size. A top-level name holding one is taken off pc.pending_completion:
-        the active scanner would report its staging copy, which holds only
-        the nested downloads, in place of its local_path copy. The active
-        scanner gets the corrected names before its first scan.
-        """
-        if self._pair_staging_dir(pc) is None:
-            return
-        for key in self._persist.staged_nested_file_names:
-            name = strip_persist_key(key, pc.pair_id)
-            if name != key or pc.pair_id is None:
-                pc.staged_nested.add(name)
-        self._sweep_staged_nested(pc)
-        # One move per outermost name: an inner name's move would empty part of
-        # an outer one's tree before the outer move checks its size.
-        pc.pending_nested_moves.update(
-            name for name in pc.staged_nested if not any(name.startswith(other + "/") for other in pc.staged_nested)
-        )
-        pc.pending_completion.difference_update(name.split("/", 1)[0] for name in pc.staged_nested)
-        pc.active_scanner.set_active_files(sorted(pc.pending_completion | pc.staged_nested))
 
     def _get_pair_context_for_command(self, command: Command) -> PairContext | None:
         """Find the pair context for a command based on pair_id."""
