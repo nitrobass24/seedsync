@@ -3,7 +3,7 @@
 import os
 import shutil
 
-from common import AppOneShotProcess, escape_remote_path_double, escape_remote_path_single
+from common import AppOneShotProcess, Constants, escape_remote_path_double, escape_remote_path_single
 from ssh import Sshcp
 
 
@@ -53,8 +53,15 @@ class DeleteLocalProcess(AppOneShotProcess):
         self.__file_name = file_name
 
     def run_once(self):
+        errors: list[OSError] = []
         for local_path in self.__local_paths:
-            self.__delete_under(local_path)
+            try:
+                self.__delete_under(local_path)
+            except OSError as e:
+                self.logger.error(f"Failed to delete {self.__file_name} under {local_path}: {e!s}")
+                errors.append(e)
+        if errors:
+            raise errors[0]
 
     def __delete_under(self, local_path: str) -> None:
         file_path = os.path.join(local_path, self.__file_name)
@@ -62,13 +69,21 @@ class DeleteLocalProcess(AppOneShotProcess):
             self.logger.error(f"Path traversal blocked: {file_path} escapes {local_path}")
             return
         self.logger.debug(f"Deleting local file {self.__file_name}")
-        if not os.path.exists(file_path):
-            self.logger.error(f"Failed to delete non-existing file: {file_path}")
-        else:
-            if os.path.isfile(file_path):
-                os.remove(file_path)
+        # A download lftp hasn't finished is its temp file, and a segmented one
+        # has pget's status file beside it
+        temp = Constants.LFTP_TEMP_FILE_SUFFIX
+        status = temp + "-pget-status"
+        deleted = False
+        for path in (file_path, file_path + temp, file_path + status, file_path + temp + status):
+            if not os.path.exists(path) or not _is_contained(local_path, path):
+                continue
+            deleted = True
+            if os.path.isfile(path):
+                os.remove(path)
             else:
-                shutil.rmtree(file_path, ignore_errors=True)
+                shutil.rmtree(path)
+        if not deleted:
+            self.logger.error(f"Failed to delete non-existing file: {file_path}")
 
 
 class CleanupLocalProcess(AppOneShotProcess):

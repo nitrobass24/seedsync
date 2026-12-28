@@ -2,6 +2,7 @@
 
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -22,14 +23,14 @@ class TestDeleteLocalProcess(unittest.TestCase):
 
     @patch("controller.delete.delete_process.shutil.rmtree")
     @patch("controller.delete.delete_process.os.path.isfile", return_value=False)
-    @patch("controller.delete.delete_process.os.path.exists", return_value=True)
+    @patch("controller.delete.delete_process.os.path.exists", side_effect=lambda p: p == "/base/mydir")
     @patch("controller.delete.delete_process.os.path.realpath")
     def test_directory_uses_rmtree(self, mock_realpath, mock_exists, mock_isfile, mock_rmtree):
         """Directory deletion uses shutil.rmtree."""
         mock_realpath.side_effect = lambda p: p
         proc = DeleteLocalProcess("/base", "mydir")
         proc.run_once()
-        mock_rmtree.assert_called_once_with("/base/mydir", ignore_errors=True)
+        mock_rmtree.assert_called_once_with("/base/mydir")
 
     def test_second_local_path_is_deleted_too(self):
         """A download split between the final dir and staging goes from both."""
@@ -43,9 +44,37 @@ class TestDeleteLocalProcess(unittest.TestCase):
             self.assertEqual(["Other"], os.listdir(os.path.join(root, "local")))
             self.assertEqual(["Other"], os.listdir(os.path.join(root, "staging")))
 
+    def test_failure_on_one_copy_still_deletes_the_other_and_is_raised(self):
+        with tempfile.TemporaryDirectory() as root:
+            for base in ("local", "staging"):
+                os.makedirs(os.path.join(root, base, "Top"))
+            real_rmtree = shutil.rmtree
+
+            def rmtree(path):
+                if os.sep + "local" + os.sep in path:
+                    raise PermissionError(path)
+                real_rmtree(path)
+
+            proc = DeleteLocalProcess(os.path.join(root, "local"), "Top", os.path.join(root, "staging"))
+            with patch("controller.delete.delete_process.shutil.rmtree", side_effect=rmtree):
+                with self.assertRaises(PermissionError):
+                    proc.run_once()
+
+            self.assertEqual([], os.listdir(os.path.join(root, "staging")))
+
+    def test_unfinished_download_goes_with_its_temp_and_pget_status_files(self):
+        """A stopped download can exist only as <name>.lftp."""
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("f.bin.lftp", "f.bin.lftp.lftp-pget-status", "f.bin.lftp-pget-status", "f.bin2"):
+                open(os.path.join(root, name), "w").close()
+
+            DeleteLocalProcess(root, "f.bin").run_once()
+
+            self.assertEqual(["f.bin2"], os.listdir(root))
+
     @patch("controller.delete.delete_process.os.remove")
     @patch("controller.delete.delete_process.os.path.isfile", return_value=True)
-    @patch("controller.delete.delete_process.os.path.exists", return_value=True)
+    @patch("controller.delete.delete_process.os.path.exists", side_effect=lambda p: p == "/base/myfile.txt")
     @patch("controller.delete.delete_process.os.path.realpath")
     def test_regular_file_uses_os_remove(self, mock_realpath, mock_exists, mock_isfile, mock_remove):
         """Regular file deletion uses os.remove."""

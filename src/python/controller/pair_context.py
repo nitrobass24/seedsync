@@ -54,6 +54,8 @@ class PairContext:
     # Nested names queued while staging is on, awaiting their staging->final
     # move once lftp no longer lists the job (see ModelUpdater._spawn_nested_moves)
     pending_nested_moves: set[str] = field(default_factory=set[str])
+    # Every job in this cycle's lftp status; None when the status call failed
+    lftp_job_names: set[str] | None = None
     # Nested names queued while staging is on whose download still sits in
     # staging (finished or not). A top-level move leaves the incomplete ones
     # behind (see CommandPipeline.spawn_move_process).

@@ -620,7 +620,7 @@ class CommandPipeline:
         hold them once local_path has `name` too. The copy is then local_path's,
         and the staging dir is returned second (None otherwise)."""
         staging = self._pair_staging_dir(pc)
-        if staging is None or not os.path.exists(os.path.join(staging, name)):
+        if staging is None or not self.in_staging(name, pc):
             return pc.local_path, None
         holds_nested = any(staged.startswith(name + "/") for staged in pc.staged_nested)
         if holds_nested and os.path.exists(os.path.join(pc.local_path, name)):

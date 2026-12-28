@@ -120,6 +120,8 @@ class ModelUpdater:
             model_diff = self._registry.apply_diff(new_model)
             self._process_model_diffs(model_diff)
         self._note_remote_scans_in_model()
+        for pc in self._pair_contexts:
+            self._spawn_nested_moves(pc)
         for pc, had_active_scan, had_remote_scan in first_scans_before:
             if pc.active_scan_received and (had_active_scan, had_remote_scan) != (
                 pc.active_scan_received,
@@ -649,6 +651,7 @@ class ModelUpdater:
 
     def _detect_lftp_completions(self, pc: PairContext, lftp_statuses: list[LftpJobStatus] | None) -> None:
         """Detect LFTP download completions and update persist/pending state."""
+        pc.lftp_job_names = None if lftp_statuses is None else {s.name for s in lftp_statuses}
         if lftp_statuses is not None:
             current_downloading = {s.name for s in lftp_statuses if s.state == LftpJobStatus.State.RUNNING}
             just_completed = pc.prev_downloading_file_names - current_downloading
@@ -684,9 +687,8 @@ class ModelUpdater:
             # recursive local scan, just less often.
             pc.active_downloading_file_names = [name for name in current_downloading if not is_nested_name(name)]
             pc.prev_downloading_file_names = current_downloading
-            self._spawn_nested_moves(pc, {s.name for s in lftp_statuses})
 
-    def _spawn_nested_moves(self, pc: PairContext, lftp_job_names: set[str]) -> None:
+    def _spawn_nested_moves(self, pc: PairContext) -> None:
         """Move each nested job queued under staging from staging to local_path
         once lftp no longer lists it.
 
@@ -697,13 +699,15 @@ class ModelUpdater:
         The job ending doesn't mean it finished (a Stop ends it too), and the
         scan showing its last bytes can trail the job, so a name stays pending
         until the model has it complete: a stopped partial until it is queued
-        again or deleted. It also waits out a move that overlaps it.
+        again or deleted. It also waits out a move that overlaps it. Runs after
+        this cycle's scans are in the registry: a row from the cycle before can
+        look complete against a remote size that has since grown.
         """
-        if not pc.remote_scan_in_model:
+        if pc.lftp_job_names is None or not pc.remote_scan_in_model:
             # After a restart the pending moves come back before the first remote
             # scan; without it in the model every row looks unresolvable.
             return
-        for name in pc.pending_nested_moves - lftp_job_names:
+        for name in pc.pending_nested_moves - pc.lftp_job_names:
             if not self._pipeline.in_staging(name, pc):
                 # Deleted, or carried to local_path by an ancestor's move
                 pc.pending_nested_moves.discard(name)

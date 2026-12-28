@@ -344,6 +344,7 @@ class TestSpawnNestedMoves(unittest.TestCase):
         updater, pipeline, pc = self._pending()
 
         updater._detect_lftp_completions(pc, [])
+        updater._spawn_nested_moves(pc)
 
         pipeline.staged_nested_complete.assert_called_once_with("Top/leaf.rar", pc)
         pipeline.spawn_move_process.assert_called_once_with("Top/leaf.rar", pc)
@@ -355,6 +356,7 @@ class TestSpawnNestedMoves(unittest.TestCase):
         updater, pipeline, registry = self._make_updater([pc], self._make_persist())
 
         updater._detect_lftp_completions(pc, [self._running("Top/leaf.rar")])
+        updater._spawn_nested_moves(pc)
 
         pipeline.spawn_move_process.assert_not_called()
         self.assertEqual({"Top/leaf.rar"}, pc.pending_nested_moves)
@@ -366,12 +368,14 @@ class TestSpawnNestedMoves(unittest.TestCase):
         updater, pipeline, pc = self._pending(complete=False)
 
         updater._detect_lftp_completions(pc, [])
+        updater._spawn_nested_moves(pc)
 
         pipeline.spawn_move_process.assert_not_called()
         self.assertEqual({"Top/leaf.rar"}, pc.pending_nested_moves)
 
         pipeline.staged_nested_complete.return_value = True
         updater._detect_lftp_completions(pc, [])
+        updater._spawn_nested_moves(pc)
 
         pipeline.spawn_move_process.assert_called_once_with("Top/leaf.rar", pc)
         self.assertEqual(set(), pc.pending_nested_moves)
@@ -381,6 +385,7 @@ class TestSpawnNestedMoves(unittest.TestCase):
         updater, pipeline, pc = self._pending(in_staging=False)
 
         updater._detect_lftp_completions(pc, [])
+        updater._spawn_nested_moves(pc)
 
         pipeline.spawn_move_process.assert_not_called()
         self.assertEqual(set(), pc.pending_nested_moves)
@@ -391,6 +396,7 @@ class TestSpawnNestedMoves(unittest.TestCase):
         updater, pipeline, pc = self._pending(overlapping_move="Top")
 
         updater._detect_lftp_completions(pc, [])
+        updater._spawn_nested_moves(pc)
 
         pipeline.spawn_move_process.assert_not_called()
         self.assertEqual({"Top/leaf.rar"}, pc.pending_nested_moves)
@@ -403,6 +409,7 @@ class TestSpawnNestedMoves(unittest.TestCase):
         updater, pipeline, registry = self._make_updater([pc], self._make_persist())
 
         updater._detect_lftp_completions(pc, [])
+        updater._spawn_nested_moves(pc)
 
         pipeline.spawn_move_process.assert_not_called()
         registry.resolve_full_path.assert_not_called()
@@ -417,6 +424,7 @@ class TestSpawnNestedMoves(unittest.TestCase):
         updater, pipeline, registry = self._make_updater([pc], self._make_persist())
 
         updater._detect_lftp_completions(pc, [])
+        updater._spawn_nested_moves(pc)
 
         registry.resolve_full_path.assert_not_called()
         pipeline.spawn_move_process.assert_not_called()
@@ -435,6 +443,32 @@ class TestSpawnNestedMoves(unittest.TestCase):
 
         self.assertTrue(received.remote_scan_in_model)
         self.assertFalse(waiting.remote_scan_in_model)
+
+    def test_nothing_is_moved_when_the_lftp_status_call_failed(self):
+        updater, pipeline, pc = self._pending()
+
+        updater._detect_lftp_completions(pc, None)
+        updater._spawn_nested_moves(pc)
+
+        pipeline.spawn_move_process.assert_not_called()
+
+    def test_completion_is_judged_after_this_cycles_scans_reach_the_registry(self):
+        """The row from the cycle before can look complete against a remote
+        size that has since grown: a stopped partial would leave staging."""
+        updater, pipeline, pc = self._pending()
+        pc.lftp.status.return_value = []
+        pc.latest_remote_scan = pc.latest_local_scan = None
+        for scan_process in (pc.remote_scan_process, pc.local_scan_process, pc.active_scan_process):
+            scan_process.pop_latest_result.return_value = None
+        calls = MagicMock()
+        calls.attach_mock(updater._registry.apply_diff, "apply_diff")
+        calls.attach_mock(pipeline.staged_nested_complete, "staged_nested_complete")
+
+        with patch.object(updater, "_build_aggregate_model", return_value=MagicMock()):
+            updater.update()
+
+        names = [c[0] for c in calls.mock_calls if c[0] in ("apply_diff", "staged_nested_complete")]
+        self.assertEqual(["apply_diff", "staged_nested_complete"], names)
 
 
 class TestPruneAbsentNestedMoveFailures(unittest.TestCase):

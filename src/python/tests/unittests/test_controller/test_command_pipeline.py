@@ -1281,6 +1281,21 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
             pipeline.active_command_processes[0].post_callback()
         mock_sweep.assert_called_once_with(pc)
 
+    @patch("controller.command_pipeline.DeleteLocalProcess")
+    def test_handle_delete_local_finds_a_nested_partial_that_is_only_an_lftp_temp_file(self, mock_delete_cls):
+        pipeline, pc, _top, _local_path, staging = (
+            self._pipeline_with_top_at_local_path_and_a_nested_partial_in_staging()
+        )
+        open(os.path.join(staging, "Top", "Sub", "big.bin.lftp"), "w").close()
+        big = ModelFile("big.bin", False)
+        big.local_size = 40
+        command = Command(Command.Action.DELETE_LOCAL, "Top/Sub/big.bin", pair_id="pair-1")
+        _calls, notify = self._make_notify()
+
+        self.assertTrue(pipeline._handle_delete_local(command, big, pc, [], notify))
+
+        mock_delete_cls.assert_called_once_with(local_path=staging, file_name="Top/Sub/big.bin", second_local_path=None)
+
     @patch("controller.command_pipeline.CleanupLocalProcess")
     def test_handle_cleanup_local_targets_local_path_when_staging_only_holds_nested_downloads(self, mock_cleanup_cls):
         pipeline, pc, top, local_path, _staging = (
