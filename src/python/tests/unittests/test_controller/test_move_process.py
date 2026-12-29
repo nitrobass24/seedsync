@@ -689,13 +689,28 @@ class TestPruneEmptyStagingParents(unittest.TestCase):
 
         self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top", "Sub")))
 
-    def test_keeps_dir_a_job_owns_or_is_inside(self):
-        """A running mirror fails when a dir it made is gone."""
-        for job in ("Top", "Top/Sub"):
-            with self.subTest(job=job):
-                prune_empty_staging_parents(self.staging, "Top/Sub/a.bin", {job})
+    def test_removes_the_dir_of_a_pending_folder_it_emptied(self):
+        prune_empty_staging_parents(self.staging, "Top/Sub/f.bin", {"Top/Sub"})
 
-                self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top", "Sub")))
+        self.assertEqual(["Top"], os.listdir(self.staging))
+        self.assertEqual([], os.listdir(os.path.join(self.staging, "Top")))
+
+    def test_continues_above_a_parent_already_gone(self):
+        os.rmdir(os.path.join(self.staging, "Top", "Sub"))
+
+        prune_empty_staging_parents(self.staging, "Top/Sub/f.bin", set())
+
+        self.assertEqual([], os.listdir(self.staging))
+
+    def test_does_not_follow_a_symlink_out_of_staging(self):
+        elsewhere = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        os.makedirs(os.path.join(elsewhere, "sub"))
+        os.symlink(elsewhere, os.path.join(self.staging, "Top", "link"))
+
+        prune_empty_staging_parents(self.staging, "Top/link/sub/f.bin", set())
+
+        self.assertTrue(os.path.isdir(os.path.join(elsewhere, "sub")))
 
     def test_ignores_a_name_that_only_shares_a_prefix(self):
         prune_empty_staging_parents(self.staging, "Top/Sub/a.bin", {"Top/Subtitles/b.srt"})

@@ -9,7 +9,6 @@ import os
 import tempfile
 import unittest
 from datetime import datetime
-from typing import override
 from unittest.mock import MagicMock, patch
 
 from common import Constants, PathPairsConfig
@@ -17,6 +16,7 @@ from controller.command_pipeline import CommandPipeline
 from controller.commands import Command
 from controller.controller import Controller
 from controller.controller_persist import ControllerPersist
+from controller.delete import DeleteLocalProcess
 from controller.model_registry import ModelRegistry
 from controller.model_updater import ModelUpdater
 from controller.move import MoveProcess
@@ -36,20 +36,25 @@ SIZE = 10
 PAIR = "p1"
 
 
-class _InlineMoveProcess(MoveProcess):
-    """Moves the files in start(); the pipeline sees it finished at its next cleanup()."""
+class _Inline:
+    """Does its work in start(); the pipeline sees it finished at its next cleanup()."""
 
-    @override
     def start(self):
         self.run_once()
 
-    @override
     def is_alive(self):
         return False
 
-    @override
     def join(self, timeout=None):
         pass
+
+
+class _InlineMoveProcess(_Inline, MoveProcess):
+    pass
+
+
+class _InlineDeleteLocalProcess(_Inline, DeleteLocalProcess):
+    pass
 
 
 class _FakeValidateWorker:
@@ -137,9 +142,10 @@ class _StagingHarness(unittest.TestCase):
         self.staging_root = self._tempdir()
         self.staging = os.path.join(self.staging_root, PAIR)
         self.local = self._tempdir()
-        patcher = patch("controller.command_pipeline.MoveProcess", _InlineMoveProcess)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for inline in (_InlineMoveProcess, _InlineDeleteLocalProcess):
+            patcher = patch(f"controller.command_pipeline.{inline.__name__.removeprefix('_Inline')}", inline)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
         self.context = _make_context("sftp", 22, 21, False)
         config = self.context.config
@@ -239,15 +245,29 @@ class _StagingHarness(unittest.TestCase):
         with open(full, "w") as f:
             f.write("x" * size)
 
-    def queue(self, name):
-        """Queue through the pipeline; the job is running from this cycle on."""
-        command = Command(Action.QUEUE, name, PAIR)
+    def command(self, action, name):
+        command = Command(action, name, PAIR)
         callback = MagicMock()
         command.add_callback(callback)
         self.pipeline.queue(command)
-        self.jobs.append(name)
         self.cycle()
-        callback.on_failure.assert_not_called()
+        callback.on_success.assert_called_once_with()
+
+    def queue(self, name):
+        """Queue through the pipeline; the job is running from this cycle on."""
+        self.jobs.append(name)
+        self.command(Action.QUEUE, name)
+
+    def stop(self, *partial):
+        """The jobs end with these files at half size."""
+        for name in partial:
+            self.write(name, SIZE // 2)
+        self.jobs = []
+        self.cycle(2)
+
+    def auto_validate(self):
+        self.context.config.validate.enabled = True
+        self.context.config.validate.auto_validate = True
 
     def state(self, name="Top"):
         return self.registry.get_file(name, pair_id=PAIR).state
@@ -260,9 +280,12 @@ class _StagingHarness(unittest.TestCase):
         self.assertEqual(set(self.remote), self.files(self.local))
         self.assertEqual([], os.listdir(self.staging))
         self.assertEqual(set(), self.pc.pending_nested_moves)
+        self.assertEqual(set(), self.pc.staged_nested)
+        self.assertEqual(set(), self.pc.nested_moving_with_root)
+        self.assertEqual(set(), self.persist.staged_nested_file_names)
 
-    def stopped_root_with_running_nested(self):
-        """Top was stopped with g done and f partial; f then runs on its own."""
+    def stopped_root_with_running_nested(self, nested=F):
+        """Top was stopped with g done and f partial; f, or its folder, then runs on its own."""
         self.cycle()
         self.queue("Top")
         self.write(self.G)
@@ -271,7 +294,7 @@ class _StagingHarness(unittest.TestCase):
         self.jobs = []
         self.cycle(2)
         self.assertEqual(S.DEFAULT, self.state())
-        self.queue(self.F)
+        self.queue(nested)
 
     def finish_nested(self):
         self.write(self.F)
@@ -279,10 +302,6 @@ class _StagingHarness(unittest.TestCase):
 
 
 class TestRootMovesWithItsNestedDownload(_StagingHarness):
-    def _auto_validate(self):
-        self.context.config.validate.enabled = True
-        self.context.config.validate.auto_validate = True
-
     def test_root_moves_whole(self):
         self.stopped_root_with_running_nested()
         self.finish_nested()
@@ -302,7 +321,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
         for error, state in ((None, S.VALIDATED), ("ssh error", S.DOWNLOADED)):
             with self.subTest(error=error):
                 self.setUp()
-                self._auto_validate()
+                self.auto_validate()
                 self.stopped_root_with_running_nested()
                 self.finish_nested()
                 self.cycle(3)
@@ -314,7 +333,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
 
     def test_remote_deleted_while_the_root_is_validated(self):
         """Without a remote size the nested row can't be judged complete any more."""
-        self._auto_validate()
+        self.auto_validate()
         self.stopped_root_with_running_nested()
         self.finish_nested()
         self.cycle(2)
@@ -326,7 +345,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
         self.assertEqual([], os.listdir(self.staging))
 
     def test_restart_after_the_remote_was_deleted_during_validation(self):
-        self._auto_validate()
+        self.auto_validate()
         self.stopped_root_with_running_nested()
         self.finish_nested()
         self.cycle(2)
@@ -336,7 +355,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
         self.assertEqual({self.F, self.G}, self.files(self.local))
 
     def test_validate_worker_dies(self):
-        self._auto_validate()
+        self.auto_validate()
         self.stopped_root_with_running_nested()
         self.finish_nested()
         self.cycle(2)
@@ -371,21 +390,168 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
                 self.cycle(4)
                 self.assertEqual({self.F}, self.files(self.local))
                 self.assertEqual(set(), self.pc.pending_nested_moves)
+                self.assertEqual(set(), self.pc.nested_moving_with_root)
 
-    def test_requeued_nested_download_is_not_taken_for_complete(self):
-        self._auto_validate()
+    def test_download_requeued_while_waiting_is_not_taken_for_complete(self):
+        """Queued itself, or by a folder above or below it, and stopped partway: it
+        stays when the root moves."""
+        for nested, requeued in ((self.F, self.F), (self.F, "Top"), ("Top/Sub", self.F)):
+            with self.subTest(nested=nested, requeued=requeued):
+                self.setUp()
+                self.auto_validate()
+                self.stopped_root_with_running_nested(nested)
+                self.finish_nested()
+                self.cycle(2)
+                self.assertEqual({self.F, self.G}, self.files(self.staging))
+                self.queue(requeued)
+                self.assertEqual(set(), self.pc.nested_moving_with_root)
+                self.stop(self.F)
+                self.validate.finish("ssh error")
+                self.cycle(4)
+                self.assertEqual({self.F}, self.files(self.staging))
+                self.assertEqual({self.G}, self.files(self.local))
+
+    def test_validation_wins_over_extraction(self):
+        """With both on, the check's result moves the root whatever the extraction does."""
+        self.remote = [self.F, self.G, "Top/a.rar"]
+        self.context.config.autoqueue.auto_extract = True
+        self.auto_validate()
+        self.stopped_root_with_running_nested()
+        self.write("Top/a.rar")
+        self.finish_nested()
+        self.cycle(3)
+        self.assertEqual(set(), self.files(self.local))
+        self.validate.remote = self.remote
+        self.validate.finish()
+        self.cycle(3)
+        self.assert_all_moved()
+
+    def test_root_move_is_not_due_when_it_has_moved_or_a_move_overlaps_it(self):
         self.stopped_root_with_running_nested()
         self.finish_nested()
+        self.cycle()
+        self.pipeline.moved_file_keys.clear()
+        self.pipeline.active_move_processes.clear()
+        turned_downloaded = {"Top"}
+        self.assertTrue(self.updater._root_move_due("Top", self.pc, turned_downloaded))
+        self.pipeline.active_move_processes.append(MagicMock(pair_id=PAIR, file_name="Top/other"))
+        self.assertFalse(self.updater._root_move_due("Top", self.pc, turned_downloaded))
+        self.pipeline.active_move_processes.clear()
+        self.pipeline.moved_file_keys.add(persist_key(PAIR, "Top"))
+        self.assertFalse(self.updater._root_move_due("Top", self.pc, turned_downloaded))
+
+    def _moved_root_gains_a_file(self):
+        """Top moved whole with f; then the remote gets n and Top is queued again."""
+        self.stopped_root_with_running_nested()
+        self.finish_nested()
+        self.cycle(3)
+        self.validate.finish()
+        self.cycle(3)
+        self.assert_all_moved()
+        self.remote.append("Top/n")
+        self.cycle()
+        self.queue("Top")
+
+    def test_deleting_a_later_partial_leaves_the_moved_copy_alone(self):
+        self._moved_root_gains_a_file()
+        self.stop("Top/n")
+        self.command(Action.DELETE_LOCAL, "Top")
+        self.cycle()
+        self.assertEqual({self.F, self.G}, self.files(self.local))
+        self.assertEqual(set(), self.files(self.staging))
+
+    def test_later_download_of_the_root_moves_whole_with_the_remote_gone(self):
+        self.auto_validate()
+        self._moved_root_gains_a_file()
+        for name in self.remote:
+            self.write(name)
+        self.jobs = []
+        self.cycle(3)
+        self.remote = []
+        self.cycle()
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual({self.F, self.G, "Top/n"}, self.files(self.local))
+        self.assertEqual([], os.listdir(self.staging))
+
+    def test_nested_download_does_not_wait_for_a_check_of_the_local_path_copy(self):
+        """Taken for part of a root in staging, f would hide that copy after a restart."""
+        self.auto_validate()
+        for name in self.remote:
+            self.write(name, root=self.local)
         self.cycle(2)
-        self.assertEqual({self.F}, self.pc.nested_moving_with_root)
+        self.assertEqual([self.local], [request.local_path for request in self.validate.requests])
         self.queue(self.F)
-        self.assertEqual(set(), self.pc.nested_moving_with_root)
-        self.assertIn(persist_key(PAIR, self.F), self.persist.staged_nested_file_names)
+        with patch.object(self.pipeline, "spawn_move_process"):  # cut short by the restart
+            self.finish_nested()
+            self.cycle()
+        self.start()
+        self.assertEqual(set(), self.pc.pending_completion)
+        self.cycle(3)
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual((self.local, None), self.pipeline._local_copy_dirs("Top", self.pc))
+        self.assert_all_moved()
+
+    def _validating_root(self):
+        self.auto_validate()
+        self.stopped_root_with_running_nested()
+        self.finish_nested()
+        self.cycle(3)
+        self.assertEqual(1, len(self.validate.requests))
+
+    def test_root_downloading_again_is_not_moved_when_the_validate_worker_dies(self):
+        self._validating_root()
+        self.queue("Top")
+        self.write(self.G, 5)
+        self.validate.die()
+        self.cycle(3)
+        self.assertEqual({self.F, self.G}, self.files(self.staging))
+        self.write(self.G)
+        self.jobs = []
+        self.cycle(3)
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assert_all_moved()
+
+    def test_validation_requested_from_the_new_worker_is_waited_for(self):
+        def by_command():
+            self.validate.die()
+            self.command(Action.VALIDATE, "Top")
+
+        def by_a_new_file():
+            self.remote.append("Top/n")
+            self.cycle()
+            self.queue("Top/n")
+            self.write("Top/n")
+            self.jobs = []
+            self.validate.die()
+
+        for request in (by_command, by_a_new_file):
+            with self.subTest(request=request.__name__):
+                self.setUp()
+                self._validating_root()
+                request()
+                self.cycle(3)
+                self.assertEqual(1, len(self.validate.requests))
+                self.assertEqual(set(), self.files(self.local))
+                self.validate.finish()
+                self.cycle(3)
+                self.assertEqual(S.VALIDATED, self.state())
+                self.assert_all_moved()
+
+    def test_result_delivered_before_the_worker_died_is_not_lost(self):
+        """Its move was spawned with the result; the key is no longer pending."""
+        self.write(self.G)
+        self.pipeline._lost_validation_keys.add(persist_key(PAIR, "Top"))
+        self.pipeline.release_lost_validations()
+        self.assertEqual({self.G}, self.files(self.staging))
+        self.assertEqual(set(), self.pipeline._lost_validation_keys)
 
     def test_root_split_with_local_path_is_validated_there(self):
         """The rest of Top is in local_path, so its move out of staging would not be
         a move of the whole root, and a check of staging would miss g."""
-        self._auto_validate()
+        self.auto_validate()
         self.write(self.G, root=self.local)
         self.cycle()
         self.queue(self.F)
@@ -447,57 +613,66 @@ class TestNestedDownloadUnderARunningJob(_StagingHarness):
 
 
 class TestEmptyStagingDirs(_StagingHarness):
-    def _stop_and_delete(self, name):
-        """A stopped download stays pending, and does so until after the delete's sweep."""
+    """A dir without files that stays in staging is not a copy of anything."""
+
+    H = "Top/Sub/h"
+
+    def assert_local_copy_is_used(self):
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual(SIZE * len(self.remote), self.registry.get_file("Top", pair_id=PAIR).local_size)
+        self.assertEqual((self.local, None), self.pipeline._local_copy_dirs("Top", self.pc))
+
+    def test_left_by_a_deleted_nested_download(self):
+        for name in self.remote:
+            self.write(name, root=self.local)
         self.cycle()
-        self.queue(name)
-        partial = name if name == self.F else name + "/partial"
-        self.write(partial, 5)
-        self.jobs = []
+        self.queue(self.F)
+        self.stop(self.F)
+        self.command(Action.DELETE_LOCAL, self.F)
         self.cycle(2)
-        self.assertEqual({name}, self.pc.pending_nested_moves)
-        os.remove(os.path.join(self.staging, partial))
-        if partial != name:
-            os.rmdir(os.path.join(self.staging, name))
-        self.pipeline._sweep_staged_nested(self.pc)
-        self.assertEqual({name}, self.pc.pending_nested_moves)
+        self.assertEqual(set(), self.pc.staged_nested)
+        self.assertEqual(["Top"], os.listdir(self.staging))
+        self.assert_local_copy_is_used()
 
-    def test_removed_once_the_deleted_download_is_forgotten(self):
-        self._stop_and_delete(self.F)
+        self.start()
         self.cycle()
-        self.assertEqual([], os.listdir(self.staging))
+        self.assert_local_copy_is_used()
+        self.command(Action.DELETE_LOCAL, "Top")
+        self.assertEqual(set(), self.files(self.local))
 
-    def test_kept_while_a_top_level_mirror_is_using_them(self):
-        self._stop_and_delete(self.F)
-        self.jobs = ["Top"]
+    def test_left_by_a_stopped_folder_whose_files_were_queued_singly(self):
+        self.remote.append(self.H)
+        self.write(self.G, root=self.local)
+        self.cycle()
+        self.queue("Top/Sub")
+        self.stop(self.F, self.H)
+        for name in (self.F, self.H):
+            self.queue(name)
+            self.write(name)
+            self.jobs = []
+            self.cycle(3)
+        self.assertEqual(set(self.remote), self.files(self.local))
+        self.assertEqual(set(), self.pc.pending_nested_moves)
+        self.assertEqual(set(), self.persist.staged_nested_file_names)
+        self.assert_local_copy_is_used()
+        self.start()
         self.cycle(2)
-        self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top/Sub")))
+        self.assert_local_copy_is_used()
 
-    def test_kept_for_a_mirror_queued_in_this_step(self):
-        """lftp's job list is from before it was queued"""
-        self._stop_and_delete(self.F)
-        self.pc.lftp_job_names = set()
-        self.pipeline._queued_this_step.append((PAIR, "Top"))
-        self.pipeline.prune_staging_parents(self.F, self.pc)
-        self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top/Sub")))
-
-    def test_kept_for_a_pending_folder_job(self):
-        self._stop_and_delete(self.F)
-        self.pc.pending_nested_moves.add("Top/Sub")
+    def test_does_not_make_an_intact_root_corrupt(self):
+        """Neither the check at startup nor one asked for looks at the empty dir."""
+        self.auto_validate()
+        for name in self.remote:
+            self.write(name, root=self.local)
+        os.makedirs(os.path.join(self.staging, "Top", "Sub"))
+        self.start()
         self.cycle(2)
-        self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top/Sub")))
-
-    def test_kept_while_lftps_jobs_are_unknown(self):
-        self._stop_and_delete(self.F)
-        self.pc.lftp_job_names = None
-        self.pipeline.prune_staging_parents(self.F, self.pc)
-        self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top/Sub")))
-
-    def test_kept_while_a_delete_is_running_on_them(self):
-        self._stop_and_delete(self.F)
-        self.pipeline.active_command_processes.append(MagicMock(filename="Top"))
-        self.pipeline.prune_staging_parents(self.F, self.pc)
-        self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top/Sub")))
+        self.command(Action.VALIDATE, "Top")
+        self.assertEqual([self.local] * 2, [request.local_path for request in self.validate.requests])
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assertEqual(set(self.remote), self.files(self.local))
 
     def test_leftover_does_not_hide_the_local_copy_after_a_restart(self):
         for name in (self.F, self.G):
@@ -507,10 +682,7 @@ class TestEmptyStagingDirs(_StagingHarness):
         self.start()
         self.assertEqual(set(), self.pc.pending_completion)
         self.cycle(2)
-        self.assertEqual(S.DOWNLOADED, self.state())
-        self.assertEqual(2 * SIZE, self.registry.get_file("Top", pair_id=PAIR).local_size)
-        # Delete and Cleanup go to the real copy
-        self.assertEqual((self.local, None), self.pipeline._local_copy_dirs("Top", self.pc))
+        self.assert_local_copy_is_used()
 
     def test_leftover_without_a_local_copy_is_not_taken_for_a_download_after_a_restart(self):
         self.remote = []
@@ -519,15 +691,6 @@ class TestEmptyStagingDirs(_StagingHarness):
         self.cycle(2)
         with self.assertRaises(ModelError):
             self.state()
-
-    def test_symlink_in_staging_is_not_followed_at_startup(self):
-        """Its target's empty dirs are not ours to remove."""
-        elsewhere = self._tempdir()
-        os.makedirs(os.path.join(elsewhere, "empty"))
-        os.symlink(elsewhere, os.path.join(self.staging, "Top"))
-        os.makedirs(os.path.join(self.local, "Top"))
-        self.start()
-        self.assertTrue(os.path.isdir(os.path.join(elsewhere, "empty")))
 
 
 # The harness itself has no tests to run

@@ -160,8 +160,9 @@ class TestControllerLftpWiring(unittest.TestCase):
             ctx.config.controller.staging_path = staging
             os.makedirs(os.path.join(staging, "p1", "Show.S01"))
             open(os.path.join(staging, "p1", "Show.S01", "ep1.mkv"), "w").close()
+            open(os.path.join(staging, "p1", "movie.mkv.lftp"), "w").close()
 
-            self.assertEqual({"Show.S01"}, self._pending_completion_for(ctx))
+            self.assertEqual({"Show.S01", "movie.mkv"}, self._pending_completion_for(ctx))
 
     def test_nested_downloads_left_in_staging_are_scanned_from_the_first_scan(self):
         """staging/Top holds only the nested download: scanned as "Top" it would

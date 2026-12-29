@@ -20,7 +20,7 @@ from lftp import LftpError, LftpJobStatus
 from model import Model, ModelDiff, ModelError, ModelFile, is_nested_name
 from system import apply_umask_modes
 
-from .command_pipeline import CommandPipeline
+from .command_pipeline import CommandPipeline, dir_to_validate
 from .controller_persist import ControllerPersist
 from .exclude_patterns import filter_excluded_files
 from .extract import ExtractCompletedResult, ExtractFailedResult, ExtractProcess, ExtractStatus, ExtractStatusResult
@@ -278,14 +278,11 @@ class ModelUpdater:
         (after validation or extraction when either will run)."""
         will_auto_validate = self._will_auto_validate(file)
         if will_auto_validate:
-            # Where the root is: staging, or local_path once nested moves have taken
-            # all of it there
-            staged = os.path.exists(os.path.join(pc.effective_local_path, file.name))
             req = ValidateRequest(
                 name=file.name,
                 is_dir=file.is_dir,
                 pair_id=pc.pair_id,
-                local_path=pc.effective_local_path if staged else pc.local_path,
+                local_path=dir_to_validate(file.name, pc),
                 remote_path=pc.remote_path,
                 algorithm=self._context.config.validate.algorithm,  # type: ignore[arg-type]
                 remote_address=self._context.config.lftp.remote_address,  # type: ignore[arg-type]
@@ -294,7 +291,7 @@ class ModelUpdater:
                 remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
             )
             self._validate_process.validate(req)
-            self._pipeline.pending_validation_keys.add(persist_key(pc.pair_id, file.name))
+            self._pipeline.validation_requested(persist_key(pc.pair_id, file.name))
             self._logger.info(f"Auto-queued validation for '{file.name}'")
 
         if self._context.config.controller.use_staging and self._context.config.controller.staging_path:
@@ -733,10 +730,10 @@ class ModelUpdater:
                 # Deleted, or carried to local_path by an ancestor's move
                 pc.pending_nested_moves.discard(name)
                 pc.nested_moving_with_root.discard(name)
-                self._pipeline.prune_staging_parents(name, pc)
+                self._pipeline.sweep_staged_nested(pc)
                 continue
             if (
-                any(name.startswith(job + "/") for job in pc.lftp_job_names)
+                any(name.startswith(job + "/") or job.startswith(name + "/") for job in pc.lftp_job_names)
                 or self._pipeline.find_overlapping_move(name, pc) is not None
                 or not self._pipeline.staged_nested_complete(name, pc)
             ):
@@ -760,7 +757,8 @@ class ModelUpdater:
         if key in self._pipeline.moved_file_keys:
             return False
         if key in self._pipeline.pending_validation_keys:
-            return True
+            # Not when the check is of a copy already in local_path
+            return pc.model_builder.has_active_root(root)
         if key in self._persist.move_failed_file_names:
             return self._move_retry_counts.get(key, 0) < self.MAX_MOVE_RETRIES
         if (
