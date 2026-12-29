@@ -218,7 +218,7 @@
       },
       "enable_nested_navigation": {
         "label": "Activer la navigation dans les sous-dossiers",
-        "description": "Parcourir les sous-dossiers d'un dossier suivi et mettre en file, arrêter ou supprimer séparément les fichiers et dossiers qu'il contient. Ces éléments ne peuvent pas être mis en file quand le dossier temporaire est utilisé."
+        "description": "Parcourir les sous-dossiers d'un dossier suivi et mettre en file, arrêter ou supprimer séparément les fichiers et dossiers qu'il contient."
       },
       "use_staging": {
         "label": "Utiliser un dossier temporaire",
