@@ -27,7 +27,7 @@ from .extract import ExtractProcess, ExtractRequest
 from .model_registry import ModelRegistry
 from .move import MoveProcess, prune_empty_staging_parents
 from .pair_context import PairContext
-from .persist_keys import persist_key
+from .persist_keys import persist_key, strip_persist_key
 from .validate import ValidateProcess, ValidateRequest
 from .worker_supervisor import WorkerSupervisor
 
@@ -119,6 +119,8 @@ class CommandPipeline:
 
         # Track files with pending validation so extraction-completion doesn't race the move
         self.pending_validation_keys: set[str] = set()
+        # Of those, the ones a dead validate worker took with it
+        self._lost_validation_keys: set[str] = set()
 
         # Worker ids already reported as dead, so a permanently-dead extract/
         # validate worker is surfaced once at ERROR rather than every cycle.
@@ -247,6 +249,13 @@ class CommandPipeline:
             if move_key in self._persist.move_failed_file_names:
                 self._persist.move_failed_file_names.discard(move_key)
                 self.sync_persist_callback()
+        # The new job may change them, so they are no longer known to be complete
+        queued = command.filename + "/"
+        pc.nested_moving_with_root = {
+            name
+            for name in pc.nested_moving_with_root
+            if not (name + "/").startswith(queued) and not queued.startswith(name + "/")
+        }
         self._queued_this_step.append((pc.pair_id, file.full_path))
         return True
 
@@ -811,7 +820,8 @@ class CommandPipeline:
         self.__report_if_worker_dead(self._extract_process, "Extract")
         self.__report_if_worker_dead(self._validate_process, "Validate")
         self._extract_process.recreate_if_dead()
-        self._validate_process.recreate_if_dead()
+        if self._validate_process.recreate_if_dead():
+            self._lost_validation_keys.update(self.pending_validation_keys)
 
     def __report_if_worker_dead(
         self, worker: WorkerSupervisor[ExtractProcess] | WorkerSupervisor[ValidateProcess], feature: str
@@ -836,6 +846,20 @@ class CommandPipeline:
                 worker.name,
                 feature.lower(),
             )
+
+    def release_lost_validations(self) -> None:
+        """Stop waiting for results that died with the validate worker, and move
+        those files as after any other validation error. Called once the results
+        it did deliver are applied."""
+        lost = self._lost_validation_keys & self.pending_validation_keys
+        self._lost_validation_keys.clear()
+        self.pending_validation_keys -= lost
+        for key in lost:
+            for pc in self._pair_contexts:
+                name = strip_persist_key(key, pc.pair_id)
+                if name != key or pc.pair_id is None:
+                    self.spawn_deferred_move(pc.pair_id, name)
+                    break
 
     def spawn_deferred_move(self, pair_id: str | None, file_name: str):
         """Spawn the staging->final move for a file whose validation just finished.
@@ -905,6 +929,8 @@ class CommandPipeline:
 
         The model's local sizes come from the scanner, which reads pget's
         status file, and its remote tree has the exclude patterns applied."""
+        if name in pc.nested_moving_with_root:
+            return True
         if not pc.model_builder.has_staged_nested(name):
             # Not scanned in staging yet: the row would show local_path's copy
             return False
