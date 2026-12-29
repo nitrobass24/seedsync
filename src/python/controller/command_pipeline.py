@@ -54,11 +54,14 @@ def _find_local_only_paths(file: ModelFile) -> list[str]:
 
 def _is_empty_leftover(staging_path: str, local_path: str) -> bool:
     """True if staging_path is a dir with no file anywhere under it, such as one a
-    nested download left behind, and local_path has the actual copy."""
+    nested download left behind, and local_path has the actual copy. False if part
+    of it can't be listed."""
+    errors: list[OSError] = []
     return (
         os.path.isdir(staging_path)
         and os.path.isdir(local_path)
-        and not any(filenames for _, _, filenames in os.walk(staging_path))
+        and not any(filenames for _, _, filenames in os.walk(staging_path, onerror=errors.append))
+        and not errors
     )
 
 
@@ -888,17 +891,20 @@ class CommandPipeline:
         """Stop waiting for results that died with the validate worker, and move
         those files as after any other validation error. Called once the results
         it did deliver are applied. One being downloaded again stays: its next
-        Downloaded diff starts it afresh."""
-        lost = self._lost_validation_keys & self.pending_validation_keys
-        self._lost_validation_keys.clear()
-        self.pending_validation_keys -= lost
-        for key in lost:
+        Downloaded diff starts it afresh. While lftp's status is unknown, so is
+        that: the file is kept for the next cycle."""
+        undecided: set[str] = set()
+        for key in self._lost_validation_keys & self.pending_validation_keys:
             for pc in self._pair_contexts:
                 name = strip_persist_key(key, pc.pair_id)
                 if name != key or pc.pair_id is None:
-                    if name not in (pc.lftp_job_names or ()):
+                    if pc.lftp_job_names is None:
+                        undecided.add(key)
+                    elif name not in pc.lftp_job_names:
                         self.spawn_deferred_move(pc.pair_id, name)
                     break
+        self.pending_validation_keys -= self._lost_validation_keys - undecided
+        self._lost_validation_keys = undecided
 
     def spawn_deferred_move(self, pair_id: str | None, file_name: str):
         """Spawn the staging->final move for a file whose validation just finished.

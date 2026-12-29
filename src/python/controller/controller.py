@@ -85,8 +85,9 @@ def holds_top_level_download(staging_dir: str, name: str, staged_nested: set[str
 def hides_local_files(staged_root: str, local_root: str) -> bool:
     """True if local_root has a file that staged_root lacks, or has only in part:
     scanning the staging copy in its place would hide it. A link counts as
-    one, and so does a file that can't be examined: this must not stop startup."""
-    for dirpath, dirnames, filenames in os.walk(local_root):
+    one, and so does a file or dir that can't be examined: this must not stop startup."""
+    errors: list[OSError] = []
+    for dirpath, dirnames, filenames in os.walk(local_root, onerror=errors.append):
         if any(os.path.islink(os.path.join(dirpath, name)) for name in [*dirnames, *filenames]):
             return True
         for filename in filenames:
@@ -98,7 +99,8 @@ def hides_local_files(staged_root: str, local_root: str) -> bool:
                     return True
             except OSError:  # not in staging, or can't be examined
                 return True
-    return False
+    # A missing dir, such as local_root itself, has nothing to hide
+    return any(not isinstance(error, FileNotFoundError) for error in errors)
 
 
 class Controller:

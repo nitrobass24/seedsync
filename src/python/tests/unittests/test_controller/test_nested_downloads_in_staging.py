@@ -12,7 +12,7 @@ from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 from common import Constants, PathPairsConfig
-from controller.command_pipeline import CommandPipeline
+from controller.command_pipeline import CommandPipeline, dir_to_validate
 from controller.commands import Command
 from controller.controller import Controller
 from controller.controller_persist import ControllerPersist
@@ -234,8 +234,10 @@ class _StagingHarness(unittest.TestCase):
                     name,
                     "",
                 )
-                for i, name in enumerate(self.jobs)
+                for i, name in enumerate(self.jobs or ())
             ]
+            if self.jobs is None:
+                self.pc.lftp.status.return_value = None
             self.pipeline.propagate_exceptions()
             self.pipeline.cleanup()
             self.pipeline.step()
@@ -246,6 +248,12 @@ class _StagingHarness(unittest.TestCase):
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "w") as f:
             f.write("x" * size)
+
+    def chmod(self, path, mode):
+        if os.geteuid() == 0:
+            self.skipTest("root can read it anyway")
+        os.chmod(path, mode)
+        self.addCleanup(os.chmod, path, 0o755)
 
     def command(self, action, name):
         command = Command(action, name, PAIR)
@@ -407,12 +415,16 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
         sizes = {child.name: child.local_size for child in self.registry.get_file("Top", PAIR).get_children()}
         self.assertEqual({"g": SIZE, "Sub": SIZE, "L": SIZE}, sizes)
 
-    @unittest.skipIf(os.geteuid() == 0, "root can read it anyway")
     def test_unreadable_local_path_file_does_not_stop_the_start(self):
         self._staged_root_with_older_local_copy()
-        folder = os.path.join(self.local, "Top", "Sub")
-        os.chmod(folder, 0o444)  # its files are listed, but can't be examined
-        self.addCleanup(os.chmod, folder, 0o755)
+        self.chmod(os.path.join(self.local, "Top", "Sub"), 0o444)  # its files are listed, but can't be examined
+        self.start()
+        self.assertEqual(set(), self.pc.pending_completion)
+
+    def test_unlistable_local_path_dir_leaves_the_root_out_after_a_restart(self):
+        self._staged_root_with_older_local_copy()
+        self.write(self.F, SIZE * 2, root=self.local)
+        self.chmod(os.path.join(self.local, "Top", "Sub"), 0o333)
         self.start()
         self.assertEqual(set(), self.pc.pending_completion)
 
@@ -651,6 +663,24 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
         self.assertEqual(S.VALIDATED, self.state())
         self.assert_all_moved()
 
+    def test_lost_validation_waits_for_an_lftp_status(self):
+        for downloading in (True, False):
+            with self.subTest(downloading=downloading):
+                self.setUp()
+                self._validating_root()
+                if downloading:
+                    self.queue("Top")
+                jobs, self.jobs = self.jobs, None  # lftp's status times out
+                self.validate.die()
+                self.cycle(2)
+                self.assertEqual({self.F, self.G}, self.files(self.staging))
+                self.jobs = jobs
+                self.cycle(3)
+                if downloading:
+                    self.assertEqual({self.F, self.G}, self.files(self.staging))
+                else:
+                    self.assert_all_moved()
+
     def test_download_finishing_again_during_the_check_waits_for_it(self):
         self._validating_root()
         self.queue(self.F)
@@ -820,6 +850,18 @@ class TestEmptyStagingDirs(_StagingHarness):
         self.validate.finish()
         self.cycle(3)
         self.assertEqual(S.VALIDATED, self.state())
+        self.assertEqual(set(self.remote), self.files(self.local))
+
+    def test_unreadable_staging_dir_is_not_taken_for_empty(self):
+        for name in self.remote:
+            self.write(name, root=self.local)
+        self.cycle()
+        self.write(self.F, SIZE // 2)  # downloaded again, partway
+        self.chmod(os.path.join(self.staging, "Top", "Sub"), 0)
+        self.assertEqual(self.staging, dir_to_validate("Top", self.pc))
+        self.pipeline.queue(Command(Action.DELETE_LOCAL, "Top", PAIR))
+        with self.assertRaises(PermissionError):  # deleting the staged copy
+            self.pipeline.step()
         self.assertEqual(set(self.remote), self.files(self.local))
 
     def test_folder_of_empty_dirs_is_validated_in_staging(self):
