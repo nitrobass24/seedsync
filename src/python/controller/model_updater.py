@@ -757,8 +757,11 @@ class ModelUpdater:
         if key in self._pipeline.moved_file_keys:
             return False
         if key in self._pipeline.pending_validation_keys:
-            # Not when the check is of a copy already in local_path
-            return pc.model_builder.has_active_root(root)
+            # Not when the check is of a copy already in local_path. A root extracted
+            # meanwhile is no longer scanned; what already waits for it shows it was staged
+            return pc.model_builder.has_active_root(root) or any(
+                name.startswith(root + "/") for name in pc.nested_moving_with_root
+            )
         if key in self._persist.move_failed_file_names:
             return self._move_retry_counts.get(key, 0) < self.MAX_MOVE_RETRIES
         if (

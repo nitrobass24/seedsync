@@ -17,6 +17,7 @@ from controller.commands import Command
 from controller.controller import Controller
 from controller.controller_persist import ControllerPersist
 from controller.delete import DeleteLocalProcess
+from controller.extract import ExtractCompletedResult
 from controller.model_registry import ModelRegistry
 from controller.model_updater import ModelUpdater
 from controller.move import MoveProcess
@@ -115,12 +116,13 @@ class _FakeValidateWorker:
 
 
 def _tree(paths):
-    """SystemFiles of a remote listing with these files, each SIZE bytes."""
+    """SystemFiles of a remote listing with these files, each SIZE bytes; a path
+    ending in "/" is an empty dir."""
 
     def build(name, children):
         if not children:
             return SystemFile(name, SIZE, False)
-        built = [build(*child) for child in children.items()]
+        built = [build(*child) for child in children.items() if child[0]]
         folder = SystemFile(name, sum(child.size for child in built), True)
         for child in built:
             folder.add_child(child)
@@ -190,7 +192,7 @@ class _StagingHarness(unittest.TestCase):
         self.pc.active_scanner.set_active_files.side_effect = lambda names: setattr(self, "active_names", names)
         self.registry = ModelRegistry(Model())
         self.validate = _FakeValidateWorker(self.remote)
-        extract = MagicMock()
+        self.extract = extract = MagicMock()
         extract.worker.pop_latest_statuses.return_value = None
         extract.pop_completed.return_value = []
         extract.pop_failed.return_value = []
@@ -426,6 +428,26 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
         self.cycle(3)
         self.assert_all_moved()
 
+    def test_extraction_ending_first_does_not_take_it_out_from_under_the_check(self):
+        """The Extracted root is no longer scanned in staging, but its check still is of that copy."""
+        self.remote = [self.F, self.G, "Top/a.rar"]
+        self.context.config.autoqueue.auto_extract = True
+        self.auto_validate()
+        self.stopped_root_with_running_nested()
+        self.write("Top/a.rar")
+        self.finish_nested()
+        self.cycle(2)
+        self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Top", True, PAIR)]
+        self.cycle()
+        self.extract.pop_completed.return_value = []
+        self.cycle(3)
+        self.assertEqual(set(self.remote), self.files(self.staging))
+        self.validate.remote = self.remote
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assert_all_moved()
+
     def test_root_move_is_not_due_when_it_has_moved_or_a_move_overlaps_it(self):
         self.stopped_root_with_running_nested()
         self.finish_nested()
@@ -509,6 +531,17 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
         self.write(self.G)
         self.jobs = []
         self.cycle(3)
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assert_all_moved()
+
+    def test_download_finishing_again_during_the_check_waits_for_it(self):
+        self._validating_root()
+        self.queue(self.F)
+        self.finish_nested()
+        self.cycle(3)
+        self.assertEqual({self.F, self.G}, self.files(self.staging))
         self.validate.finish()
         self.cycle(3)
         self.assertEqual(S.VALIDATED, self.state())
@@ -673,6 +706,33 @@ class TestEmptyStagingDirs(_StagingHarness):
         self.cycle(3)
         self.assertEqual(S.VALIDATED, self.state())
         self.assertEqual(set(self.remote), self.files(self.local))
+
+    def test_folder_of_empty_dirs_is_validated_in_staging(self):
+        """local_path has no copy yet, so the dirs in staging are the download."""
+        self.remote = ["Top/Sub/"]
+        self.auto_validate()
+        self.cycle()
+        # Having no files to fetch, Top reads Downloaded before it is queued
+        self.validate.finish("no copy yet")
+        self.cycle()
+        self.queue("Top")
+        os.makedirs(os.path.join(self.staging, "Top", "Sub"))
+        self.jobs = []
+        self.cycle(2)
+        self.assertEqual([self.staging], [request.local_path for request in self.validate.requests])
+        self.validate.remote = self.remote
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assertTrue(os.path.isdir(os.path.join(self.local, "Top", "Sub")))
+
+    def test_dirs_without_a_local_copy_are_deleted_from_staging(self):
+        self.cycle()
+        self.queue("Top")
+        os.makedirs(os.path.join(self.staging, "Top", "Sub"))
+        self.stop()
+        self.command(Action.DELETE_LOCAL, "Top")
+        self.assertEqual([], os.listdir(self.staging))
 
     def test_leftover_does_not_hide_the_local_copy_after_a_restart(self):
         for name in (self.F, self.G):

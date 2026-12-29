@@ -52,17 +52,23 @@ def _find_local_only_paths(file: ModelFile) -> list[str]:
     return local_only_paths
 
 
-def _holds_no_files(path: str) -> bool:
-    """True if `path` is a dir with no file anywhere under it, such as one a
-    nested download left behind in staging."""
-    return os.path.isdir(path) and not any(filenames for _, _, filenames in os.walk(path))
+def _is_empty_leftover(staging_path: str, local_path: str) -> bool:
+    """True if staging_path is a dir with no file anywhere under it, such as one a
+    nested download left behind, and local_path has the actual copy."""
+    return (
+        os.path.isdir(staging_path)
+        and os.path.isdir(local_path)
+        and not any(filenames for _, _, filenames in os.walk(staging_path))
+    )
 
 
 def dir_to_validate(name: str, pc: PairContext) -> str:
-    """Dir holding the copy of root `name` to validate: staging while any of its
-    files are there, else local_path."""
+    """Dir holding the copy of root `name` to validate: staging while it is there,
+    other than as an empty leftover, else local_path."""
     path = os.path.join(pc.effective_local_path, name)
-    return pc.effective_local_path if os.path.exists(path) and not _holds_no_files(path) else pc.local_path
+    if os.path.exists(path) and not _is_empty_leftover(path, os.path.join(pc.local_path, name)):
+        return pc.effective_local_path
+    return pc.local_path
 
 
 def _is_fully_local(file: ModelFile) -> bool:
@@ -648,7 +654,7 @@ class CommandPipeline:
         holds_nested = any(staged.startswith(name + "/") for staged in pc.staged_nested)
         if holds_nested and os.path.exists(os.path.join(pc.local_path, name)):
             return pc.local_path, staging
-        if _holds_no_files(os.path.join(staging, name)) and os.path.isdir(os.path.join(pc.local_path, name)):
+        if _is_empty_leftover(os.path.join(staging, name), os.path.join(pc.local_path, name)):
             return pc.local_path, None
         return staging, None
 
