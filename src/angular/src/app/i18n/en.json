@@ -308,7 +308,7 @@
       },
       "enabled": {
         "label": "Enable post-download validation",
-        "description": "Allow manual and automatic validation of downloaded files by comparing local and remote checksums via SSH. Not available when auto-remote delete is enabled."
+        "description": "Allow manual and automatic validation of downloaded files by comparing local and remote checksums via SSH. When auto-validate and delete from remote are both on, the remote copy is deleted only after the check passes."
       },
       "auto_validate": {
         "label": "Auto-validate after download",
