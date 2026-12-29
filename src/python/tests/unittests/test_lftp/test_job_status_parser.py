@@ -2067,6 +2067,26 @@ class TestLftpJobStatusParserHelpers(unittest.TestCase):
         self.assertEqual("TopDir/leaf.rar", self.parser._extract_name("./TopDir/leaf.rar"))
         self.assertEqual("leaf.rar", self.parser._extract_name("./leaf.rar"))
 
+    def test_nested_mirror_keeps_its_name_when_exclude_patterns_are_set(self):
+        """lftp echoes --exclude-glob and its pattern between -c and the remote
+        path. Read as part of the path, they cost a nested job its parent
+        directories ("sub" for "TC/sub"), and its staging move was dropped."""
+        self.parser.set_base_remote_dir_path("~/seedsync-test")
+        excludes = '--exclude-glob *.skip --exclude-glob "a b*"'
+        output = f"""
+        [1] queue (sftp://someone:@localhost)  -- 15.8 KiB/s
+        sftp://someone:@localhost/home/someone
+        Now executing: [2] mirror -c {excludes} ~/seedsync-test/TC/sub /staging/TC/ -- 17k/26M (0%) 5.0 KiB/s
+        Commands queued:
+         1. mirror -c {excludes} ~/seedsync-test/TD/sub /staging/TD/
+        [2] mirror -c {excludes} ~/seedsync-test/TC/sub /staging/TC/  -- 17k/26M (0%) 5.0 KiB/s
+        [3] mirror -c {excludes} ~/seedsync-test/TE/sub /staging/TE/
+        """
+
+        statuses = self.parser.parse(output)
+
+        self.assertEqual(["TD/sub", "TC/sub", "TE/sub"], [s.name for s in statuses])
+
     def test_extract_name_returns_bare_name_for_top_level_job(self):
         self.parser.set_base_remote_dir_path("/remote/path")
         self.assertEqual("leaf.rar", self.parser._extract_name("/remote/path/leaf.rar"))

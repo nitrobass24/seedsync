@@ -66,11 +66,15 @@ _RE_PGET_HEADER = re.compile(
     r"(?P<rq>['\"]|)(?P<local>.+)(?P=rq)$"  # greedy on purpose
 )
 
+# mirror's flags: -c, then any --exclude-glob with its pattern. Without the
+# second part the patterns were read as the start of the remote path, and a
+# nested job lost its parent directories from its name.
+_MIRROR_FLAGS_REGEX = r"(?P<flags>.*?(?:\s+--exclude-glob\s+(?:\"[^\"]*\"|'[^']*'|\S+))*)"
+
 # mirror header (downloading)
 _RE_MIRROR_HEADER = re.compile(
     r"^\[(?P<id>\d+)\]\s+"
-    r"mirror\s+"
-    r"(?P<flags>.*?)\s+"
+    r"mirror\s+" + _MIRROR_FLAGS_REGEX + r"\s+"
     r"(?P<lq>['\"]|)(?P<remote>.+)(?P=lq)\s+"  # greedy on purpose
     r"(?P<rq>['\"]|)(?P<local>.+)(?P=rq)\s+"  # greedy on purpose
     r"--\s+"
@@ -84,8 +88,7 @@ _RE_MIRROR_HEADER = re.compile(
 # mirror header (connecting or receiving file list)
 _RE_MIRROR_FL_HEADER = re.compile(
     r"^\[(?P<id>\d+)\]\s+"
-    r"mirror\s+"
-    r"(?P<flags>.*?)\s+"
+    r"mirror\s+" + _MIRROR_FLAGS_REGEX + r"\s+"
     r"(?P<lq>['\"]|)(?P<remote>.+)(?P=lq)\s+"  # greedy on purpose
     r"(?P<rq>['\"]|)(?P<local>.+)(?P=rq)$"  # greedy on purpose
 )
@@ -708,8 +711,7 @@ class LftpJobStatusParser:
                 queue_pget_m = re.compile(queue_pget_pattern)
                 queue_mirror_pattern = (
                     r"^(?P<id>\d+)\.\s+"
-                    r"mirror\s+"
-                    r"(?P<flags>.*?)\s+"
+                    r"mirror\s+" + _MIRROR_FLAGS_REGEX + r"\s+"
                     r"(?P<lq>[\'\"]|)(?P<remote>.+)(?P=lq)\s+"  # greedy on purpose
                     r"(?P<rq>[\'\"]|)(?P<local>.+)(?P=rq)$"
                 )  # greedy on purpose
