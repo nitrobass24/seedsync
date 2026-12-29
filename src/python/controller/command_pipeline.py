@@ -579,7 +579,8 @@ class CommandPipeline:
 
         Deletes any descendant with remote_size is None, stopping at the first
         local-only ancestor (deleting it removes its descendants too). Operates
-        on the staging dir instead of local_path when the file is still staged.
+        on the staging dir instead of local_path when the file is still staged,
+        and on both when only nested downloads under it are.
         """
         if len(self.active_command_processes) >= MAX_CONCURRENT_COMMAND_PROCESSES:
             self._logger.debug(
@@ -617,18 +618,22 @@ class CommandPipeline:
         if not local_only_paths:
             _notify_failure(command, f"No local-only content found in '{command.filename}'")
             return False
-        cleanup_path, _ = self._local_copy_dirs(command.filename, pc)
+        cleanup_path, staged_nested_path = self._local_copy_dirs(command.filename, pc)
         process = CleanupLocalProcess(
             local_path=cleanup_path,
             file_name=command.filename,
             relative_paths=local_only_paths,
+            second_local_path=staged_nested_path,
         )
         process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
 
-        def post_callback(cleanup_path: str = cleanup_path, _pc: PairContext = pc) -> None:
+        touched_staging = cleanup_path != pc.local_path or staged_nested_path is not None
+
+        def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
             _pc.local_scan_process.force_scan()
-            if cleanup_path != _pc.local_path:
+            if touched_staging:
                 _pc.active_scan_process.force_scan()
+                self.sweep_staged_nested(_pc)
 
         command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=command.filename)
         try:
@@ -662,12 +667,16 @@ class CommandPipeline:
         """Why cleanup of `file` must be rejected right now, or None.
 
         Blocked while a job inside or above the folder is active (an
-        in-flight download's partial files look local-only), and while the
-        remote listing can't be trusted.
+        in-flight download's partial files look local-only), while a staging
+        move overlaps it (both would change the same tree), and while the remote
+        listing can't be trusted.
         """
         conflict = self._job_conflict(file, pc)
         if conflict is not None:
             return conflict
+        moving = self.find_overlapping_move(command.filename, pc)
+        if moving is not None:
+            return f"A staging move is in progress for '{moving}'"
         remote_failure_reason = _remote_listing_failure_reason(pc, file)
         if remote_failure_reason is not None:
             return f"Cannot clean up '{command.filename}': {remote_failure_reason}"

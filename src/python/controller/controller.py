@@ -70,12 +70,13 @@ def holds_top_level_download(staging_dir: str, name: str, staged_nested: set[str
     if not os.path.isdir(os.path.join(staging_dir, name)):
         return True
     nested = tuple(path for path in staged_nested if path.startswith(name + "/"))
+    suffix = Constants.LFTP_TEMP_FILE_SUFFIX
     for dirpath, _, filenames in os.walk(os.path.join(staging_dir, name)):
         for filename in filenames:
-            if filename.endswith("-pget-status"):
+            if filename.endswith(suffix + "-pget-status"):
                 continue
             path = os.path.relpath(os.path.join(dirpath, filename), staging_dir)
-            path = path.removesuffix(Constants.LFTP_TEMP_FILE_SUFFIX)
+            path = path.removesuffix(suffix)
             if not any(path == other or path.startswith(other + "/") for other in nested):
                 return True
     return False
@@ -271,12 +272,15 @@ class Controller:
         staged_nested: set[str] = set()
         if effective_local_path != local_path:
             staged_nested = restore_staged_nested(self.__persist, pair_id, effective_local_path)
-            # A top-level name there only to hold nested downloads is scanned
-            # through them: its staging copy would stand in for its local_path copy.
+            # A top-level name holding nested downloads is scanned through them
+            # when it is there only for them, or is in local_path too: its staging
+            # copy would stand in for the local_path one and hide the files there.
+            nested_roots = {path.split("/", 1)[0] for path in staged_nested}
             left_in_staging = {
                 name
                 for name in staged_top_level_names(effective_local_path)
                 if holds_top_level_download(effective_local_path, name, staged_nested)
+                and not (name in nested_roots and os.path.exists(os.path.join(local_path, name)))
             }
         active_scanner = ActiveScanner(
             effective_local_path,
