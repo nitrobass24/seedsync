@@ -19,6 +19,9 @@ class WebhookNotifier(IModelListener):
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="WebhookNotifier")
         self._pending: set[Future[None]] = set()
         self._pending_lock = threading.Lock()
+        # Roots whose extraction ended while they were being validated: they go from
+        # Extracting to Validating, and the result only shows if the check errors
+        self._extraction_unreported: set[tuple[str | None, str]] = set()
 
     def file_added(self, file: ModelFile):
         pass
@@ -27,7 +30,7 @@ class WebhookNotifier(IModelListener):
         pass
 
     def file_updated(self, old_file: ModelFile, new_file: ModelFile):
-        if old_file.state == new_file.state:
+        if old_file.state == new_file.state or self._is_return_from_validating(old_file, new_file):
             return
 
         event_type = self._resolve_event_type(new_file.state)
@@ -44,6 +47,22 @@ class WebhookNotifier(IModelListener):
             self._fire_discord(event_type, new_file.name, timestamp, pair_id=pair_id, full_path=full_path)
         if self._config.notifications.telegram_bot_token and self._config.notifications.telegram_chat_id:
             self._fire_telegram(event_type, new_file.name, pair_id=pair_id, full_path=full_path)
+
+    def _is_return_from_validating(self, old_file: ModelFile, new_file: ModelFile) -> bool:
+        """True if a check that ended in an error put the file back in a state it was
+        already reported in. Each retry does that."""
+        key = (new_file.pair_id, new_file.full_path)
+        if new_file.state == ModelFile.State.VALIDATING:
+            if old_file.state == ModelFile.State.EXTRACTING:
+                self._extraction_unreported.add(key)
+            return False
+        if old_file.state != ModelFile.State.VALIDATING:
+            return False
+        unreported = key in self._extraction_unreported
+        self._extraction_unreported.discard(key)
+        if new_file.state in (ModelFile.State.EXTRACTED, ModelFile.State.EXTRACT_FAILED):
+            return not unreported
+        return new_file.state == ModelFile.State.DOWNLOADED
 
     def _resolve_event_type(self, state: ModelFile.State) -> str | None:
         """Map a file state to an event type string, gated by config flags."""
