@@ -120,6 +120,11 @@ class CommandPipeline:
         # Track files with pending validation so extraction-completion doesn't race the move
         self.pending_validation_keys: set[str] = set()
 
+        # Consecutive validation errors (not mismatches) per root's persist key.
+        # ModelUpdater counts them and stops auto-validating at its cap; queueing
+        # the root or validating it by hand starts over.
+        self.validation_error_counts: dict[str, int] = {}
+
         # Worker ids already reported as dead, so a permanently-dead extract/
         # validate worker is surfaced once at ERROR rather than every cycle.
         self.__reported_dead_workers: set[int] = set()
@@ -247,6 +252,14 @@ class CommandPipeline:
             if move_key in self._persist.move_failed_file_names:
                 self._persist.move_failed_file_names.discard(move_key)
                 self.sync_persist_callback()
+        # What the root holds is about to change, so its last check no longer counts.
+        # Nested jobs have no requeue diff, and a quick job may never show one.
+        root_key = persist_key(pc.pair_id, command.filename.split("/", 1)[0])
+        self.validation_error_counts.pop(root_key, None)
+        if root_key in self._persist.validated_file_names | self._persist.corrupt_file_names:
+            self._persist.validated_file_names.discard(root_key)
+            self._persist.corrupt_file_names.discard(root_key)
+            self.sync_persist_callback()
         self._queued_this_step.append((pc.pair_id, file.full_path))
         return True
 
@@ -669,6 +682,7 @@ class CommandPipeline:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
         pkey = persist_key(pc.pair_id, file.name)
+        self.validation_error_counts.pop(pkey, None)
         self._persist.validated_file_names.discard(pkey)
         self._persist.corrupt_file_names.discard(pkey)
         self.sync_persist_callback()

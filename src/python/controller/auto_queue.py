@@ -208,7 +208,8 @@ class AutoQueue:
         self.__patterns_only = context.config.autoqueue.patterns_only
         self.__auto_extract_enabled = context.config.autoqueue.auto_extract
         self.__auto_delete_remote_enabled = context.config.autoqueue.auto_delete_remote
-        self.__auto_validate_enabled = context.config.validate.enabled and context.config.validate.auto_validate
+        # Read live, not copied: ModelUpdater does too, and these settings apply without a restart
+        self.__validate_config = context.config.validate
         self.__delete_remote_retry_cycles: dict[tuple[str, str | None], int] = {}
 
         # Build per-pair auto_queue lookup.
@@ -268,7 +269,7 @@ class AutoQueue:
 
         # Retry delete-remote for DELETED files where remote still exists. A DELETED
         # row doesn't say whether the file passed validation, so not with auto-validate.
-        if self.__auto_delete_remote_enabled and not self.__auto_validate_enabled:
+        if self.__auto_delete_remote_enabled and not self.__is_auto_validate_enabled():
             self.__retry_delete_remote(files_to_delete_remote)
 
         # Clear the processed files (new patterns were already drained above)
@@ -327,9 +328,12 @@ class AutoQueue:
             new_patterns=new_patterns,
         )
 
+    def __is_auto_validate_enabled(self) -> bool:
+        return bool(self.__validate_config.enabled and self.__validate_config.auto_validate)
+
     def __is_done_with_remote(self, file: ModelFile) -> bool:
         """True if nothing that runs after the download still needs the remote copy."""
-        if self.__auto_validate_enabled:
+        if self.__is_auto_validate_enabled():
             # Validation compares against the remote copy, so only a pass releases it (#881)
             return file.state == ModelFile.State.VALIDATED
         return file.state == ModelFile.State.EXTRACTED or (
