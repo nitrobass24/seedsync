@@ -198,9 +198,10 @@ class TestControllerLftpWiring(unittest.TestCase):
         # One move for the outermost name: an inner one would empty part of its tree
         self.assertEqual({"Top/Sub"}, pc.pending_nested_moves)
 
-    def _restart_with_nested(self, staged_files, local_dirs=()):
-        """Seeded state after a restart with `staged_files` in the pair's staging
-        dir, `local_dirs` in local_path, and nested download Top/Sub/f.bin tracked."""
+    def _restart_with_nested(self, staged_files, local_dirs=(), nested="Top/Sub/f.bin"):
+        """Seeded state after a restart with `staged_files` (a trailing "/" makes an
+        empty dir) in the pair's staging dir, `local_dirs` in local_path, and
+        nested download `nested` tracked."""
         ctx = _make_context(protocol="sftp", remote_port=22, remote_ftp_port=21, verify_cert=False)
         with tempfile.TemporaryDirectory() as staging, tempfile.TemporaryDirectory() as local:
             ctx.config.controller.use_staging = True
@@ -208,12 +209,13 @@ class TestControllerLftpWiring(unittest.TestCase):
             for rel in staged_files:
                 path = os.path.join(staging, "p1", rel)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, "w") as f:
-                    f.write("x")
+                if not rel.endswith("/"):
+                    with open(path, "w") as f:
+                        f.write("x")
             for rel in local_dirs:
                 os.makedirs(os.path.join(local, rel))
             controller = self._build_controller(ctx)
-            controller._Controller__persist.staged_nested_file_names.add(persist_key("p1", "Top/Sub/f.bin"))
+            controller._Controller__persist.staged_nested_file_names.add(persist_key("p1", nested))
             with (
                 patch("controller.controller.Lftp"),
                 patch("controller.controller.RemoteScanner"),
@@ -224,8 +226,8 @@ class TestControllerLftpWiring(unittest.TestCase):
                 patch("controller.controller.configure_lftp"),
             ):
                 pc = controller._create_pair_context(pair_id="p1", name="pair", remote_path="/remote", local_path=local)
-        self.assertEqual({"Top/Sub/f.bin"}, pc.staged_nested)
-        self.assertEqual({"Top/Sub/f.bin"}, pc.pending_nested_moves)
+        self.assertEqual({nested}, pc.staged_nested)
+        self.assertEqual({nested}, pc.pending_nested_moves)
         return pc, mock_active_scanner.call_args.kwargs["initial_files"]
 
     def test_stopped_partial_holding_a_nested_download_is_scanned_after_a_restart(self):
@@ -238,12 +240,20 @@ class TestControllerLftpWiring(unittest.TestCase):
                 self.assertEqual({"Top"}, pc.pending_completion)
                 self.assertEqual(["Top", "Top/Sub/f.bin"], initial_files)
 
+    def test_sibling_sharing_a_nested_downloads_name_prefix_is_not_taken_for_part_of_it(self):
+        pc, initial_files = self._restart_with_nested(
+            ["Top/Sub/f.bin.lftp", "Top/Sub2/a"], local_dirs=["Top/Sub", "Top/Sub2"], nested="Top/Sub"
+        )
+        self.assertEqual({"Top"}, pc.pending_completion)
+        self.assertEqual(["Top", "Top/Sub"], initial_files)
+
     def test_staging_dir_holding_only_nested_download_files_is_not_scanned_as_a_download(self):
         """Its temp and pget status files are the nested download's too."""
         for staged_files in (
             ["Top/Sub/f.bin"],
             ["Top/Sub/f.bin", "Top/Sub/f.bin-pget-status"],
             ["Top/Sub/f.bin.lftp", "Top/Sub/f.bin.lftp-pget-status"],
+            ["Top/Sub/f.bin", "Top/Sub2/"],
         ):
             with self.subTest(staged_files=staged_files):
                 pc, initial_files = self._restart_with_nested(staged_files)

@@ -713,27 +713,11 @@ class ModelUpdater:
             if not self._pipeline.in_staging(name, pc):
                 # Deleted, or carried to local_path by an ancestor's move
                 pc.pending_nested_moves.discard(name)
-            elif (
-                self._pipeline.find_overlapping_move(name, pc) is None
-                and not self._root_move_is_due(name, pc)
-                and self._pipeline.staged_nested_complete(name, pc)
+            elif self._pipeline.find_overlapping_move(name, pc) is None and self._pipeline.staged_nested_complete(
+                name, pc
             ):
                 pc.pending_nested_moves.discard(name)
                 self._pipeline.spawn_move_process(name, pc)
-
-    def _root_move_is_due(self, name: str, pc: PairContext) -> bool:
-        """True if the root of nested download `name` is itself a finished
-        download still in staging: its move carries `name` along. Moving `name`
-        first would leave the root's staging copy, which its row is read from,
-        incomplete, and the root would never be moved."""
-        root = name.split("/", 1)[0]
-        if root not in pc.pending_completion or persist_key(pc.pair_id, root) in self._pipeline.moved_file_keys:
-            return False
-        try:
-            state = self._registry.get_file(root, pair_id=pc.pair_id).state
-        except ModelError:
-            return False
-        return state not in (ModelFile.State.DEFAULT, ModelFile.State.QUEUED, ModelFile.State.DOWNLOADING)
 
     def _note_remote_scans_in_model(self) -> None:
         """Mark each pair whose remote scan has reached the registry."""
