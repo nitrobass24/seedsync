@@ -9,7 +9,7 @@ import logging
 from common import Context
 from model import ModelFile
 
-from .command_pipeline import CommandPipeline
+from .command_pipeline import CommandPipeline, dir_to_validate
 from .model_registry import ModelRegistry
 from .pair_context import PairContext
 from .persist_keys import persist_key
@@ -62,7 +62,7 @@ class AutoValidator:
         One at a time, because a root can't be queued while its validation is pending,
         and a dead worker or a changed setting should affect only the root being checked.
         """
-        if self._requested_key not in self._pipeline.pending_validation_keys:
+        if self._requested_key is not None and self._pipeline.needs_validation_request(self._requested_key):
             self._requested_key = None
         if not self._is_enabled():
             return
@@ -83,7 +83,7 @@ class AutoValidator:
             if file.state not in _UNCHECKED_STATES or file.remote_size is None or file.local_size is None:
                 continue
             pkey = persist_key(file.pair_id, file.name)
-            if pkey in self._pipeline.pending_validation_keys:
+            if not self._pipeline.needs_validation_request(pkey):
                 continue
             if self._pipeline.validation_retries.is_due(pkey, downloaded=file.state == ModelFile.State.DOWNLOADED):
                 due.append((file, pkey, pairs[file.pair_id]))
@@ -102,8 +102,10 @@ class AutoValidator:
         # Without this cycle's lftp status the row may predate a job just queued on it
         if pc.lftp_job_names is None or name in pc.deferred_post_download:
             return True
-        # A nested download that is running, or in staging away from the rest of the root
-        if any(nested.startswith(name + "/") for nested in pc.lftp_job_names | pc.pending_nested_moves):
+        # A nested download that is running, or in staging away from the rest of the root.
+        # One that leaves staging with the root must not hold it: it waits for the root.
+        apart = set[str]() if pc.model_builder.has_active_root(name) else pc.staged_nested - pc.nested_moving_with_root
+        if any(nested.startswith(name + "/") for nested in pc.lftp_job_names | apart):
             return True
         # Deletes and cleanups. They don't record their pair; another pair's root of the
         # same name just waits too.
@@ -119,7 +121,7 @@ class AutoValidator:
             name=file.name,
             is_dir=file.is_dir,
             pair_id=pc.pair_id,
-            local_path=self._pipeline._local_copy_dirs(file.name, pc)[0],  # pyright: ignore[reportPrivateUsage]
+            local_path=dir_to_validate(file.name, pc),
             remote_path=pc.remote_path,
             algorithm=self._context.config.validate.algorithm,  # type: ignore[arg-type]
             remote_address=self._context.config.lftp.remote_address,  # type: ignore[arg-type]
@@ -128,6 +130,6 @@ class AutoValidator:
             remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
         )
         self._validate_process.validate(req)
-        self._pipeline.pending_validation_keys.add(pkey)
+        self._pipeline.validation_requested(pkey)
         self._requested_key = pkey
         self._logger.info(f"Auto-queued validation for '{file.name}'")

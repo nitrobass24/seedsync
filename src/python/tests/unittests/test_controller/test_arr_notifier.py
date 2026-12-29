@@ -92,13 +92,12 @@ class TestArrNotifier(unittest.TestCase):
         notifier, _, _ = self._build_notifier(instances=[inst], pairs=[pair])
         S = ModelFile.State
 
-        with patch.object(notifier, "_send_post") as mock_send:
+        with patch.object(notifier, "_fire_scan") as mock_fire:
             for old, new in ((S.DOWNLOADING, S.DOWNLOADED), (S.DOWNLOADED, S.VALIDATING), (S.VALIDATING, S.VALIDATED)):
                 notifier.file_updated(
                     self._make_file(state=old, pair_id=pair.id), self._make_file(state=new, pair_id=pair.id)
                 )
-            notifier.shutdown(timeout=2)
-            self.assertEqual(["/media/tv/Show.S01E01.mkv"] * 2, [c[0][3]["path"] for c in mock_send.call_args_list])
+            self.assertEqual(["/media/tv/Show.S01E01.mkv"] * 2, [c.kwargs["path"] for c in mock_fire.call_args_list])
 
     def test_check_errors_fire_once_per_download(self):
         """With staging on the first error moves the file to its final path, so that scan is

@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from collections.abc import Collection
+from datetime import datetime
 
 from common import Context
 from lftp import LftpError, LftpJobStatus
@@ -120,7 +122,6 @@ class ModelUpdater:
         # validation, so without its result the root would read Downloaded again and be
         # validated a second time, racing the remote delete a pass allows (#881).
         self._process_validation_results(latest_validated_results, latest_failed_validations)
-        self._pipeline.release_lost_validations()
 
         new_model = self._build_aggregate_model()
         model_diff = None if new_model is None else self._registry.apply_diff(new_model)
@@ -132,7 +133,12 @@ class ModelUpdater:
         # After the registry has this cycle's scans, before the diffs: a root
         # turning Downloaded is held while a nested move overlaps it.
         for pc in self._pair_contexts:
-            self._spawn_nested_moves(pc)
+            turned_downloaded = {
+                diff.new_file.name
+                for diff in model_diff or ()
+                if diff.new_file is not None and diff.new_file.pair_id == pc.pair_id and self._is_newly_downloaded(diff)
+            }
+            self._spawn_nested_moves(pc, turned_downloaded)
         if model_diff is not None:
             self._process_model_diffs(model_diff)
         for pc, had_active_scan, had_remote_scan in first_scans_before:
@@ -144,6 +150,7 @@ class ModelUpdater:
 
         self._prune_stale_persist()
         self._process_extraction_failures(latest_failed_extractions)
+        self._pipeline.release_lost_validations()
         self._retry_failed_moves()
         self._resume_deferred_post_downloads()
         # Last: roots held above are known, and rows are this cycle's
@@ -242,19 +249,18 @@ class ModelUpdater:
             return {ModelFile.State.DOWNLOADED}
         return {ModelFile.State.DOWNLOADED, ModelFile.State.CORRUPT}
 
+    def _is_newly_downloaded(self, diff: ModelDiff) -> bool:
+        """True if the diff's row turned Downloaded, or was added as Downloaded."""
+        finished = self._finished_states()
+        return (
+            diff.new_file is not None
+            and diff.new_file.state in finished
+            and (diff.old_file is None or diff.old_file.state not in finished)
+        )
+
     def _handle_downloaded_file(self, diff: ModelDiff, pc: PairContext | None) -> None:
         """Handle a newly downloaded file: persist, staging move."""
-        finished = self._finished_states()
-        is_newly_downloaded = (
-            diff.change == ModelDiff.Change.ADDED and diff.new_file is not None and diff.new_file.state in finished
-        ) or (
-            diff.change == ModelDiff.Change.UPDATED
-            and diff.new_file is not None
-            and diff.new_file.state in finished
-            and diff.old_file is not None
-            and diff.old_file.state not in finished
-        )
-        if not is_newly_downloaded:
+        if not self._is_newly_downloaded(diff):
             return
 
         assert diff.new_file is not None
@@ -282,16 +288,18 @@ class ModelUpdater:
                 return
         self._start_post_download(diff.new_file, pc)
 
+    def _will_auto_extract(self, file: ModelFile) -> bool:
+        return (
+            bool(self._context.config.autoqueue.auto_extract)
+            and file.is_extractable
+            and file.state != ModelFile.State.CORRUPT
+        )
+
     def _start_post_download(self, file: ModelFile, pc: PairContext) -> None:
         """With staging on, move a Downloaded root to local_path, unless validation
         (see AutoValidator) or extraction will run first and move it after."""
         if self._context.config.controller.use_staging and self._context.config.controller.staging_path:
-            will_auto_extract = (
-                self._context.config.autoqueue.auto_extract
-                and file.is_extractable
-                and file.state != ModelFile.State.CORRUPT
-            )
-            if not will_auto_extract and not self._auto_validator.will_validate(file):
+            if not self._will_auto_extract(file) and not self._auto_validator.will_validate(file):
                 self._pipeline.spawn_move_process(file.name, pc)
 
     def _resume_deferred_post_downloads(self) -> None:
@@ -379,7 +387,12 @@ class ModelUpdater:
                 # Done with extract/validate but never moved: a restart cut its
                 # move short. In-session, that move is already spawned by now.
                 self._pipeline.spawn_move_process(file.name, pc)
-            if move_key in self._pipeline.moved_file_keys or file.state in _SETTLED_STATES:
+            # One whose extraction failed still moves if it is waiting for a validation;
+            # dropped, it would no longer be scanned and never get either
+            if move_key in self._pipeline.moved_file_keys or (
+                file.state in _SETTLED_STATES
+                and not (self._is_waiting_for_validation(file.name, pc) and self._will_leave_staging(file.name, pc))
+            ):
                 pc.pending_completion.discard(file.name)
         elif file.state == ModelFile.State.DOWNLOADED or file.state in _SETTLED_STATES:
             pc.pending_completion.discard(file.name)
@@ -648,6 +661,9 @@ class ModelUpdater:
             pc.model_builder.set_local_files(latest_local_scan.files)
         if latest_active_scan is not None:
             pc.model_builder.set_active_files(latest_active_scan.files)
+            for name, ended in list(pc.jobs_ended_since_scan.items()):
+                if ended <= latest_active_scan.timestamp:
+                    del pc.jobs_ended_since_scan[name]
             if not latest_active_scan.failed:
                 pc.active_scan_received = True
         if lftp_statuses is not None:
@@ -668,6 +684,7 @@ class ModelUpdater:
             if just_completed:
                 for name in just_completed:
                     self._logger.info(f"Download completed (LFTP job finished): {name}")
+                    pc.jobs_ended_since_scan[name] = datetime.now()
                 self._persist.downloaded_file_names.update(
                     persist_key(pc.pair_id, n) for n in just_completed if not is_nested_name(n)
                 )
@@ -698,7 +715,7 @@ class ModelUpdater:
             pc.active_downloading_file_names = [name for name in current_downloading if not is_nested_name(name)]
             pc.prev_downloading_file_names = current_downloading
 
-    def _spawn_nested_moves(self, pc: PairContext) -> None:
+    def _spawn_nested_moves(self, pc: PairContext, turned_downloaded: Collection[str] = ()) -> None:
         """Move each nested job queued under staging from staging to local_path
         once lftp no longer lists it.
 
@@ -712,20 +729,86 @@ class ModelUpdater:
         again or deleted. It also waits out a move that overlaps it. Runs after
         this cycle's scans are in the registry: a row from the cycle before can
         look complete against a remote size that has since grown.
+
+        One whose root is about to move whole is left for that move instead:
+        taken out first, it would leave the root incomplete in staging, never to
+        be moved. `turned_downloaded` are the roots this cycle's diffs show
+        turning Downloaded. The wait ends as soon as the root's move is no
+        longer due, whatever the reason.
         """
         if pc.lftp_job_names is None or not pc.remote_scan_in_model:
             # After a restart the pending moves come back before the first remote
             # scan; without it in the model every row looks unresolvable.
             return
-        for name in pc.pending_nested_moves - pc.lftp_job_names:
+        # Sorted: a folder goes before what is inside it, and carries it along
+        for name in sorted(pc.pending_nested_moves - pc.lftp_job_names):
             if not self._pipeline.in_staging(name, pc):
                 # Deleted, or carried to local_path by an ancestor's move
                 pc.pending_nested_moves.discard(name)
-            elif self._pipeline.find_overlapping_move(name, pc) is None and self._pipeline.staged_nested_complete(
-                name, pc
+                pc.nested_moving_with_root.discard(name)
+                self._pipeline.sweep_staged_nested(pc)
+                continue
+            if (
+                any(name.startswith(job + "/") or job.startswith(name + "/") for job in pc.lftp_job_names)
+                or self._pipeline.find_overlapping_move(name, pc) is not None
+                or not self._pipeline.staged_nested_complete(name, pc)
             ):
+                continue
+            if self._root_move_due(name.split("/", 1)[0], pc, turned_downloaded):
+                pc.nested_moving_with_root.add(name)
+                self._persist.staged_nested_file_names.discard(persist_key(pc.pair_id, name))
+            elif not any(name.startswith(job + "/") for job in pc.jobs_ended_since_scan):
+                # (else the folder's job just ended: wait for the scan that shows
+                # whether it finished, and so whether its own move is due)
                 pc.pending_nested_moves.discard(name)
+                pc.nested_moving_with_root.discard(name)
                 self._pipeline.spawn_move_process(name, pc)
+
+    def _root_move_due(self, root: str, pc: PairContext, turned_downloaded: Collection[str]) -> bool:
+        """True only if a move of `root` out of staging is certain to be spawned:
+        when its validation ends (however it ends), requested already or still
+        waiting for its turn, by the failed-move retry, or by this cycle's
+        Downloaded diff. Not when that diff leaves the move to an extraction,
+        which may never be requested or may fail."""
+        key = persist_key(pc.pair_id, root)
+        if key in self._pipeline.moved_file_keys:
+            return False
+        # Not when the check is of a copy already in local_path. A root extracted
+        # meanwhile is no longer scanned; what already waits for it shows it was staged
+        is_staged = pc.model_builder.has_active_root(root)
+        was_staged = is_staged or any(name.startswith(root + "/") for name in pc.nested_moving_with_root)
+        if key in self._pipeline.pending_validation_keys:
+            return was_staged
+        if key in self._persist.move_failed_file_names:
+            return self._move_retry_counts.get(key, 0) < self.MAX_MOVE_RETRIES
+        if self._pipeline.find_overlapping_move(root, pc) is not None:
+            return False
+        # Otherwise its copy is in local_path, or split: validating staging would miss part of it
+        if root in turned_downloaded:
+            return is_staged and self._will_leave_staging(root, pc)
+        return was_staged and self._is_waiting_for_validation(root, pc) and self._will_leave_staging(root, pc)
+
+    def _is_waiting_for_validation(self, root: str, pc: PairContext) -> bool:
+        """True if AutoValidator owes `root` a request it hasn't sent. It sends none for
+        a Corrupt root, also when a manual check of one ended in an error."""
+        key = persist_key(pc.pair_id, root)
+        return (
+            self._pipeline.validation_retries.is_owed(key)
+            and key not in self._persist.corrupt_file_names
+            and root not in pc.deferred_post_download
+        )
+
+    def _will_leave_staging(self, root: str, pc: PairContext) -> bool:
+        """True if what `root` is waiting for ends in its move."""
+        try:
+            file = self._registry.get_file(root, pair_id=pc.pair_id)
+        except ModelError:
+            return False
+        will_validate = self._auto_validator.will_validate(file)
+        if file.state in self._finished_states():
+            return will_validate or not self._will_auto_extract(file)
+        # Moved when the extraction is done; if it fails, when validated
+        return will_validate and file.state in (ModelFile.State.EXTRACTING, ModelFile.State.EXTRACT_FAILED)
 
     def _note_remote_scans_in_model(self) -> None:
         """Mark each pair whose remote scan has reached the registry."""

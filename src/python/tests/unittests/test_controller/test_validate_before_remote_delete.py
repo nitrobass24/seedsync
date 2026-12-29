@@ -372,6 +372,23 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             self.pipeline.step()
         delete_process.assert_not_called()
 
+    def test_lost_check_holds_the_delete_while_the_lftp_status_is_unknown(self):
+        """The validate worker died, but its files aren't released before lftp answers"""
+        self._build(auto_validate=False)
+        folder = [_folder(ep1=10)]
+        self.assertEqual((S.DOWNLOADED, False, True), self._cycle(remote=folder, local=folder))
+        self._command(Action.VALIDATE, "Show")
+        self._kill_worker()
+        self.pc.lftp.status.side_effect = LftpError("timed out")
+        for _ in range(2):
+            self.assertEqual((S.DOWNLOADED, False, False), self._cycle())
+            self.assertFalse(self._run_auto_commands())
+        self.assertEqual({"Show"}, self.pipeline.pending_validation_keys)
+
+        self.pc.lftp.status.side_effect = None
+        self._cycle()
+        self.assertEqual(set(), self.pipeline.pending_validation_keys)
+
     def test_deferred_auto_delete_still_runs_when_nothing_changed(self):
         for auto_validate in (True, False):
             with self.subTest(auto_validate=auto_validate):
@@ -762,11 +779,11 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
 
     def test_not_requested_while_a_nested_download_waits_for_its_move(self):
         self._build(staging=True)
-        self.pc.pending_nested_moves = {"Show/ep1"}
+        self.pc.staged_nested = {"Show/ep1"}
         folder = [_folder(ep1=10)]
         with patch.object(self.pipeline, "in_staging", return_value=True):
             self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=folder, local=folder))
-        self.pc.pending_nested_moves = set()
+        self.pc.staged_nested = set()
         self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
 
     def test_not_requested_while_lftp_lists_a_nested_job(self):
@@ -782,15 +799,9 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
 
     def test_validates_the_copy_that_holds_the_root(self):
-        """Not a staging dir that only holds one of its nested downloads"""
-        for in_staging, staged_nested, expected in (
-            ({"/staging/Show"}, set[str](), "/staging"),
-            (set[str](), set[str](), "/local"),
-            ({"/staging/Show", "/local/Show"}, {"Show/ep2"}, "/local"),
-        ):
-            with self.subTest(in_staging=in_staging, staged_nested=staged_nested):
+        for in_staging, expected in (({"/staging/Show"}, "/staging"), (set[str](), "/local")):
+            with self.subTest(expected=expected):
                 self._build(staging=True)
-                self.pc.staged_nested = staged_nested
                 with patch("controller.command_pipeline.os.path.exists", side_effect=in_staging.__contains__):
                     self._start()
                 self.assertEqual(expected, self.validate.validate.call_args[0][0].local_path)
@@ -800,12 +811,18 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             with self.subTest(reason=reason):
                 self._build(staging=True)
                 self.pc.pending_completion = {"Show"}
-                with patch.object(self.pipeline, "spawn_move_process") as move:
-                    self._start()
-                    self._kill_worker()
+
+                def spawn(name: str, _pc: PairContext, moved: set[str] = self.pipeline.moved_file_keys):
+                    moved.add(name)
+
+                with patch.object(self.pipeline, "spawn_move_process", side_effect=spawn) as move:
+                    self.pipeline.active_command_processes = [MagicMock(filename="Show/ep1")]
+                    folder = [_folder(ep1=10)]
+                    self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=folder, local=folder))
+                    move.assert_not_called()
                     if reason == "turned off":
                         self.config.validate.auto_validate = False
-                        self._cycle(validating=None)
+                        self._cycle()
                     else:
-                        self._cycle(remote=[SystemFile("Movie", 5)], validating=None)
+                        self._cycle(remote=[SystemFile("Movie", 5)])
                     move.assert_called_once_with("Show", self.pc)
