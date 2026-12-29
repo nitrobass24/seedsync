@@ -19,8 +19,9 @@ class WebhookNotifier(IModelListener):
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="WebhookNotifier")
         self._pending: set[Future[None]] = set()
         self._pending_lock = threading.Lock()
-        # Roots whose extraction ended while they were being validated: they go from
-        # Extracting to Validating, and the result only shows if the check errors
+        # Roots being validated whose extraction, if it ends meanwhile, hasn't been
+        # reported: its result only shows if the check errors. A quick extraction never
+        # shows as Extracting, so Downloaded ones count too.
         self._extraction_unreported: set[tuple[str | None, str]] = set()
 
     def file_added(self, file: ModelFile):
@@ -53,7 +54,7 @@ class WebhookNotifier(IModelListener):
         already reported in. Each retry does that."""
         key = (new_file.pair_id, new_file.full_path)
         if new_file.state == ModelFile.State.VALIDATING:
-            if old_file.state == ModelFile.State.EXTRACTING:
+            if old_file.state in (ModelFile.State.EXTRACTING, ModelFile.State.DOWNLOADED):
                 self._extraction_unreported.add(key)
             return False
         if old_file.state != ModelFile.State.VALIDATING:

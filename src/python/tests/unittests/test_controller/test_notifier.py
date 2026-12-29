@@ -290,6 +290,8 @@ class TestWebhookNotifierValidationErrors(unittest.TestCase):
                 errors = [S.VALIDATING, state] * 3
                 self.assertEqual([event], self._events(S.EXTRACTING, *errors))
                 self.assertEqual([event], self._events(S.EXTRACTING, state, *errors))
+                # Extracted too fast for Extracting to show
+                self.assertEqual(["download_complete", event], self._events(S.QUEUED, S.DOWNLOADED, *errors))
                 self.assertEqual([], self._events(state, *errors))
 
 
