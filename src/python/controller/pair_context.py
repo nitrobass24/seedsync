@@ -9,6 +9,7 @@ Extracted from controller.py as part of the controller decomposition
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from common import AppError, Config, Constants, Context
 from lftp import Lftp
@@ -54,6 +55,12 @@ class PairContext:
     # Nested names queued while staging is on, awaiting their staging->final
     # move once lftp no longer lists the job (see ModelUpdater._spawn_nested_moves)
     pending_nested_moves: set[str] = field(default_factory=set[str])
+    # Of those, the finished ones waiting to be carried out by their root's own
+    # move. Known complete, so losing the remote copy meanwhile doesn't leave
+    # them behind. Not persisted: after a restart they are part of the root.
+    nested_moving_with_root: set[str] = field(default_factory=set[str])
+    # When each job stopped running, until an active scan begun after that is in
+    jobs_ended_since_scan: dict[str, datetime] = field(default_factory=dict[str, datetime])
     # Every job in this cycle's lftp status; None when the status call failed
     lftp_job_names: set[str] | None = None
     # Nested names queued while staging is on whose download still sits in

@@ -69,6 +69,11 @@ class ModelBuilder:
         so its row's local side is the staging copy and not local_path's."""
         return name in self.__staged_nested_files
 
+    def has_active_root(self, name: str) -> bool:
+        """True if the last active scan found top-level `name`, so with staging on
+        its row's local side is the staging copy."""
+        return name in self.__active_files
+
     def set_local_files(self, local_files: list[SystemFile]):
         prev_local_files = self.__local_files
         self.__local_files = {file.name: file for file in local_files}
