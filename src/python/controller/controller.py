@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Set
 
 from common import AppProcess, Constants, Context, MultiprocessingLogger
 from lftp import Lftp
@@ -470,6 +470,12 @@ class Controller:
 
     def get_model_files_and_add_listener(self, listener: IModelListener):
         return self.__registry.get_files_and_add_listener(listener)
+
+    @property
+    def pending_validation_keys(self) -> Set[str]:
+        """Persist keys of the roots with a validation requested and no result yet.
+        Controller thread only."""
+        return self.__pipeline.pending_validation_keys
 
     def queue_command(self, command: Command):
         self.__pipeline.queue(command)

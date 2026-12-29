@@ -215,7 +215,10 @@ class ModelUpdater:
             self._handle_pending_completion(diff.new_file, pc)
 
     def _handle_requeued_file(self, diff: ModelDiff) -> None:
-        """Clear persist state when a file goes back to QUEUED/DOWNLOADING."""
+        """Clear persist state when a file goes back to QUEUED/DOWNLOADING.
+
+        Corrupt stays when no automatic check will replace it: the file would end
+        up Downloaded, and its remote copy be deleted, with nothing re-checked."""
         if diff.new_file is not None and diff.new_file.state in (
             ModelFile.State.QUEUED,
             ModelFile.State.DOWNLOADING,
@@ -223,22 +226,25 @@ class ModelUpdater:
             pkey = persist_key(diff.new_file.pair_id, diff.new_file.name)
             self._pipeline.moved_file_keys.discard(pkey)
             for names in self._persist.all_sets().values():
-                names.discard(pkey)
+                if names is not self._persist.corrupt_file_names or self._pipeline.auto_validate_enabled:
+                    names.discard(pkey)
             self._move_retry_counts.pop(pkey, None)
             self.sync_persist_to_all_builders()
 
     def _handle_downloaded_file(self, diff: ModelDiff, pc: PairContext | None) -> None:
         """Handle a newly downloaded file: persist, auto-validate, staging move."""
+        finished = {ModelFile.State.DOWNLOADED}
+        if not self._pipeline.auto_validate_enabled:
+            # Where a re-queued Corrupt file ends up (see _handle_requeued_file)
+            finished.add(ModelFile.State.CORRUPT)
         is_newly_downloaded = (
-            diff.change == ModelDiff.Change.ADDED
-            and diff.new_file is not None
-            and diff.new_file.state == ModelFile.State.DOWNLOADED
+            diff.change == ModelDiff.Change.ADDED and diff.new_file is not None and diff.new_file.state in finished
         ) or (
             diff.change == ModelDiff.Change.UPDATED
             and diff.new_file is not None
-            and diff.new_file.state == ModelFile.State.DOWNLOADED
+            and diff.new_file.state in finished
             and diff.old_file is not None
-            and diff.old_file.state != ModelFile.State.DOWNLOADED
+            and diff.old_file.state not in finished
         )
         if not is_newly_downloaded:
             return

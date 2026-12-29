@@ -108,6 +108,8 @@ class CommandPipeline:
 
         # The command queue
         self.command_queue: Queue[Command] = Queue()
+        # Those the last step() put back to retry, already logged
+        self._deferred: list[Command] = []
 
         # Keep track of active command processes (shared)
         self.active_command_processes: list[CommandProcessWrapper] = []
@@ -149,7 +151,8 @@ class CommandPipeline:
 
         while not self.command_queue.empty():
             command = self.command_queue.get()
-            self._logger.info(f"Received command {command.action!s} for file {command.filename}")
+            if command not in self._deferred:
+                self._logger.info(f"Received command {command.action!s} for file {command.filename}")
 
             pc = self._get_pair_context_for_command(command)
             if pc is None:
@@ -170,6 +173,7 @@ class CommandPipeline:
             for callback in command.callbacks:
                 callback.on_success()
 
+        self._deferred = deferred
         for cmd in deferred:
             self.command_queue.put(cmd)
 
@@ -198,6 +202,8 @@ class CommandPipeline:
         Action = Command.Action
         if command.action in (Action.EXTRACT, Action.VALIDATE) and file.parent is not None:
             _notify_failure(command, f"Nested {command.action.name} is not supported")
+            return False
+        if command.auto and command.action == Action.QUEUE and self._hold_queue(command, pc, deferred):
             return False
         handlers = {
             Action.QUEUE: lambda: self._handle_queue(command, file, pc, _notify_failure),
@@ -228,15 +234,9 @@ class CommandPipeline:
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
-        moving = self.find_overlapping_move(command.filename, pc)
-        if moving is not None:
-            _notify_failure(command, f"A staging move is in progress for '{moving}'")
-            return False
-        # The result would be recorded for the root, new files included (#881)
-        root = command.filename.split("/", 1)[0]
-        root_key = persist_key(pc.pair_id, root)
-        if root_key in self.pending_validation_keys:
-            _notify_failure(command, f"A validation is in progress for '{root}'")
+        blocked = self._queue_blocked_reason(command.filename, pc)
+        if blocked is not None:
+            _notify_failure(command, blocked)
             return False
         try:
             exclude = parse_exclude_patterns(self._context.config.general.exclude_patterns)
@@ -258,16 +258,50 @@ class CommandPipeline:
                 self.sync_persist_callback()
         # What the root holds is about to change, so its last check no longer counts.
         # Nested jobs have no requeue diff, and a quick job may never show one.
-        # Corrupt stays unless a new check will replace it: as Downloaded, the root's
-        # remote copy could be deleted.
+        self._drop_last_check(persist_key(pc.pair_id, command.filename.split("/", 1)[0]))
+        self._queued_this_step.append((pc.pair_id, file.full_path))
+        return True
+
+    @property
+    def auto_validate_enabled(self) -> bool:
+        return bool(self._context.config.validate.enabled and self._context.config.validate.auto_validate)
+
+    def _drop_last_check(self, root_key: str) -> None:
+        """Forget the result of the root's last validation. Corrupt stays unless
+        auto-validate will replace it: as Downloaded, the root's remote copy could
+        be deleted (#881)."""
         outdated = [self._persist.validated_file_names]
-        if self._context.config.validate.enabled and self._context.config.validate.auto_validate:
+        if self.auto_validate_enabled:
             outdated.append(self._persist.corrupt_file_names)
         if any(root_key in names for names in outdated):
             for names in outdated:
                 names.discard(root_key)
             self.sync_persist_callback()
-        self._queued_this_step.append((pc.pair_id, file.full_path))
+
+    def _queue_blocked_reason(self, name: str, pc: PairContext) -> str | None:
+        """Why `name` can't be queued until a staging move or a validation ends, or None."""
+        moving = self.find_overlapping_move(name, pc)
+        if moving is not None:
+            return f"A staging move is in progress for '{moving}'"
+        # The result would be recorded for the root, new files included (#881)
+        root = name.split("/", 1)[0]
+        if persist_key(pc.pair_id, root) in self.pending_validation_keys:
+            return f"A validation is in progress for '{root}'"
+        return None
+
+    def _hold_queue(self, command: Command, pc: PairContext, deferred: list[Command]) -> bool:
+        """Defer an AutoQueue Queue that is blocked for now. True if it was. A
+        validation can start the root's staging move, so both are waited out."""
+        blocked = self._queue_blocked_reason(command.filename, pc)
+        if blocked is None:
+            return False
+        # AutoQueue sends one each time the remote grows; one job covers them all
+        if not any(
+            (c.action, c.filename, c.pair_id) == (command.action, command.filename, command.pair_id) for c in deferred
+        ):
+            if command not in self._deferred:
+                self._logger.info(f"Holding queue of '{command.filename}': {blocked}")
+            deferred.append(command)
         return True
 
     def find_overlapping_move(self, name: str, pc: PairContext) -> str | None:
@@ -543,6 +577,9 @@ class CommandPipeline:
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
+        if command.recheck is not None and not command.recheck(file):
+            _notify_failure(command, f"Remote file '{command.filename}' is no longer ready for auto-delete")
+            return False
         process = DeleteRemoteProcess(
             remote_address=self._context.config.lftp.remote_address,  # type: ignore[arg-type]
             remote_username=self._context.config.lftp.remote_username,  # type: ignore[arg-type]
@@ -689,9 +726,7 @@ class CommandPipeline:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
         pkey = persist_key(pc.pair_id, file.name)
-        self._persist.validated_file_names.discard(pkey)
-        self._persist.corrupt_file_names.discard(pkey)
-        self.sync_persist_callback()
+        self._drop_last_check(pkey)
         req = ValidateRequest(
             name=file.name,
             is_dir=file.is_dir,

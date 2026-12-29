@@ -1779,6 +1779,19 @@ class TestAutoQueue(unittest.TestCase):
                 self.context.config.validate.auto_validate = auto_validate
                 # noinspection PyTypeChecker
                 auto_queue = AutoQueue(self.context, self.persist, self.controller)
-                # A manual validation afterwards doesn't send a second delete
+                # A manual check that passes sends it again, if the remote copy is still there
                 states = [S.DOWNLOADED, S.VALIDATING, S.VALIDATED]
-                self.assertEqual([S.DOWNLOADED], self._delete_states(auto_queue, states))
+                self.assertEqual([S.DOWNLOADED, S.VALIDATED], self._delete_states(auto_queue, states))
+                self.assertEqual([], self._delete_states(auto_queue, [S.VALIDATING, S.CORRUPT]))
+
+    def test_auto_validate_off_deletes_remote_of_an_initial_validated_file(self):
+        """Its delete may have been held back while auto-validate was still on"""
+        self._make_validating_auto_queue()
+        self.context.config.validate.auto_validate = False
+        for remote_size, expected in ((100, 1), (None, 0)):
+            with self.subTest(remote_size=remote_size):
+                self.controller.queue_command.reset_mock()
+                self.initial_model = [self._make_file(ModelFile.State.VALIDATED, remote_size=remote_size)]
+                # noinspection PyTypeChecker
+                AutoQueue(self.context, self.persist, self.controller).process()
+                self.assertEqual(expected, self.controller.queue_command.call_count)

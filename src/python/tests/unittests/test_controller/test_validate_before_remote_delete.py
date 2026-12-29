@@ -21,6 +21,7 @@ from controller.validate.validate_process import (
     ValidateStatus,
     ValidateStatusResult,
 )
+from lftp import LftpJobStatus
 from model import Model, ModelFile
 from system import SystemFile
 
@@ -42,12 +43,12 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
     def setUp(self):
         self._build()
 
-    def _build(self, *, auto_validate: bool = True):
+    def _build(self, *, auto_validate: bool = True, auto_queue: bool = False):
         self.config = Config()
         self.config.general.exclude_patterns = ""
         self.config.controller.use_staging = False
         self.config.controller.enable_nested_navigation = True
-        self.config.autoqueue.enabled = False
+        self.config.autoqueue.enabled = auto_queue
         self.config.autoqueue.patterns_only = False
         self.config.autoqueue.auto_extract = False
         self.config.autoqueue.auto_delete_remote = True
@@ -112,15 +113,17 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         controller = MagicMock()
         controller.get_model_files.side_effect = self.registry.get_files
         controller.get_model_files_and_add_listener.side_effect = self.registry.get_files_and_add_listener
+        controller.pending_validation_keys = self.pipeline.pending_validation_keys
         self.queue_command = controller.queue_command
         self.auto_queue = AutoQueue(context, AutoQueuePersist(), controller)
 
-    def _cycle(self, *, remote=None, local=None, validating=False, passed=False, failed=None):
+    def _cycle(self, *, remote=None, local=None, job=None, validating=False, passed=False, failed=None):
         """One update + auto-queue cycle. Returns (root state, validation queued, remote delete sent)."""
         now = datetime.now()
         for process, files in ((self.pc.remote_scan_process, remote), (self.pc.local_scan_process, local)):
             process.pop_latest_result.return_value = files and ScannerResult(timestamp=now, files=files)
-        self.pc.lftp.status.return_value = []
+        jobs = [LftpJobStatus(1, LftpJobStatus.Type.MIRROR, job, "Show", "")] if job else []
+        self.pc.lftp.status.return_value = jobs
         statuses = [ValidateStatus("Show", True, ValidateStatus.State.VALIDATING)] if validating else []
         self.validate.worker.pop_latest_statuses.return_value = ValidateStatusResult(now, statuses)
         self.validate.pop_completed.return_value = [ValidateCompletedResult(now, "Show", True)] if passed else []
@@ -139,6 +142,24 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.pipeline.queue(command)
         self.pipeline.step()
         return callback
+
+    def _run_auto_commands(self):
+        """Run what AutoQueue sent in the last cycle, and whatever is still deferred.
+        Returns whether a remote delete was started."""
+        for call in self.queue_command.call_args_list:
+            self.pipeline.queue(call[0][0])
+        self.queue_command.reset_mock()
+        with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
+            self.pipeline.step()
+        return delete_process.return_value.start.called
+
+    def _validated_then_auto_validate_off(self, **result):
+        """Finish a check with `result`, then turn auto-validate off"""
+        self._build()
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        self._cycle(**result)
+        self.config.validate.auto_validate = False
 
     @staticmethod
     def _error(mismatch=False):
@@ -267,3 +288,111 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 with patch.object(self.pipeline, "spawn_deferred_move", side_effect=record):
                     self._cycle(remote=[_folder(ep1=grown)], **result)
                 self.assertEqual([grown], sizes)
+
+    def test_manual_validate_holds_the_delete_until_it_passes(self):
+        """With auto-validate off too: clearing the old result must not release the remote copy"""
+        for result, while_waiting in (
+            ({"failed": self._error(mismatch=True)}, S.CORRUPT),
+            ({"passed": True}, S.DOWNLOADED),
+        ):
+            with self.subTest(result=result):
+                self._validated_then_auto_validate_off(**result)
+                self._command(Action.VALIDATE, "Show").on_success.assert_called_once_with()
+                self.assertEqual((while_waiting, False, False), self._cycle())
+                self.assertEqual((S.VALIDATING, False, False), self._cycle(validating=True))
+                self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
+                self.assertTrue(self._run_auto_commands())
+
+    def test_manual_validate_of_a_corrupt_folder_that_errors_keeps_it_corrupt(self):
+        self._validated_then_auto_validate_off(failed=self._error(mismatch=True))
+        self._command(Action.VALIDATE, "Show")
+        self._cycle(validating=True)
+        self.assertEqual((S.CORRUPT, False, False), self._cycle(failed=self._error()))
+
+    def test_requeued_corrupt_folder_stays_corrupt_with_auto_validate_off(self):
+        """lftp may skip the bad file, so the job ending doesn't make the folder good"""
+        self._validated_then_auto_validate_off(failed=self._error(mismatch=True))
+        self._command(Action.QUEUE, "Show").on_success.assert_called_once_with()
+        # The job shows as usual while it runs
+        self.assertEqual((S.QUEUED, False, False), self._cycle(job=LftpJobStatus.State.QUEUED))
+        self.assertEqual((S.DOWNLOADING, False, False), self._cycle(job=LftpJobStatus.State.RUNNING))
+        with patch.object(self.updater, "_apply_umask_modes_async") as apply_umask:
+            self.assertEqual((S.CORRUPT, False, False), self._cycle())
+        apply_umask.assert_called_once_with("Show", self.pc)  # still handled as a finished download
+
+        self._command(Action.VALIDATE, "Show")
+        self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
+
+    def test_check_that_passes_after_auto_validate_is_turned_off_releases_the_delete(self):
+        folder = [_folder(ep1=10)]
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle(remote=folder, local=folder))
+        self.config.validate.auto_validate = False
+        self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
+        self.assertTrue(self._run_auto_commands())
+
+    def _defer_auto_delete(self, *, auto_validate: bool):
+        """An auto-delete is sent for the complete folder, and held by the process cap"""
+        self._build(auto_validate=auto_validate)
+        folder = [_folder(ep1=10)]
+        sent = self._cycle(remote=folder, local=folder)[2]
+        if auto_validate:
+            sent = self._cycle(passed=True)[2]
+        self.assertTrue(sent)
+        self.pipeline.active_command_processes.extend([MagicMock()] * Controller.MAX_CONCURRENT_COMMAND_PROCESSES)
+        self.assertFalse(self._run_auto_commands())
+        self.pipeline.active_command_processes.clear()
+
+    def test_deferred_auto_delete_is_dropped_when_the_folder_gained_a_file(self):
+        for auto_validate in (True, False):
+            with self.subTest(auto_validate=auto_validate):
+                self._defer_auto_delete(auto_validate=auto_validate)
+                self.assertEqual((S.DEFAULT, False, False), self._cycle(remote=[_folder(ep1=10, ep2=20)]))
+                self.assertFalse(self._run_auto_commands())
+                self.assertTrue(self.pipeline.command_queue.empty())
+
+    def test_deferred_auto_delete_is_dropped_when_a_check_was_requested(self):
+        self._defer_auto_delete(auto_validate=False)
+        with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
+            # The deferred delete is still ahead of it in the queue
+            self.pipeline.active_command_processes.extend([MagicMock()] * Controller.MAX_CONCURRENT_COMMAND_PROCESSES)
+            self._command(Action.VALIDATE, "Show").on_success.assert_called_once_with()
+            self.pipeline.active_command_processes.clear()
+            self.pipeline.step()
+        delete_process.assert_not_called()
+
+    def test_deferred_auto_delete_still_runs_when_nothing_changed(self):
+        for auto_validate in (True, False):
+            with self.subTest(auto_validate=auto_validate):
+                self._defer_auto_delete(auto_validate=auto_validate)
+                self._cycle()
+                self.assertTrue(self._run_auto_commands())
+
+    def test_manual_remote_delete_is_not_rechecked(self):
+        self._cycle(remote=[_folder(ep1=10, ep2=20)], local=[_folder(ep1=10)])
+        with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
+            self._command(Action.DELETE_REMOTE, "Show").on_success.assert_called_once_with()
+        delete_process.return_value.start.assert_called_once_with()
+
+    def test_auto_queue_waits_for_the_roots_validation(self):
+        self._build(auto_queue=True)
+        self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10)])
+        # Grows twice while the check waits its turn: AutoQueue sends a Queue each time
+        for grown in (_folder(ep1=10, ep2=20), _folder(ep1=10, ep2=20, ep3=30)):
+            self.assertEqual((S.DEFAULT, False, False), self._cycle(remote=[grown]))
+            self.queue_command.assert_called_once()
+            self._run_auto_commands()
+        self._command(Action.QUEUE, "Show").on_failure.assert_called_once_with("A validation is in progress for 'Show'")
+        self.pc.lftp.queue.assert_not_called()
+        holding = [c for c in self.logger.info.call_args_list if c[0][0].startswith("Holding queue")]
+        self.assertEqual(1, len(holding))
+
+        # With staging on, the result starts the root's move
+        self._cycle(passed=True)
+        self.pipeline.active_move_processes.append(MagicMock(pair_id=None, file_name="Show"))
+        self._run_auto_commands()
+        self.pc.lftp.queue.assert_not_called()
+
+        self.pipeline.active_move_processes.clear()
+        self._run_auto_commands()
+        self.pc.lftp.queue.assert_called_once_with("Show", True, exclude_patterns=[])
+        self.assertTrue(self.pipeline.command_queue.empty())
