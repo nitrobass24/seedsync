@@ -13,6 +13,7 @@ import logging
 import os
 from collections import deque
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from queue import Queue
 
 from common import Constants, Context, MultiprocessingLogger, UnrecoverableError
@@ -576,8 +577,12 @@ class CommandPipeline:
         touched_staging = delete_path != pc.local_path or staged_nested_path is not None
 
         def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
+            # Noted first, so the forced scans count as begun after it
+            root, ended = command.filename.split("/", 1)[0], datetime.now()
+            _pc.deleted_since_local_scan[root] = ended
             _pc.local_scan_process.force_scan()
             if touched_staging:
+                _pc.deleted_since_active_scan[root] = ended
                 _pc.active_scan_process.force_scan()
                 self.sweep_staged_nested(_pc)
 
@@ -596,8 +601,13 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the DELETE_REMOTE action. Returns True on success, False on failure/deferred."""
-        if command.auto and pc.lftp_job_names is None:
+        if command.auto and (
             # The file may be downloading again; the model can't show it until lftp answers
+            pc.lftp_job_names is None
+            # Its local copy is being deleted, or was and the model doesn't show it yet
+            or self.has_active_command(command.filename)
+            or command.filename in pc.deleted_since_local_scan.keys() | pc.deleted_since_active_scan.keys()
+        ):
             deferred.append(command)
             return False
         if len(self.active_command_processes) >= MAX_CONCURRENT_COMMAND_PROCESSES:
@@ -811,6 +821,11 @@ class CommandPipeline:
             self._validate_process.validate(req)
             self.validation_requested(pkey)
         return True
+
+    def has_active_command(self, root: str) -> bool:
+        """True while a delete or cleanup of `root`, or of something in it, runs. They don't
+        record their pair: another pair's root of the same name counts too."""
+        return any(cp.filename.split("/", 1)[0] == root for cp in self.active_command_processes)
 
     def cleanup(self):
         """

@@ -662,11 +662,11 @@ class ModelUpdater:
             pc.model_builder.set_remote_files(remote_files)
         if latest_local_scan is not None and not latest_local_scan.failed:
             pc.model_builder.set_local_files(latest_local_scan.files)
+            self._forget_scanned(pc.deleted_since_local_scan, latest_local_scan)
         if latest_active_scan is not None:
             pc.model_builder.set_active_files(latest_active_scan.files)
-            for name, ended in list(pc.jobs_ended_since_scan.items()):
-                if ended <= latest_active_scan.timestamp:
-                    del pc.jobs_ended_since_scan[name]
+            self._forget_scanned(pc.jobs_ended_since_scan, latest_active_scan)
+            self._forget_scanned(pc.deleted_since_active_scan, latest_active_scan)
             if not latest_active_scan.failed:
                 pc.active_scan_received = True
         if lftp_statuses is not None:
@@ -677,6 +677,13 @@ class ModelUpdater:
         if latest_validate_statuses is not None:
             pair_validate_statuses = [s for s in latest_validate_statuses.statuses if s.pair_id == pc.pair_id]
             pc.model_builder.set_validate_statuses(pair_validate_statuses)
+
+    @staticmethod
+    def _forget_scanned(ended_at: dict[str, datetime], scan: ScannerResult) -> None:
+        """Remove the names whose job or delete ended before `scan` began."""
+        for name, ended in list(ended_at.items()):
+            if ended <= scan.timestamp:
+                del ended_at[name]
 
     def _detect_lftp_completions(self, pc: PairContext, lftp_statuses: list[LftpJobStatus] | None) -> None:
         """Detect LFTP download completions and update persist/pending state."""

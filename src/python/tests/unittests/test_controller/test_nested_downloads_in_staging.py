@@ -649,6 +649,22 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
                 self.assertEqual(S.CORRUPT, self.state())
                 self.assert_all_moved()
 
+    def test_auto_delete_waits_for_the_scan_of_staging_after_a_local_delete(self):
+        """The local scan doesn't cover staging, so it can't show that the root is gone"""
+        self._root_waiting_behind_another_check()
+        before = self.scan_staging()
+        self.pipeline.queue(Command(Action.DELETE_LOCAL, "Top", PAIR))
+        self.cycle(2, staging_scan=before)
+        self.assertEqual(set(), self.files(self.staging))
+        self.assertEqual(S.DOWNLOADED, self.state())
+        downloaded = Command(Action.DELETE_REMOTE, "Top", PAIR, auto=True, recheck=lambda f: f.state == S.DOWNLOADED)
+        self.pipeline.queue(downloaded)
+        with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
+            self.cycle(staging_scan=before)
+            self.cycle(2)
+        delete_process.assert_not_called()
+        self.assertTrue(self.pipeline.command_queue.empty())
+
     def test_root_move_is_not_due_for_a_corrupt_root_whose_check_errored(self):
         """Nothing requests that check again, so a nested download must not wait for it"""
         self._root_waiting_behind_another_check()

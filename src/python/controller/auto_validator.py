@@ -107,9 +107,7 @@ class AutoValidator:
         apart = set[str]() if pc.model_builder.has_active_root(name) else pc.staged_nested - pc.nested_moving_with_root
         if any(nested.startswith(name + "/") for nested in pc.lftp_job_names | apart):
             return True
-        # Deletes and cleanups. They don't record their pair; another pair's root of the
-        # same name just waits too.
-        if any(cp.filename.split("/", 1)[0] == name for cp in self._pipeline.active_command_processes):
+        if self._pipeline.has_active_command(name):
             return True
         cfg = self._context.config.controller
         return bool(cfg.use_staging and cfg.staging_path) and (

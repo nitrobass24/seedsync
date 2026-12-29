@@ -61,6 +61,10 @@ class PairContext:
     nested_moving_with_root: set[str] = field(default_factory=set[str])
     # When each job stopped running, until an active scan begun after that is in
     jobs_ended_since_scan: dict[str, datetime] = field(default_factory=dict[str, datetime])
+    # When the Delete Local of each root ended, until a scan begun after that is in:
+    # the local scan, and the active one too if it deleted from staging
+    deleted_since_local_scan: dict[str, datetime] = field(default_factory=dict[str, datetime])
+    deleted_since_active_scan: dict[str, datetime] = field(default_factory=dict[str, datetime])
     # Every job in this cycle's lftp status; None when the status call failed
     lftp_job_names: set[str] | None = None
     # Nested names queued while staging is on whose download still sits in

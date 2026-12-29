@@ -384,6 +384,63 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 self._cycle(job=LftpJobStatus.State.RUNNING if running else None)
                 self.assertEqual(not running, self._run_auto_commands())
 
+    def _start_local_delete(self, name: str) -> MagicMock:
+        with patch("controller.command_pipeline.DeleteLocalProcess") as delete_process:
+            self._command(Action.DELETE_LOCAL, name).on_success.assert_called_once_with()
+        return delete_process.return_value
+
+    def _assert_no_delete_until_scanned(self, process: MagicMock):
+        """No remote delete while the local one runs, nor before a scan shows its effect"""
+        self.assertFalse(self._run_auto_commands())
+        process.is_alive.return_value = False
+        self.pipeline.cleanup()
+        self.assertFalse(self._run_auto_commands())
+        earlier = MagicMock(**{"now.return_value": datetime(2000, 1, 1)})
+        with patch(f"{__name__}.datetime", earlier):  # a scan that began before the delete ended
+            self._cycle(local=[_folder(ep1=10)])
+        self.assertFalse(self._run_auto_commands())
+        self.assertEqual(S.DEFAULT, self._cycle(local=[SystemFile("Other", 1)])[0])
+        self.assertFalse(self._run_auto_commands())
+        self.assertTrue(self.pipeline.command_queue.empty())
+
+    def test_check_that_passes_during_a_local_delete_does_not_release_the_remote_copy(self):
+        for deleted in ("Show", "Show/ep1"):
+            with self.subTest(deleted=deleted):
+                self._build()
+                self._start()
+                process = self._start_local_delete(deleted)
+                self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
+                self._assert_no_delete_until_scanned(process)
+
+    def test_held_auto_delete_does_not_follow_a_local_delete(self):
+        self._defer_auto_delete(auto_validate=False)
+        self.pc.lftp.status.side_effect = LftpError("timed out")
+        self._cycle()
+        process = self._start_local_delete("Show")
+        self.pc.lftp.status.side_effect = None
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle())
+        self._assert_no_delete_until_scanned(process)
+
+    def test_auto_delete_runs_after_a_local_delete_that_failed(self):
+        self._build()
+        self._start()
+        process = self._start_local_delete("Show")
+        self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
+        self.assertFalse(self._run_auto_commands())
+        process.is_alive.return_value = False
+        self.pipeline.cleanup()
+        self._cycle(local=[_folder(ep1=10)])
+        self.assertTrue(self._run_auto_commands())
+
+    def test_manual_remote_delete_does_not_wait_for_a_local_delete(self):
+        self._defer_auto_delete(auto_validate=False)
+        self.pipeline.command_queue.get()
+        self._start_local_delete("Show")
+        self.pc.lftp_job_names = None
+        with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
+            self._command(Action.DELETE_REMOTE, "Show").on_success.assert_called_once_with()
+        delete_process.return_value.start.assert_called_once_with()
+
     def test_lost_check_holds_the_delete_while_the_lftp_status_is_unknown(self):
         """The validate worker died, but its files aren't released before lftp answers"""
         self._build(auto_validate=False)
