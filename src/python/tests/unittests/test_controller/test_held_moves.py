@@ -13,6 +13,7 @@ from controller.command_pipeline import CommandPipeline
 from controller.commands import Command
 from controller.controller_persist import ControllerPersist
 from controller.delete import CleanupLocalProcess, DeleteLocalProcess
+from controller.extract import ExtractStatus, ExtractStatusResult
 from controller.model_builder import ModelBuilder
 from controller.model_registry import ModelRegistry
 from controller.model_updater import ModelUpdater
@@ -340,6 +341,29 @@ class TestHeldMoves(unittest.TestCase):
         self._cycle()
         self.assertIsNone(self.updater._registry.get_file("Show", pair_id="pair-1").local_size)
         self.assertEqual([], self.pipeline.active_move_processes)
+
+    def test_move_waits_for_an_extraction_started_during_the_hold(self):
+        self.context.config.validate.auto_validate = False
+        self.context.config.autoqueue.auto_extract = True
+        self._start_cleanup()
+        self._command(Command.Action.VALIDATE, "Show")
+        self._cycle()
+        self._cycle(error=True)
+        self.assertEqual({"Show"}, self.pc.held_moves)
+
+        self._command(Command.Action.EXTRACT, "Show")
+        extracting = ExtractStatus("Show", True, ExtractStatus.State.EXTRACTING, "pair-1")
+        latest = self.extract_process.worker.pop_latest_statuses
+        latest.return_value = ExtractStatusResult(datetime.now(), [extracting])
+        self._finish()
+        self._cycle()
+        self._assert_state(ModelFile.State.EXTRACTING)
+        self._assert_still_staged()
+
+        latest.return_value = ExtractStatusResult(datetime.now(), [])
+        self._cycle()
+
+        self._assert_moved()
 
     def test_requeue_drops_the_hold(self):
         self.context.config.validate.auto_validate = False

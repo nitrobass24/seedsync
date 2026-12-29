@@ -321,6 +321,7 @@ class ModelUpdater:
                 if (
                     self._pipeline.local_delete_overlaps(name, pc)
                     or self._pipeline.find_overlapping_move(name, pc) is not None
+                    or name in pc.active_extracting_file_names
                     # Validation ending starts the move
                     or persist_key(pc.pair_id, name) in self._pipeline.pending_validation_keys
                 ):
