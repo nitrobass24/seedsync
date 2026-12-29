@@ -892,9 +892,11 @@ class CommandPipeline:
         Unfinished nested downloads under file_name stay in staging.
 
         Held while a local delete or cleanup overlaps file_name, and started by
-        ModelUpdater._resume_deferred_post_downloads after it. That covers root
-        names only; callers moving a nested name check local_delete_overlaps first.
+        ModelUpdater._resume_held_moves after it. Callers moving a nested name or
+        retrying a failed move keep their own record, and check
+        local_delete_overlaps first.
         """
+        pc.held_moves.discard(file_name)  # added back below if it must still wait
         pair_id = pc.pair_id
         move_key = persist_key(pair_id, file_name)
         if move_key in self.moved_file_keys:
@@ -916,7 +918,7 @@ class CommandPipeline:
 
         if self.local_delete_overlaps(file_name, pc):
             self._logger.info(f"Holding move for {file_name}: a local delete or cleanup is running on it")
-            pc.deferred_post_download.add(file_name)
+            pc.held_moves.add(file_name)
             return False
 
         process = MoveProcess(

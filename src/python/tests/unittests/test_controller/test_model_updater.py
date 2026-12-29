@@ -1433,7 +1433,7 @@ class TestMovesWaitForLocalDeletes(unittest.TestCase):
         pc.local_path = os.path.join(self.root, "local", pair_id)
         pc.effective_local_path = os.path.join(self.root, "staging", pair_id)
         pc.pending_completion = {"Show"}
-        pc.deferred_post_download = set()
+        pc.held_moves = set()
         pc.pending_nested_moves = set()
         pc.staged_nested = set()
         pc.lftp_job_names = set()
@@ -1500,15 +1500,15 @@ class TestMovesWaitForLocalDeletes(unittest.TestCase):
                     self._run_command(action, target)
 
                     spawn()
-                    self.updater._resume_deferred_post_downloads()
+                    self.updater._resume_held_moves()
                     self.MoveProcess.assert_not_called()
 
                     self._finish_commands()
                     self._show(state)
-                    self.updater._resume_deferred_post_downloads()
+                    self.updater._resume_held_moves()
                     self.MoveProcess.assert_called_once()
                     self.assertEqual("Show", self.MoveProcess.call_args.kwargs["file_name"])
-                    self.assertEqual(set(), self.pc.deferred_post_download)
+                    self.assertEqual(set(), self.pc.held_moves)
                     self.assertEqual(set(), self.pc.pending_completion)
 
     def test_held_root_stays_in_the_active_scan(self):
@@ -1596,12 +1596,12 @@ class TestMovesWaitForLocalDeletes(unittest.TestCase):
             self._show()  # the model hasn't seen the delete yet
             self.updater._spawn_nested_moves(self.pc)
             self.updater._retry_failed_moves()
-            self.updater._resume_deferred_post_downloads()
+            self.updater._resume_held_moves()
 
         self.MoveProcess.assert_not_called()
         self.assertEqual(set(), self.persist.move_failed_file_names)
         self.assertEqual(set(), self.pc.pending_nested_moves)
-        self.assertEqual(set(), self.pc.deferred_post_download)
+        self.assertEqual(set(), self.pc.held_moves)
 
 
 def _bare_updater(pc, context, persist=None, pipeline=None, registry=None):

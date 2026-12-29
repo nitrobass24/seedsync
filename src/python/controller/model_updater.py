@@ -136,6 +136,7 @@ class ModelUpdater:
         self._process_validation_results(latest_validated_results, latest_failed_validations)
         self._retry_failed_moves()
         self._resume_deferred_post_downloads()
+        self._resume_held_moves()
         self._update_controller_status()
 
     def _process_extraction_completions(self, latest_extracted_results: list[ExtractCompletedResult]) -> None:
@@ -202,11 +203,11 @@ class ModelUpdater:
             assert diff_file is not None
             pc = self._pipeline.get_pair_context_for_file(diff_file)
 
-            self._handle_requeued_file(diff)
+            self._handle_requeued_file(diff, pc)
             self._handle_downloaded_file(diff, pc)
             self._handle_pending_completion(diff.new_file, pc)
 
-    def _handle_requeued_file(self, diff: ModelDiff) -> None:
+    def _handle_requeued_file(self, diff: ModelDiff, pc: PairContext | None) -> None:
         """Clear persist state when a file goes back to QUEUED/DOWNLOADING."""
         if diff.new_file is not None and diff.new_file.state in (
             ModelFile.State.QUEUED,
@@ -214,6 +215,8 @@ class ModelUpdater:
         ):
             pkey = persist_key(diff.new_file.pair_id, diff.new_file.name)
             self._pipeline.moved_file_keys.discard(pkey)
+            if pc is not None:
+                pc.held_moves.discard(diff.new_file.name)
             for names in self._persist.all_sets().values():
                 names.discard(pkey)
             self._move_retry_counts.pop(pkey, None)
@@ -294,26 +297,40 @@ class ModelUpdater:
                 self._pipeline.spawn_move_process(file.name, pc)
 
     def _resume_deferred_post_downloads(self) -> None:
-        """Start the held step of each root no move, local delete or cleanup
-        overlaps any more."""
+        """Start the post-download step of each held root no move overlaps any more."""
         for pc in self._pair_contexts:
             for name in list(pc.deferred_post_download):
-                if self._pipeline.find_overlapping_move(name, pc) is not None or self._pipeline.local_delete_overlaps(
-                    name, pc
-                ):
+                if self._pipeline.find_overlapping_move(name, pc) is not None:
                     continue
                 pc.deferred_post_download.discard(name)
                 try:
                     file = self._registry.get_file(name, pair_id=pc.pair_id)
                 except ModelError:
                     continue
+                # Otherwise its state moved on; a later Downloaded diff starts it afresh
                 if file.state == ModelFile.State.DOWNLOADED:
                     self._start_post_download(file, pc)
-                elif file.state in _SETTLED_STATES:
-                    # Its extraction/validation is done; only the move was held
-                    self._pipeline.spawn_move_process(name, pc)
-                # Otherwise its state moved on; a later Downloaded diff starts it afresh.
-                # A move started here may bring no diff to drop the pending name on.
+
+    def _resume_held_moves(self) -> None:
+        """Start each move held behind a local delete or cleanup that is done.
+
+        The move was already due when it was held, so the row's state doesn't
+        matter: a partial delete can leave the root incomplete."""
+        for pc in self._pair_contexts:
+            for name in list(pc.held_moves):
+                if (
+                    self._pipeline.local_delete_overlaps(name, pc)
+                    or self._pipeline.find_overlapping_move(name, pc) is not None
+                    # Validation ending starts the move
+                    or persist_key(pc.pair_id, name) in self._pipeline.pending_validation_keys
+                ):
+                    continue
+                self._pipeline.spawn_move_process(name, pc)
+                try:
+                    file = self._registry.get_file(name, pair_id=pc.pair_id)
+                except ModelError:
+                    continue
+                # The move may bring no diff to drop the pending name on
                 self._handle_pending_completion(file, pc)
 
     def _recheck_pending_completion(self, pc: PairContext) -> None:
@@ -378,9 +395,9 @@ class ModelUpdater:
                 # Done with extract/validate but never moved: a restart cut its
                 # move short. In-session, that move is already spawned by now.
                 self._pipeline.spawn_move_process(file.name, pc)
-                if file.name in pc.deferred_post_download:
-                    # Held: the active scan must keep seeing it in staging
-                    return
+            if file.name in pc.held_moves:
+                # The active scan must keep seeing it in staging
+                return
             if move_key in self._pipeline.moved_file_keys or file.state in _SETTLED_STATES:
                 pc.pending_completion.discard(file.name)
         elif file.state == ModelFile.State.DOWNLOADED or file.state in _SETTLED_STATES:
