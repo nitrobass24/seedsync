@@ -64,11 +64,12 @@ def restore_staged_nested(persist: ControllerPersist, pair_id: str | None, stagi
 
 
 def holds_top_level_download(staging_dir: str, name: str, staged_nested: set[str]) -> bool:
-    """False if staging_dir/name exists only to hold nested downloads: it has
-    some of staged_nested under it, and no file outside them."""
-    nested = tuple(path for path in staged_nested if path.startswith(name + "/"))
-    if not nested:
+    """False if staging_dir/name is a dir with no file in it, other than those of
+    the nested downloads in staged_nested: left empty by a delete or a move, or
+    there only to hold nested downloads."""
+    if not os.path.isdir(os.path.join(staging_dir, name)):
         return True
+    nested = tuple(path for path in staged_nested if path.startswith(name + "/"))
     suffix = Constants.LFTP_TEMP_FILE_SUFFIX
     for dirpath, _, filenames in os.walk(os.path.join(staging_dir, name)):
         for filename in filenames:
@@ -79,6 +80,27 @@ def holds_top_level_download(staging_dir: str, name: str, staged_nested: set[str
             if not any(path == other or path.startswith(other + "/") for other in nested):
                 return True
     return False
+
+
+def hides_local_files(staged_root: str, local_root: str) -> bool:
+    """True if local_root has a file that staged_root lacks, or has only in part:
+    scanning the staging copy in its place would hide it. A link counts as
+    one, and so does a file or dir that can't be examined: this must not stop startup."""
+    errors: list[OSError] = []
+    for dirpath, dirnames, filenames in os.walk(local_root, onerror=errors.append):
+        if any(os.path.islink(os.path.join(dirpath, name)) for name in [*dirnames, *filenames]):
+            return True
+        for filename in filenames:
+            path = os.path.join(dirpath, filename)
+            staged = os.path.join(staged_root, os.path.relpath(path, local_root))
+            status = staged + Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status"
+            try:
+                if os.path.exists(status) or os.path.getsize(staged) < os.path.getsize(path):
+                    return True
+            except OSError:  # not in staging, or can't be examined
+                return True
+    # A missing dir, such as local_root itself, has nothing to hide
+    return any(not isinstance(error, FileNotFoundError) for error in errors)
 
 
 class Controller:
@@ -272,14 +294,17 @@ class Controller:
         if effective_local_path != local_path:
             staged_nested = restore_staged_nested(self.__persist, pair_id, effective_local_path)
             # A top-level name holding nested downloads is scanned through them
-            # when it is there only for them, or is in local_path too: its staging
-            # copy would stand in for the local_path one and hide the files there.
+            # when it is there only for them, or lacks files it has in local_path:
+            # its staging copy would stand in for the local_path one and hide those.
             nested_roots = {path.split("/", 1)[0] for path in staged_nested}
             left_in_staging = {
                 name
                 for name in staged_top_level_names(effective_local_path)
                 if holds_top_level_download(effective_local_path, name, staged_nested)
-                and not (name in nested_roots and os.path.exists(os.path.join(local_path, name)))
+                and not (
+                    name in nested_roots
+                    and hides_local_files(os.path.join(effective_local_path, name), os.path.join(local_path, name))
+                )
             }
         active_scanner = ActiveScanner(
             effective_local_path,
