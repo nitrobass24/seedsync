@@ -636,12 +636,16 @@ class CommandPipeline:
         """Why cleanup of `file` must be rejected right now, or None.
 
         Blocked while a job inside or above the folder is active (an
-        in-flight download's partial files look local-only), and while the
-        remote listing can't be trusted.
+        in-flight download's partial files look local-only), while a staging
+        move overlaps it (both would change the same tree), and while the remote
+        listing can't be trusted.
         """
         conflict = self._job_conflict(file, pc)
         if conflict is not None:
             return conflict
+        moving = self.find_overlapping_move(command.filename, pc)
+        if moving is not None:
+            return f"A staging move is in progress for '{moving}'"
         remote_failure_reason = _remote_listing_failure_reason(pc, file)
         if remote_failure_reason is not None:
             return f"Cannot clean up '{command.filename}': {remote_failure_reason}"
@@ -938,19 +942,14 @@ class CommandPipeline:
 
     def _sweep_staged_nested(self, pc: PairContext) -> None:
         """Forget staged nested downloads that are no longer pending and no
-        longer in staging (moved, deleted, or carried along by an ancestor's move),
-        and remove the staging dirs they leave empty: an empty staging/<parent>
-        would pass for the parent's local copy in _local_copy_dirs."""
-        staging = self._pair_staging_dir(pc)
+        longer in staging (moved, deleted, or carried along by an ancestor's move)."""
         # A name still pending stays: a queued job has nothing in staging yet
         gone = [
             name
             for name in pc.staged_nested
-            if staging is None or (name not in pc.pending_nested_moves and not self.in_staging(name, pc))
+            if self._pair_staging_dir(pc) is None
+            or (name not in pc.pending_nested_moves and not self.in_staging(name, pc))
         ]
-        if staging is not None:
-            for name in gone:
-                prune_empty_staging_parents(staging, name, pc.pending_nested_moves)
         pc.staged_nested.difference_update(gone)
         self._persist.staged_nested_file_names.difference_update(persist_key(pc.pair_id, name) for name in gone)
 

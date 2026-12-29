@@ -1319,18 +1319,22 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         pc.local_scan_process.force_scan.assert_called_once()
         pc.active_scan_process.force_scan.assert_called_once()
 
-    def test_sweep_after_a_staged_nested_download_is_gone_leaves_no_empty_staging_dir(self):
-        """An empty staging/Top would pass for Top's local copy, and the next
-        delete or cleanup of Top would miss the real one at local_path."""
-        pipeline, pc, _top, local_path, staging = (
+    @patch("controller.command_pipeline.CleanupLocalProcess")
+    def test_handle_cleanup_local_rejects_folder_with_an_overlapping_staging_move(self, mock_cleanup_cls):
+        pipeline, pc, top, _local_path, _staging = (
             self._pipeline_with_top_at_local_path_and_a_nested_partial_in_staging()
         )
-        os.rmdir(os.path.join(staging, "Top", "Sub"))
+        stray = ModelFile("stray.txt", False)
+        stray.local_size = 5
+        top.add_child(stray)
+        pipeline.active_move_processes = [MagicMock(pair_id="pair-1", file_name="Top/Sub/big.bin")]
+        command = Command(Command.Action.CLEANUP_LOCAL, "Top", pair_id="pair-1")
+        calls, notify = self._make_notify()
 
-        pipeline._sweep_staged_nested(pc)
+        self.assertFalse(pipeline._handle_cleanup_local(command, top, pc, [], notify))
 
-        self.assertEqual(set(), pc.staged_nested)
-        self.assertEqual((local_path, None), pipeline._local_copy_dirs("Top", pc))
+        self.assertEqual(["A staging move is in progress for 'Top/Sub/big.bin'"], calls)
+        mock_cleanup_cls.assert_not_called()
 
     @patch("controller.command_pipeline.DeleteRemoteProcess")
     def test_handle_delete_remote_nested_uses_full_path(self, mock_delete_cls):

@@ -18,13 +18,13 @@ from system import apply_umask_modes_to, relative_entries
 
 
 def prune_empty_staging_parents(source_path: str, file_name: str, keep_parents_of: AbstractSet[str]) -> None:
-    """Remove the staging dirs above `file_name` that its move or delete emptied,
-    up to (not including) source_path. Stops at the first one still holding
+    """Remove the staging dirs above `file_name` that its move emptied, up to
+    (not including) source_path. Stops at the first one still holding
     something, or that a name in `keep_parents_of` lies under: a queued nested
     job's dir is made at queue time, and pget won't recreate it.
 
-    Runs on the controller thread once the move or delete has finished, so it
-    sees every nested job queued while that ran."""
+    Runs on the controller thread once the move has finished, so it sees every
+    nested job queued while the move ran."""
     parent = os.path.dirname(os.path.join(source_path, file_name))
     while os.path.normpath(parent) != os.path.normpath(source_path):
         rel_parent = os.path.relpath(parent, source_path) + os.sep
@@ -32,8 +32,6 @@ def prune_empty_staging_parents(source_path: str, file_name: str, keep_parents_o
             return
         try:
             os.rmdir(parent)
-        except FileNotFoundError:
-            pass  # deleted along with file_name; the dirs above may be empty now
         except OSError:
             return
         parent = os.path.dirname(parent)
