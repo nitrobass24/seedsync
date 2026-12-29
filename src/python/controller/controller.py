@@ -69,12 +69,13 @@ def holds_top_level_download(staging_dir: str, name: str, staged_nested: set[str
     nested = tuple(path for path in staged_nested if path.startswith(name + "/"))
     if not nested:
         return True
+    suffix = Constants.LFTP_TEMP_FILE_SUFFIX
     for dirpath, _, filenames in os.walk(os.path.join(staging_dir, name)):
         for filename in filenames:
-            if filename.endswith("-pget-status"):
+            if filename.endswith(suffix + "-pget-status"):
                 continue
             path = os.path.relpath(os.path.join(dirpath, filename), staging_dir)
-            path = path.removesuffix(Constants.LFTP_TEMP_FILE_SUFFIX)
+            path = path.removesuffix(suffix)
             if not any(path == other or path.startswith(other + "/") for other in nested):
                 return True
     return False

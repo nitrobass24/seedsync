@@ -247,12 +247,17 @@ class TestControllerLftpWiring(unittest.TestCase):
         self.assertEqual({"Top"}, pc.pending_completion)
         self.assertEqual(["Top", "Top/Sub"], initial_files)
 
+    def test_real_file_named_like_a_pget_status_file_counts_as_content(self):
+        """Only lftp's own ".lftp-pget-status" suffix marks a progress file."""
+        pc, _ = self._restart_with_nested(["Top/Sub/f.bin", "Top/notes-pget-status"])
+        self.assertEqual({"Top"}, pc.pending_completion)
+
     def test_staging_dir_holding_only_nested_download_files_is_not_scanned_as_a_download(self):
         """Its temp and pget status files are the nested download's too."""
         for staged_files in (
             ["Top/Sub/f.bin"],
-            ["Top/Sub/f.bin", "Top/Sub/f.bin-pget-status"],
-            ["Top/Sub/f.bin.lftp", "Top/Sub/f.bin.lftp-pget-status"],
+            ["Top/Sub/f.bin", "Top/Sub/f.bin.lftp-pget-status"],
+            ["Top/Sub/f.bin.lftp", "Top/Sub/f.bin.lftp.lftp-pget-status"],
             ["Top/Sub/f.bin", "Top/Sub2/"],
         ):
             with self.subTest(staged_files=staged_files):
