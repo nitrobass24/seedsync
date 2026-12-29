@@ -271,12 +271,15 @@ class Controller:
         staged_nested: set[str] = set()
         if effective_local_path != local_path:
             staged_nested = restore_staged_nested(self.__persist, pair_id, effective_local_path)
-            # A top-level name there only to hold nested downloads is scanned
-            # through them: its staging copy would stand in for its local_path copy.
+            # A top-level name holding nested downloads is scanned through them
+            # when it is there only for them, or is in local_path too: its staging
+            # copy would stand in for the local_path one and hide the files there.
+            nested_roots = {path.split("/", 1)[0] for path in staged_nested}
             left_in_staging = {
                 name
                 for name in staged_top_level_names(effective_local_path)
                 if holds_top_level_download(effective_local_path, name, staged_nested)
+                and not (name in nested_roots and os.path.exists(os.path.join(local_path, name)))
             }
         active_scanner = ActiveScanner(
             effective_local_path,
