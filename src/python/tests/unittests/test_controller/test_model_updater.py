@@ -933,6 +933,7 @@ class TestDeferredPostDownload(unittest.TestCase):
         context.config.controller.use_staging = True
         context.config.controller.staging_path = "/staging"
         context.config.autoqueue.auto_extract = False
+        context.config.general.exclude_patterns = "*.nfo"
         pipeline = MagicMock()
         pipeline.find_overlapping_move.return_value = overlapping_move
         pipeline.pending_validation_keys = set()
@@ -1010,7 +1011,9 @@ class TestDeferredPostDownload(unittest.TestCase):
         with patch("controller.model_updater.os.path.exists", side_effect=lambda p: p == "/staging/Show"):
             updater._handle_downloaded_file(self._diff(self._downloaded()), pc)
 
-        self.assertEqual("/staging", validate_process.validate.call_args[0][0].local_path)
+        req = validate_process.validate.call_args[0][0]
+        self.assertEqual("/staging", req.local_path)
+        self.assertEqual("*.nfo", req.exclude_patterns)
 
     def test_auto_validate_checks_local_path_once_the_root_left_staging(self):
         """A root completed by nested downloads that were already moved is all

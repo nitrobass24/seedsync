@@ -1,8 +1,11 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import logging
+import os
 import queue
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -72,6 +75,7 @@ class TestValidateProcess(unittest.TestCase):
             remote_username="user",
             remote_password="pass",
             remote_port=22,
+            exclude_patterns="",
         )
 
     @patch("controller.validate.validate_process.os.path.exists", return_value=True)
@@ -246,17 +250,17 @@ class TestValidateProcess(unittest.TestCase):
     @patch.object(ValidateProcess, "_create_ssh")
     @patch.object(ValidateProcess, "_hash_remote_file", return_value="abc123")
     @patch.object(ValidateProcess, "_hash_local_file", return_value="abc123")
-    def test_directory_validation_detects_symmetric_diff(
+    def test_directory_validation_fails_on_remote_only_file(
         self, mock_local_hash, mock_remote_hash, mock_ssh, mock_walk, mock_isdir, mock_exists
     ):
-        """_validate_directory should detect local-only, remote-only, and hash-mismatch files."""
+        """A remote file missing locally fails the directory; a local-only file is not reported."""
         # Local has: mydir/a.txt, mydir/b.txt (b.txt is local-only)
         mock_walk.return_value = [
             ("/local/mydir", [], ["a.txt", "b.txt"]),
         ]
         # Remote has: mydir/a.txt, mydir/c.txt (c.txt is remote-only)
         ssh_mock = MagicMock()
-        ssh_mock.shell.return_value = b"/remote/mydir/a.txt\n/remote/mydir/c.txt\n"
+        ssh_mock.shell.return_value = b"./a.txt\n./c.txt\n"
         mock_ssh.return_value = ssh_mock
 
         req = self._make_request(name="mydir", is_dir=True)
@@ -269,10 +273,9 @@ class TestValidateProcess(unittest.TestCase):
         failed = self.process.pop_failed()
         self.assertEqual(1, len(failed))
         self.assertTrue(failed[0].is_checksum_mismatch)
-        self.assertIn("Local-only", failed[0].error_message)
-        self.assertIn("Remote-only", failed[0].error_message)
-        self.assertIn("mydir/b.txt", failed[0].error_message)
-        self.assertIn("mydir/c.txt", failed[0].error_message)
+        self.assertEqual(
+            "Directory validation failed for mydir: Remote-only file: mydir/c.txt", failed[0].error_message
+        )
 
     @patch("controller.validate.validate_process.os.path.exists", return_value=True)
     @patch("controller.validate.validate_process.os.path.isdir", return_value=True)
@@ -288,7 +291,7 @@ class TestValidateProcess(unittest.TestCase):
             ("/local/mydir", [], ["a.txt", "b.txt"]),
         ]
         ssh_mock = MagicMock()
-        ssh_mock.shell.return_value = b"/remote/mydir/a.txt\n/remote/mydir/b.txt\n"
+        ssh_mock.shell.return_value = b"./a.txt\n./b.txt\n"
         mock_ssh.return_value = ssh_mock
 
         req = self._make_request(name="mydir", is_dir=True)
@@ -313,17 +316,14 @@ class TestValidateProcess(unittest.TestCase):
     ):
         """A tilde-based remote_path must still match local keys (regression for #519).
 
-        With remote_path='~/downloads', the remote shell expands ~ to $HOME, so
-        find emits absolute paths like /home/user/downloads/mydir/a.txt. The fixed
-        key derivation roots relpath at remote_dir and prefixes req.name, so remote
-        keys (mydir/a.txt) match local keys despite the tilde base mismatch.
+        The remote shell expands ~ to $HOME, so absolute paths would carry a prefix
+        unknown here. find runs inside the directory and emits relative paths instead.
         """
         mock_walk.return_value = [
             ("/local/mydir", [], ["a.txt", "b.txt"]),
         ]
         ssh_mock = MagicMock()
-        # Remote shell output after $HOME expansion (not literal ~)
-        ssh_mock.shell.return_value = b"/home/user/downloads/mydir/a.txt\n/home/user/downloads/mydir/b.txt\n"
+        ssh_mock.shell.return_value = b"./a.txt\n./b.txt\n"
         mock_ssh.return_value = ssh_mock
 
         req = self._make_request(name="mydir", is_dir=True, remote_path="~/downloads")
@@ -351,14 +351,14 @@ class TestValidateProcess(unittest.TestCase):
             ("/local/mydir", [], ["a.txt"]),
         ]
         ssh_mock = MagicMock()
-        ssh_mock.shell.return_value = b"/home/user/downloads/mydir/a.txt\n"
+        ssh_mock.shell.return_value = b"./a.txt\n"
         mock_ssh.return_value = ssh_mock
 
         req = self._make_request(name="mydir", is_dir=True, remote_path="~/downloads")
         self.process.validate(req)
         self.process.run_loop()
 
-        find_calls = [c.args[0] for c in ssh_mock.shell.call_args_list if c.args[0].startswith("find ")]
+        find_calls = [c.args[0] for c in ssh_mock.shell.call_args_list if "find " in c.args[0]]
         self.assertEqual(1, len(find_calls))
         find_cmd = find_calls[0]
         self.assertIn('"$HOME"/downloads/mydir', find_cmd)
@@ -371,7 +371,8 @@ class TestValidateProcess(unittest.TestCase):
         ssh_mock.shell.return_value = b"abc123  file\n"
 
         req = self._make_request(name="mydir", is_dir=True, remote_path="~/downloads")
-        result = self.process._hash_remote_file(req, "mydir/a.txt", "md5", ssh_mock)
+        with patch("controller.validate.validate_process.os.path.getsize", return_value=1):
+            result = self.process._hash_remote_file(req, "mydir/a.txt", "md5", ssh_mock)
 
         self.assertEqual("abc123", result)
         cmd = ssh_mock.shell.call_args.args[0]
@@ -392,18 +393,84 @@ class TestValidateProcess(unittest.TestCase):
             ("/local/mydir", [], ["a.txt"]),
         ]
         ssh_mock = MagicMock()
-        ssh_mock.shell.return_value = b"/remote/mydir/a.txt\n"
+        ssh_mock.shell.return_value = b"./a.txt\n"
         mock_ssh.return_value = ssh_mock
 
         req = self._make_request(name="mydir", is_dir=True)
         self.process.validate(req)
         self.process.run_loop()
 
-        find_calls = [c.args[0] for c in ssh_mock.shell.call_args_list if c.args[0].startswith("find ")]
+        find_calls = [c.args[0] for c in ssh_mock.shell.call_args_list if "find " in c.args[0]]
         self.assertEqual(1, len(find_calls))
         find_cmd = find_calls[0]
         self.assertIn("'/remote/mydir'", find_cmd)
         self.assertNotIn("$HOME", find_cmd)
+
+    def test_remote_hash_timeout_scales_with_file_size(self):
+        """Each file is hashed by its own command, which gets 1s extra per 10 MB of that file."""
+        ssh_mock = MagicMock()
+        ssh_mock.shell.return_value = b"abc123  file\n"
+
+        with patch("controller.validate.validate_process.os.path.getsize", return_value=50_000_000_000) as getsize:
+            self.process._hash_remote_file(self._make_request(), "mydir/big.mkv", "md5", ssh_mock)
+
+        getsize.assert_called_once_with("/local/mydir/big.mkv")
+        self.assertEqual(5000, ssh_mock.shell.call_args.kwargs["extra_timeout"])
+
+    def _validate_trees(self, remote: dict[str, str], local: dict[str, str], exclude_patterns=""):
+        """Validate directory 'mydir' built from {path: content} maps, running the remote
+        commands in a local shell. Returns the error message, or None if it passed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for side, tree in (("remote", remote), ("local", local)):
+                for path, content in tree.items():
+                    full = os.path.join(tmp, side, "mydir", path)
+                    os.makedirs(os.path.dirname(full), exist_ok=True)
+                    with open(full, "w") as f:
+                        f.write(content)
+
+            req = self._make_request(
+                name="mydir",
+                is_dir=True,
+                local_path=os.path.join(tmp, "local"),
+                remote_path=os.path.join(tmp, "remote"),
+            )
+            req.exclude_patterns = exclude_patterns
+            ssh_mock = MagicMock()
+            ssh_mock.shell.side_effect = lambda cmd, **_: subprocess.check_output(["sh", "-c", cmd])
+
+            def hash_remote(req, rel_path, algorithm, _sshcp):
+                return ValidateProcess._hash_local_file(os.path.join(req.remote_path, rel_path), algorithm)
+
+            with (
+                patch.object(self.process, "_create_ssh", return_value=ssh_mock),
+                patch.object(self.process, "_hash_remote_file", side_effect=hash_remote),
+            ):
+                self.process.validate(req)
+                self.process.run_loop()
+
+        failed = self.process.pop_failed()
+        self.assertEqual(1, len(failed) + len(self.process.pop_completed()))
+        return failed[0].error_message if failed else None
+
+    def test_local_only_files_do_not_fail_directory(self):
+        self.assertIsNone(self._validate_trees({"a.rar": "a"}, {"a.rar": "a", "a.mkv": "x", "sub/b.mkv": "y"}))
+
+    def test_excluded_remote_files_are_not_compared(self):
+        remote = {"a.mkv": "a", "Info.NFO": "n", "Sample/s.mkv": "s", "sub/deep.nfo": "d"}
+        self.assertIsNone(self._validate_trees(remote, {"a.mkv": "a"}, exclude_patterns="*.nfo, sample/"))
+
+    def test_remote_only_file_not_excluded_still_fails(self):
+        error = self._validate_trees({"a.mkv": "a", "b.mkv": "b", "c.nfo": "c"}, {"a.mkv": "a"}, "*.nfo")
+        self.assertEqual("Directory validation failed for mydir: Remote-only file: mydir/b.mkv", error)
+
+    def test_same_named_subfolder_passes(self):
+        tree = {"a.mkv": "a", "mydir/a.mkv": "nested", "mydir/mydir/b.mkv": "b"}
+        self.assertIsNone(self._validate_trees(tree, tree))
+
+    def test_content_mismatch_in_same_named_subfolder_fails(self):
+        error = self._validate_trees({"a": "1", "mydir/a": "2"}, {"a": "1", "mydir/a": "bad"})
+        self.assertIn("Checksum mismatch for mydir/mydir/a:", error)
+        self.assertNotIn("Checksum mismatch for mydir/a:", error)
 
     def test_close_queues_releases_resources(self):
         # close_queues is also called in tearDown; calling it twice should be safe

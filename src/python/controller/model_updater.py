@@ -283,6 +283,7 @@ class ModelUpdater:
                 remote_username=self._context.config.lftp.remote_username,  # type: ignore[arg-type]
                 remote_password=self._password,
                 remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
+                exclude_patterns=self._context.config.general.exclude_patterns,
             )
             self._validate_process.validate(req)
             self._pipeline.pending_validation_keys.add(persist_key(pc.pair_id, file.name))

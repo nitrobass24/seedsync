@@ -123,7 +123,7 @@ If you sync from multiple remote directories, configure **Path Pairs** in Settin
 SeedSync can verify downloaded files match their remote originals using checksums.
 
 - **Inline verification** runs automatically during transfer (enabled by default via LFTP's `xfer:verify`).
-- **Post-download validation** is an optional second check that compares checksums via SSH after the file is on disk. Enable it in Settings under **Integrity Check**.
+- **Post-download validation** is an optional second check that compares checksums via SSH after the file is on disk. It checks every remote file; local-only and excluded files are ignored. Enable it in Settings under **Integrity Check**.
 
 When post-download validation is enabled, a **Validate** button appears next to downloaded files. Click it to verify a file on demand. Files are marked **Validated** or **Corrupt** based on the result.
 

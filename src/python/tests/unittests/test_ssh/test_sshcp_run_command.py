@@ -62,6 +62,16 @@ class TestSshcpRunCommand(unittest.TestCase):
         self.assertEqual(1, len(expect_calls))
         self.assertEqual(self.__TIMEOUT, expect_calls[0].kwargs.get("timeout"))
 
+    def test_shell_extra_timeout_extends_only_the_output_wait(self):
+        sshcp = self._make_sshcp("secret")
+        sp = MagicMock(before=b"output", after=b"", exitstatus=0)
+        sp.expect.return_value = 0
+        with patch("ssh.sshcp.pexpect.spawn", return_value=sp):
+            sshcp.shell("ls")
+            sshcp.shell("md5sum big", extra_timeout=5000)
+        timeouts = [c.kwargs["timeout"] for c in sp.expect.call_args_list]
+        self.assertEqual([self.__TIMEOUT, self.__TIMEOUT, self.__TIMEOUT, self.__TIMEOUT + 5000], timeouts)
+
     def test_gssapi_option_not_set(self):
         # The Alpine openssh-client in the runtime image is built without GSSAPI,
         # so passing ``-o GSSAPIAuthentication=no`` is rejected as an unsupported

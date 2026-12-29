@@ -124,6 +124,8 @@ SeedSync can verify that downloaded files match their remote originals. There ar
 
 ### Post-download validation
 
+Validation checks that every remote file is present locally with a matching checksum. Files that exist only locally (such as extracted archive contents) and files matching the [exclude patterns](#exclude-patterns) are ignored.
+
 - **Enable post-download validation**: Enables a separate validation step after download completes, comparing local and remote checksums via SSH. Disabled by default.
 - **Auto-validate after download**: Automatically queue files for validation when their download finishes. Requires post-download validation to be enabled.
 - **Hash Algorithm**: Algorithm used for both inline verification and post-download validation. Options: `md5`, `sha1`, `sha256`.
