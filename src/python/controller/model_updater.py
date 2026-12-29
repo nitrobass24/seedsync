@@ -116,12 +116,14 @@ class ModelUpdater:
         self._process_extraction_completions(latest_extracted_results)
 
         new_model = self._build_aggregate_model()
-        if new_model is not None:
-            model_diff = self._registry.apply_diff(new_model)
-            self._process_model_diffs(model_diff)
+        model_diff = None if new_model is None else self._registry.apply_diff(new_model)
         self._note_remote_scans_in_model()
+        # After the registry has this cycle's scans, before the diffs: a root
+        # turning Downloaded is held while a nested move overlaps it.
         for pc in self._pair_contexts:
             self._spawn_nested_moves(pc)
+        if model_diff is not None:
+            self._process_model_diffs(model_diff)
         for pc, had_active_scan, had_remote_scan in first_scans_before:
             if pc.active_scan_received and (had_active_scan, had_remote_scan) != (
                 pc.active_scan_received,

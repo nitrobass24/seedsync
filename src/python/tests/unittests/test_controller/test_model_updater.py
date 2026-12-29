@@ -464,11 +464,17 @@ class TestSpawnNestedMoves(unittest.TestCase):
         calls.attach_mock(updater._registry.apply_diff, "apply_diff")
         calls.attach_mock(pipeline.staged_nested_complete, "staged_nested_complete")
 
-        with patch.object(updater, "_build_aggregate_model", return_value=MagicMock()):
+        with (
+            patch.object(updater, "_build_aggregate_model", return_value=MagicMock()),
+            patch.object(updater, "_process_model_diffs") as process_diffs,
+        ):
+            calls.attach_mock(process_diffs, "process_diffs")
             updater.update()
 
-        names = [c[0] for c in calls.mock_calls if c[0] in ("apply_diff", "staged_nested_complete")]
-        self.assertEqual(["apply_diff", "staged_nested_complete"], names)
+        # ...and before the diffs are handled: a root turning Downloaded is held
+        # while a nested move overlaps it, so that move has to be running first.
+        order = ("apply_diff", "staged_nested_complete", "process_diffs")
+        self.assertEqual(list(order), [c[0] for c in calls.mock_calls if c[0] in order])
 
 
 class TestPruneAbsentNestedMoveFailures(unittest.TestCase):
