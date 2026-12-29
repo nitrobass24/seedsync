@@ -455,6 +455,36 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.pipeline.cleanup()
         self.assertEqual((S.CORRUPT, False, False), self._cycle(local=[_folder(ep1=10)]))
 
+    def test_first_of_two_local_deletes_to_end_does_not_release_the_remote_copy(self):
+        """A second click is accepted while the first delete runs"""
+        for first_dir in ("/staging", "/local"):
+            with self.subTest(first_dir=first_dir):
+                self._build(auto_validate=False)
+                folder = [_folder(ep1=10)]
+                self.assertEqual((S.DOWNLOADED, False, True), self._cycle(remote=folder, local=folder))
+                with patch.object(self.pipeline, "_local_copy_dirs", side_effect=[(first_dir, None), ("/local", None)]):
+                    processes = [self._start_local_delete("Show") for _ in range(2)]
+                for process in processes:
+                    self.assertFalse(self._run_auto_commands())
+                    self.assertIn("Show", self.pc.deleted_since_scan)
+                    process.is_alive.return_value = False
+                    self.pipeline.cleanup()
+                    self._cycle(local=folder)
+                if first_dir == "/staging":  # which the local scan doesn't cover
+                    self.assertFalse(self._run_auto_commands())
+                    active_scan = ScannerResult(datetime.now(), [])
+                    self.pc.active_scan_process.pop_latest_result.return_value = active_scan
+                    self._cycle(local=folder)
+                self.assertEqual({}, self.pc.deleted_since_scan)
+
+    def test_auto_delete_waits_for_a_local_delete_in_another_pair(self):
+        """Pairs can share a local_path, so it may be deleting the same files"""
+        self._defer_auto_delete(auto_validate=False)
+        self.pipeline.active_command_processes.append(MagicMock(filename="Show"))
+        self.assertFalse(self._run_auto_commands())
+        self.pipeline.active_command_processes.clear()
+        self.assertTrue(self._run_auto_commands())
+
     def test_manual_remote_delete_does_not_wait_for_a_local_delete(self):
         self._defer_auto_delete(auto_validate=False)
         self.pipeline.command_queue.get()

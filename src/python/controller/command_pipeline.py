@@ -584,7 +584,7 @@ class CommandPipeline:
 
         def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
             # Noted first, so the forced scans count as begun after it
-            _pc.deleted_since_scan[command.filename] = (datetime.now(), touched_staging)
+            _pc.deleted_since_scan[command.filename] = (datetime.now(), _pc.deleted_since_scan[command.filename][1])
             _pc.local_scan_process.force_scan()
             if touched_staging:
                 _pc.active_scan_process.force_scan()
@@ -593,7 +593,9 @@ class CommandPipeline:
         command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=command.filename)
         self.active_command_processes.append(command_wrapper)
         command_wrapper.process.start()
-        pc.deleted_since_scan[command.filename] = (datetime.max, touched_staging)
+        # A second click can start another one meanwhile, for the copy the first leaves
+        any_touched_staging = touched_staging or pc.deleted_since_scan.get(command.filename, (None, False))[1]
+        pc.deleted_since_scan[command.filename] = (datetime.max, any_touched_staging)
         self._deleted_this_step.add((pc.pair_id, command.filename))
         return True
 
@@ -610,6 +612,7 @@ class CommandPipeline:
             # The file may be downloading again; the model can't show it until lftp answers
             pc.lftp_job_names is None
             # Its local copy is being deleted, or was and the model doesn't show it yet
+            or self.has_active_command(command.filename)
             or is_local_copy_deleted(command.filename, pc)
         ):
             deferred.append(command)
@@ -825,6 +828,11 @@ class CommandPipeline:
             self._validate_process.validate(req)
             self.validation_requested(pkey)
         return True
+
+    def has_active_command(self, root: str) -> bool:
+        """True while a delete or cleanup of `root`, or of something in it, runs. They don't
+        record their pair: another pair's root of the same name counts too."""
+        return any(cp.filename.split("/", 1)[0] == root for cp in self.active_command_processes)
 
     def cleanup(self):
         """

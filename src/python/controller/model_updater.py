@@ -693,11 +693,13 @@ class ModelUpdater:
         wouldn't either (see _process_validation_results)."""
         for pc in self._pair_contexts:
             for name, (ended, touched_staging) in list(pc.deleted_since_scan.items()):
-                key = persist_key(pc.pair_id, name.split("/", 1)[0])
+                root = name.split("/", 1)[0]
+                key = persist_key(pc.pair_id, root)
                 if (
                     ended <= pc.local_scan_began
                     and (ended <= pc.active_scan_began or not touched_staging)
                     and key not in self._pipeline.pending_validation_keys
+                    and not self._pipeline.has_active_command(root)  # another Delete Local of it
                 ):
                     del pc.deleted_since_scan[name]
                     self._persist.validated_file_names.discard(key)
