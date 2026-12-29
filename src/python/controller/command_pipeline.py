@@ -551,7 +551,8 @@ class CommandPipeline:
 
         Deletes any descendant with remote_size is None, stopping at the first
         local-only ancestor (deleting it removes its descendants too). Operates
-        on the staging dir instead of local_path when the file is still staged.
+        on the staging dir instead of local_path when the file is still staged,
+        and on both when only nested downloads under it are.
         """
         if len(self.active_command_processes) >= MAX_CONCURRENT_COMMAND_PROCESSES:
             self._logger.debug(
@@ -589,18 +590,22 @@ class CommandPipeline:
         if not local_only_paths:
             _notify_failure(command, f"No local-only content found in '{command.filename}'")
             return False
-        cleanup_path, _ = self._local_copy_dirs(command.filename, pc)
+        cleanup_path, staged_nested_path = self._local_copy_dirs(command.filename, pc)
         process = CleanupLocalProcess(
             local_path=cleanup_path,
             file_name=command.filename,
             relative_paths=local_only_paths,
+            second_local_path=staged_nested_path,
         )
         process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
 
-        def post_callback(cleanup_path: str = cleanup_path, _pc: PairContext = pc) -> None:
+        touched_staging = cleanup_path != pc.local_path or staged_nested_path is not None
+
+        def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
             _pc.local_scan_process.force_scan()
-            if cleanup_path != _pc.local_path:
+            if touched_staging:
                 _pc.active_scan_process.force_scan()
+                self._sweep_staged_nested(_pc)
 
         command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=command.filename)
         try:
@@ -933,14 +938,19 @@ class CommandPipeline:
 
     def _sweep_staged_nested(self, pc: PairContext) -> None:
         """Forget staged nested downloads that are no longer pending and no
-        longer in staging (moved, deleted, or carried along by an ancestor's move)."""
+        longer in staging (moved, deleted, or carried along by an ancestor's move),
+        and remove the staging dirs they leave empty: an empty staging/<parent>
+        would pass for the parent's local copy in _local_copy_dirs."""
+        staging = self._pair_staging_dir(pc)
         # A name still pending stays: a queued job has nothing in staging yet
         gone = [
             name
             for name in pc.staged_nested
-            if self._pair_staging_dir(pc) is None
-            or (name not in pc.pending_nested_moves and not self.in_staging(name, pc))
+            if staging is None or (name not in pc.pending_nested_moves and not self.in_staging(name, pc))
         ]
+        if staging is not None:
+            for name in gone:
+                prune_empty_staging_parents(staging, name, pc.pending_nested_moves)
         pc.staged_nested.difference_update(gone)
         self._persist.staged_nested_file_names.difference_update(persist_key(pc.pair_id, name) for name in gone)
 

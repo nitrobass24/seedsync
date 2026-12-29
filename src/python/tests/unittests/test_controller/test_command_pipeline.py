@@ -1297,10 +1297,10 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         mock_delete_cls.assert_called_once_with(local_path=staging, file_name="Top/Sub/big.bin", second_local_path=None)
 
     @patch("controller.command_pipeline.CleanupLocalProcess")
-    def test_handle_cleanup_local_targets_local_path_when_staging_only_holds_nested_downloads(self, mock_cleanup_cls):
-        pipeline, pc, top, local_path, _staging = (
-            self._pipeline_with_top_at_local_path_and_a_nested_partial_in_staging()
-        )
+    def test_handle_cleanup_local_covers_local_path_and_the_nested_downloads_in_staging(self, mock_cleanup_cls):
+        """Only local_path was cleaned, so a local-only file in a staged nested
+        download was reported missing and stayed in staging (#878)."""
+        pipeline, pc, top, local_path, staging = self._pipeline_with_top_at_local_path_and_a_nested_partial_in_staging()
         stray = ModelFile("stray.txt", False)
         stray.local_size = 5
         top.add_child(stray)
@@ -1310,7 +1310,27 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         result = pipeline._handle_cleanup_local(command, top, pc, [], notify)
 
         self.assertEqual((True, []), (result, _calls))
-        self.assertEqual(local_path, mock_cleanup_cls.call_args.kwargs["local_path"])
+        mock_cleanup_cls.assert_called_once_with(
+            local_path=local_path, file_name="Top", relative_paths=["stray.txt"], second_local_path=staging
+        )
+        with patch.object(pipeline, "_sweep_staged_nested") as mock_sweep:
+            pipeline.active_command_processes[0].post_callback()
+        mock_sweep.assert_called_once_with(pc)
+        pc.local_scan_process.force_scan.assert_called_once()
+        pc.active_scan_process.force_scan.assert_called_once()
+
+    def test_sweep_after_a_staged_nested_download_is_gone_leaves_no_empty_staging_dir(self):
+        """An empty staging/Top would pass for Top's local copy, and the next
+        delete or cleanup of Top would miss the real one at local_path."""
+        pipeline, pc, _top, local_path, staging = (
+            self._pipeline_with_top_at_local_path_and_a_nested_partial_in_staging()
+        )
+        os.rmdir(os.path.join(staging, "Top", "Sub"))
+
+        pipeline._sweep_staged_nested(pc)
+
+        self.assertEqual(set(), pc.staged_nested)
+        self.assertEqual((local_path, None), pipeline._local_copy_dirs("Top", pc))
 
     @patch("controller.command_pipeline.DeleteRemoteProcess")
     def test_handle_delete_remote_nested_uses_full_path(self, mock_delete_cls):
@@ -1356,7 +1376,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
 
         self.assertTrue(result, calls)
         mock_cleanup_cls.assert_called_once_with(
-            local_path="/local", file_name="Top/Extras", relative_paths=["stray.nfo"]
+            local_path="/local", file_name="Top/Extras", relative_paths=["stray.nfo"], second_local_path=None
         )
 
     # --- delete/cleanup guards against in-flight jobs ---

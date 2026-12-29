@@ -149,6 +149,8 @@ class TestCleanupLocalProcess(unittest.TestCase):
         self.base = os.path.join(tmp.name, "base")
         self.outside = os.path.join(tmp.name, "outside")
         self.folder = os.path.join(self.base, "myfolder")
+        self.staging = os.path.join(tmp.name, "staging")
+        self.staged_folder = os.path.join(self.staging, "myfolder")
         os.makedirs(self.folder)
         os.makedirs(self.outside)
 
@@ -274,6 +276,74 @@ class TestCleanupLocalProcess(unittest.TestCase):
         self.assertTrue(os.path.exists(locked))
         self.assertFalse(os.path.exists(stray_dir), "later paths must still be processed")
         self.assertIn("locked.txt", str(ctx.exception))
+
+    def _run_split(self, relative_paths: list[str]) -> None:
+        CleanupLocalProcess(self.base, "myfolder", relative_paths, self.staging).run_once()
+
+    def test_second_base_paths_are_deleted_wherever_they_are(self):
+        """A folder split between the final dir and staging (#878)."""
+        self._write(os.path.join(self.staged_folder, "Sub", "staged.txt"))
+        self._write(os.path.join(self.staged_folder, "Sub", "keep.mkv"))
+        self._write(os.path.join(self.folder, "both.txt"))
+        self._write(os.path.join(self.staged_folder, "both.txt"))
+
+        self._run_split([os.path.join("Sub", "staged.txt"), "both.txt"])
+
+        self.assertEqual([], os.listdir(self.folder))
+        self.assertEqual(["Sub"], os.listdir(self.staged_folder))
+        self.assertEqual(["keep.mkv"], os.listdir(os.path.join(self.staged_folder, "Sub")))
+
+    def test_path_in_neither_base_fails_once_and_the_rest_are_deleted(self):
+        staged = self._write(os.path.join(self.staged_folder, "staged.txt"))
+
+        with self.assertRaises(RuntimeError) as ctx:
+            self._run_split(["gone.txt", "staged.txt"])
+
+        self.assertEqual("Failed to clean up 1 path(s): gone.txt: does not exist", str(ctx.exception))
+        self.assertFalse(os.path.exists(staged))
+
+    def test_failure_in_one_base_still_deletes_from_the_other_and_raises(self):
+        local = self._write(os.path.join(self.folder, "both.txt"))
+        staged = self._write(os.path.join(self.staged_folder, "both.txt"))
+        real_unlink = os.unlink
+
+        def fake_unlink(path):
+            if path == os.path.realpath(local):
+                raise PermissionError("denied")
+            real_unlink(path)
+
+        with (
+            patch("controller.delete.delete_process.os.unlink", side_effect=fake_unlink),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            self._run_split(["both.txt"])
+
+        self.assertIn("both.txt: denied", str(ctx.exception))
+        self.assertTrue(os.path.exists(local))
+        self.assertFalse(os.path.exists(staged))
+
+    def test_second_base_is_containment_checked(self):
+        """The path is fine under the first base but escapes through a symlink in the second."""
+        victim = self._write(os.path.join(self.outside, "victim.txt"))
+        local = self._write(os.path.join(self.folder, "Sub", "victim.txt"))
+        os.makedirs(self.staged_folder)
+        os.symlink(self.outside, os.path.join(self.staged_folder, "Sub"))
+
+        with self.assertRaises(RuntimeError) as ctx:
+            self._run_split([os.path.join("Sub", "victim.txt")])
+
+        self.assertIn("escapes base path", str(ctx.exception))
+        self.assertTrue(os.path.exists(victim))
+        self.assertFalse(os.path.exists(local))
+
+    def test_stopped_download_that_is_only_a_temp_file_is_deleted(self):
+        """The scanner lists f.bin.lftp as f.bin, so that is the path given."""
+        for name in ("f.bin.lftp", "f.bin.lftp.lftp-pget-status", "f.bin2"):
+            self._write(os.path.join(self.staged_folder, name))
+
+        self._run_split(["f.bin"])
+
+        self.assertEqual(["f.bin2"], os.listdir(self.staged_folder))
 
 
 class TestDeleteRemoteProcess(unittest.TestCase):
