@@ -26,7 +26,7 @@ from controller.scan import ActiveScanner, LocalScanner
 from controller.scan.scanner_process import ScannerResult
 from controller.validate.validate_process import ValidateCompletedResult, ValidateFailedResult
 from lftp import LftpJobStatus
-from model import Model, ModelFile
+from model import Model, ModelError, ModelFile
 from system import SystemFile
 from tests.unittests.test_controller.test_controller_lftp_wiring import _make_context
 
@@ -444,6 +444,90 @@ class TestNestedDownloadUnderARunningJob(_StagingHarness):
         self.cycle(4)
         self.assertEqual({self.F, "Top/Sub/h"}, self.files(self.local))
         self.assertEqual([], os.listdir(self.staging))
+
+
+class TestEmptyStagingDirs(_StagingHarness):
+    def _stop_and_delete(self, name):
+        """A stopped download stays pending, and does so until after the delete's sweep."""
+        self.cycle()
+        self.queue(name)
+        partial = name if name == self.F else name + "/partial"
+        self.write(partial, 5)
+        self.jobs = []
+        self.cycle(2)
+        self.assertEqual({name}, self.pc.pending_nested_moves)
+        os.remove(os.path.join(self.staging, partial))
+        if partial != name:
+            os.rmdir(os.path.join(self.staging, name))
+        self.pipeline._sweep_staged_nested(self.pc)
+        self.assertEqual({name}, self.pc.pending_nested_moves)
+
+    def test_removed_once_the_deleted_download_is_forgotten(self):
+        self._stop_and_delete(self.F)
+        self.cycle()
+        self.assertEqual([], os.listdir(self.staging))
+
+    def test_kept_while_a_top_level_mirror_is_using_them(self):
+        self._stop_and_delete(self.F)
+        self.jobs = ["Top"]
+        self.cycle(2)
+        self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top/Sub")))
+
+    def test_kept_for_a_mirror_queued_in_this_step(self):
+        """lftp's job list is from before it was queued"""
+        self._stop_and_delete(self.F)
+        self.pc.lftp_job_names = set()
+        self.pipeline._queued_this_step.append((PAIR, "Top"))
+        self.pipeline.prune_staging_parents(self.F, self.pc)
+        self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top/Sub")))
+
+    def test_kept_for_a_pending_folder_job(self):
+        self._stop_and_delete(self.F)
+        self.pc.pending_nested_moves.add("Top/Sub")
+        self.cycle(2)
+        self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top/Sub")))
+
+    def test_kept_while_lftps_jobs_are_unknown(self):
+        self._stop_and_delete(self.F)
+        self.pc.lftp_job_names = None
+        self.pipeline.prune_staging_parents(self.F, self.pc)
+        self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top/Sub")))
+
+    def test_kept_while_a_delete_is_running_on_them(self):
+        self._stop_and_delete(self.F)
+        self.pipeline.active_command_processes.append(MagicMock(filename="Top"))
+        self.pipeline.prune_staging_parents(self.F, self.pc)
+        self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top/Sub")))
+
+    def test_leftover_does_not_hide_the_local_copy_after_a_restart(self):
+        for name in (self.F, self.G):
+            self.write(name, root=self.local)
+        self.persist.downloaded_file_names.add(persist_key(PAIR, "Top"))
+        os.makedirs(os.path.join(self.staging, "Top", "Sub"))
+        self.start()
+        self.assertEqual(set(), self.pc.pending_completion)
+        self.cycle(2)
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual(2 * SIZE, self.registry.get_file("Top", pair_id=PAIR).local_size)
+        # Delete and Cleanup go to the real copy
+        self.assertEqual((self.local, None), self.pipeline._local_copy_dirs("Top", self.pc))
+
+    def test_leftover_without_a_local_copy_is_not_taken_for_a_download_after_a_restart(self):
+        self.remote = []
+        os.makedirs(os.path.join(self.staging, "Top", "Sub"))
+        self.start()
+        self.cycle(2)
+        with self.assertRaises(ModelError):
+            self.state()
+
+    def test_symlink_in_staging_is_not_followed_at_startup(self):
+        """Its target's empty dirs are not ours to remove."""
+        elsewhere = self._tempdir()
+        os.makedirs(os.path.join(elsewhere, "empty"))
+        os.symlink(elsewhere, os.path.join(self.staging, "Top"))
+        os.makedirs(os.path.join(self.local, "Top"))
+        self.start()
+        self.assertTrue(os.path.isdir(os.path.join(elsewhere, "empty")))
 
 
 # The harness itself has no tests to run

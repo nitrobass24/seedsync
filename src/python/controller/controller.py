@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 from collections.abc import Callable, Iterator
@@ -64,11 +65,12 @@ def restore_staged_nested(persist: ControllerPersist, pair_id: str | None, stagi
 
 
 def holds_top_level_download(staging_dir: str, name: str, staged_nested: set[str]) -> bool:
-    """False if staging_dir/name exists only to hold nested downloads: it has
-    some of staged_nested under it, and no file outside them."""
-    nested = tuple(path for path in staged_nested if path.startswith(name + "/"))
-    if not nested:
+    """False if staging_dir/name is a dir with no file in it, other than those of
+    the nested downloads in staged_nested: left empty by a delete or a move, or
+    there only to hold nested downloads."""
+    if not os.path.isdir(os.path.join(staging_dir, name)):
         return True
+    nested = tuple(path for path in staged_nested if path.startswith(name + "/"))
     for dirpath, _, filenames in os.walk(os.path.join(staging_dir, name)):
         for filename in filenames:
             if filename.endswith("-pget-status"):
@@ -78,6 +80,22 @@ def holds_top_level_download(staging_dir: str, name: str, staged_nested: set[str
             if not any(path == other or path.startswith(other + "/") for other in nested):
                 return True
     return False
+
+
+def remove_empty_staging_leftover(staging_dir: str, name: str, local_path: str, staged_nested: set[str]) -> None:
+    """Remove staging_dir/name, a dir `holds_top_level_download` found no download
+    in, if it hides a copy of `name` in local_path: a delete or cleanup of `name`
+    would go to staging. Only for startup, when no lftp job can be using it."""
+    path = os.path.join(staging_dir, name)
+    if (
+        os.path.islink(path)
+        or not os.path.isdir(os.path.join(local_path, name))
+        or any(nested.startswith(name + "/") for nested in staged_nested)
+    ):
+        return
+    for dirpath, _, _ in os.walk(path, topdown=False):
+        with contextlib.suppress(OSError):  # not empty after all
+            os.rmdir(dirpath)
 
 
 class Controller:
@@ -272,11 +290,11 @@ class Controller:
             staged_nested = restore_staged_nested(self.__persist, pair_id, effective_local_path)
             # A top-level name there only to hold nested downloads is scanned
             # through them: its staging copy would stand in for its local_path copy.
-            left_in_staging = {
-                name
-                for name in staged_top_level_names(effective_local_path)
-                if holds_top_level_download(effective_local_path, name, staged_nested)
-            }
+            for name_in_staging in staged_top_level_names(effective_local_path):
+                if holds_top_level_download(effective_local_path, name_in_staging, staged_nested):
+                    left_in_staging.add(name_in_staging)
+                else:
+                    remove_empty_staging_leftover(effective_local_path, name_in_staging, local_path, staged_nested)
         active_scanner = ActiveScanner(
             effective_local_path,
             lftp_temp_suffix=Constants.LFTP_TEMP_FILE_SUFFIX,

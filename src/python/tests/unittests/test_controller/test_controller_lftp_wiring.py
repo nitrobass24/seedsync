@@ -159,6 +159,7 @@ class TestControllerLftpWiring(unittest.TestCase):
             ctx.config.controller.use_staging = True
             ctx.config.controller.staging_path = staging
             os.makedirs(os.path.join(staging, "p1", "Show.S01"))
+            open(os.path.join(staging, "p1", "Show.S01", "ep1.mkv"), "w").close()
 
             self.assertEqual({"Show.S01"}, self._pending_completion_for(ctx))
 
@@ -173,6 +174,7 @@ class TestControllerLftpWiring(unittest.TestCase):
             ctx.config.controller.staging_path = staging
             os.makedirs(os.path.join(staging, "p1", "Top", "Sub", "inner"))
             os.makedirs(os.path.join(staging, "p1", "Show.S01"))
+            open(os.path.join(staging, "p1", "Show.S01", "ep1.mkv"), "w").close()
             controller = self._build_controller(ctx)
             controller._Controller__persist.staged_nested_file_names.update(
                 persist_key("p1", name) for name in ("Top/Sub", "Top/Sub/inner")

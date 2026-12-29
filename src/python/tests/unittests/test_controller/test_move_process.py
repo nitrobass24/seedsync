@@ -689,6 +689,14 @@ class TestPruneEmptyStagingParents(unittest.TestCase):
 
         self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top", "Sub")))
 
+    def test_keeps_dir_a_job_owns_or_is_inside(self):
+        """A running mirror fails when a dir it made is gone."""
+        for job in ("Top", "Top/Sub"):
+            with self.subTest(job=job):
+                prune_empty_staging_parents(self.staging, "Top/Sub/a.bin", {job})
+
+                self.assertTrue(os.path.isdir(os.path.join(self.staging, "Top", "Sub")))
+
     def test_ignores_a_name_that_only_shares_a_prefix(self):
         prune_empty_staging_parents(self.staging, "Top/Sub/a.bin", {"Top/Subtitles/b.srt"})
 

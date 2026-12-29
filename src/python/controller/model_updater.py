@@ -733,6 +733,7 @@ class ModelUpdater:
                 # Deleted, or carried to local_path by an ancestor's move
                 pc.pending_nested_moves.discard(name)
                 pc.nested_moving_with_root.discard(name)
+                self._pipeline.prune_staging_parents(name, pc)
                 continue
             if (
                 any(name.startswith(job + "/") for job in pc.lftp_job_names)

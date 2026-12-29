@@ -768,9 +768,8 @@ class CommandPipeline:
         # pair; fall back to all pairs only if the owner can't be located.
         owner = next((pc for pc in self._pair_contexts if pc.pair_id == move_process.pair_id), None)
         if owner is not None:
-            staging = self._pair_staging_dir(owner)
-            if not failed and staging is not None and is_nested_name(move_process.file_name):
-                prune_empty_staging_parents(staging, move_process.file_name, owner.pending_nested_moves)
+            if not failed and is_nested_name(move_process.file_name):
+                self.prune_staging_parents(move_process.file_name, owner)
             self._sweep_staged_nested(owner)
             owner.local_scan_process.force_scan()
         else:
@@ -969,6 +968,21 @@ class CommandPipeline:
         ]
         pc.staged_nested.difference_update(gone)
         self._persist.staged_nested_file_names.difference_update(persist_key(pc.pair_id, name) for name in gone)
+        for name in gone:
+            self.prune_staging_parents(name, pc)
+
+    def prune_staging_parents(self, name: str, pc: PairContext) -> None:
+        """Remove the empty dirs above `name`, which left staging: after a restart
+        an empty staging/<root> would pass for the root's copy. Leaves any dir that
+        a job, a pending nested download, or a running move or delete is using."""
+        staging = self._pair_staging_dir(pc)
+        if staging is None or pc.lftp_job_names is None:
+            return
+        in_use = [*pc.lftp_job_names, *pc.pending_nested_moves]
+        in_use += [path for pair_id, path in self._queued_this_step if pair_id == pc.pair_id]
+        in_use += [move.file_name for move in self.active_move_processes if move.is_alive()]
+        in_use += [command.filename for command in self.active_command_processes if command.process.is_alive()]
+        prune_empty_staging_parents(staging, name, in_use)
 
     def _get_pair_context_for_command(self, command: Command) -> PairContext | None:
         """Find the pair context for a command based on pair_id."""

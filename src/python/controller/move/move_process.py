@@ -9,7 +9,6 @@ import os
 import shutil
 import stat
 from collections.abc import Collection
-from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import override
 
@@ -17,18 +16,18 @@ from common import AppOneShotProcess, Constants, PipeStream
 from system import apply_umask_modes_to, relative_entries
 
 
-def prune_empty_staging_parents(source_path: str, file_name: str, keep_parents_of: AbstractSet[str]) -> None:
+def prune_empty_staging_parents(source_path: str, file_name: str, in_use: Collection[str]) -> None:
     """Remove the staging dirs above `file_name` that its move emptied, up to
     (not including) source_path. Stops at the first one still holding
-    something, or that a name in `keep_parents_of` lies under: a queued nested
-    job's dir is made at queue time, and pget won't recreate it.
+    something, or that is, holds, or lies inside a path in `in_use`: a queued
+    nested job's dir is made at queue time and pget won't recreate it, and a
+    running mirror fails when a dir it made is gone.
 
-    Runs on the controller thread once the move has finished, so it sees every
-    nested job queued while the move ran."""
+    Runs on the controller thread, so `in_use` has every job queued so far."""
     parent = os.path.dirname(os.path.join(source_path, file_name))
     while os.path.normpath(parent) != os.path.normpath(source_path):
         rel_parent = os.path.relpath(parent, source_path) + os.sep
-        if any(path.startswith(rel_parent) for path in keep_parents_of):
+        if any((path + os.sep).startswith(rel_parent) or rel_parent.startswith(path + os.sep) for path in in_use):
             return
         try:
             os.rmdir(parent)
