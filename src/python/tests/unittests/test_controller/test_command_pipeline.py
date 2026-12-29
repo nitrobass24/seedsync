@@ -1336,6 +1336,32 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         self.assertEqual(["A staging move is in progress for 'Top/Sub/big.bin'"], calls)
         mock_cleanup_cls.assert_not_called()
 
+    @patch("controller.command_pipeline.DeleteLocalProcess")
+    def test_handle_delete_local_rejects_only_an_overlapping_staging_move_of_its_pair(self, mock_delete_cls):
+        for moving_pair, moving, refused in (
+            ("pair-1", "Top/Sub", True),
+            ("pair-1", "Top", True),
+            ("pair-1", "Top/Sub/big.bin", True),
+            ("pair-1", "Top/Sub2", False),
+            ("pair-2", "Top/Sub", False),
+        ):
+            with self.subTest(moving_pair=moving_pair, moving=moving):
+                mock_delete_cls.reset_mock()
+                pc = self._make_pair_context("pair-1")
+                pipeline = self._make_pipeline([pc])
+                pipeline._context.config.controller.use_staging = False
+                pipeline.active_move_processes = [self._fake_move_process(moving_pair, moving)]
+                sub = ModelFile("Sub", True)
+                sub.local_size = 100
+                command = Command(Command.Action.DELETE_LOCAL, "Top/Sub", pair_id="pair-1")
+                calls, notify = self._make_notify()
+
+                result = pipeline._handle_delete_local(command, sub, pc, [], notify)
+
+                self.assertEqual(not refused, result)
+                self.assertEqual([f"A staging move is in progress for '{moving}'"] if refused else [], calls)
+                self.assertEqual(0 if refused else 1, mock_delete_cls.call_count)
+
     @patch("controller.command_pipeline.DeleteRemoteProcess")
     def test_handle_delete_remote_nested_uses_full_path(self, mock_delete_cls):
         pc = self._make_pair_context("pair-1")

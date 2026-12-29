@@ -18,6 +18,8 @@ from enum import Enum
 
 from common import AppOneShotProcess
 
+from .pair_context import PairContext
+
 
 class Command:
     """
@@ -62,12 +64,22 @@ class Command:
 class CommandProcessWrapper:
     """
     Wraps any one-shot command processes launched by the controller
+
+    ``deletes_local_of`` is the pair whose local copy of ``filename`` the process
+    deletes from, None when it deletes nothing locally.
     """
 
-    def __init__(self, process: AppOneShotProcess, post_callback: Callable[[], None], filename: str):
+    def __init__(
+        self,
+        process: AppOneShotProcess,
+        post_callback: Callable[[], None],
+        filename: str,
+        deletes_local_of: PairContext | None = None,
+    ):
         self.process = process
         self.post_callback = post_callback
         self.filename = filename
+        self.deletes_local_of = deletes_local_of
 
 
 MAX_CONCURRENT_COMMAND_PROCESSES = 8

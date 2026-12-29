@@ -294,19 +294,27 @@ class ModelUpdater:
                 self._pipeline.spawn_move_process(file.name, pc)
 
     def _resume_deferred_post_downloads(self) -> None:
-        """Start the post-download step of each held root no move overlaps any more."""
+        """Start the held step of each root no move, local delete or cleanup
+        overlaps any more."""
         for pc in self._pair_contexts:
             for name in list(pc.deferred_post_download):
-                if self._pipeline.find_overlapping_move(name, pc) is not None:
+                if self._pipeline.find_overlapping_move(name, pc) is not None or self._pipeline.local_delete_overlaps(
+                    name, pc
+                ):
                     continue
                 pc.deferred_post_download.discard(name)
                 try:
                     file = self._registry.get_file(name, pair_id=pc.pair_id)
                 except ModelError:
                     continue
-                # Otherwise its state moved on; a later Downloaded diff starts it afresh
                 if file.state == ModelFile.State.DOWNLOADED:
                     self._start_post_download(file, pc)
+                elif file.state in _SETTLED_STATES:
+                    # Its extraction/validation is done; only the move was held
+                    self._pipeline.spawn_move_process(name, pc)
+                # Otherwise its state moved on; a later Downloaded diff starts it afresh.
+                # A move started here may bring no diff to drop the pending name on.
+                self._handle_pending_completion(file, pc)
 
     def _recheck_pending_completion(self, pc: PairContext) -> None:
         """Re-check each pending name once the first active scan is in the model,
@@ -370,6 +378,9 @@ class ModelUpdater:
                 # Done with extract/validate but never moved: a restart cut its
                 # move short. In-session, that move is already spawned by now.
                 self._pipeline.spawn_move_process(file.name, pc)
+                if file.name in pc.deferred_post_download:
+                    # Held: the active scan must keep seeing it in staging
+                    return
             if move_key in self._pipeline.moved_file_keys or file.state in _SETTLED_STATES:
                 pc.pending_completion.discard(file.name)
         elif file.state == ModelFile.State.DOWNLOADED or file.state in _SETTLED_STATES:
@@ -531,6 +542,8 @@ class ModelUpdater:
             # this pair (changed) or this is the default pair.
             if bare_name == fail_key and pc.pair_id is not None:
                 continue
+            if self._pipeline.local_delete_overlaps(bare_name, pc):
+                return  # still failed, so tried again next cycle
             if self._pipeline.spawn_move_process(bare_name, pc):
                 self._move_retry_counts[fail_key] = self._move_retry_counts.get(fail_key, 0) + 1
                 self._logger.info(
@@ -701,9 +714,10 @@ class ModelUpdater:
         The job ending doesn't mean it finished (a Stop ends it too), and the
         scan showing its last bytes can trail the job, so a name stays pending
         until the model has it complete: a stopped partial until it is queued
-        again or deleted. It also waits out a move that overlaps it. Runs after
-        this cycle's scans are in the registry: a row from the cycle before can
-        look complete against a remote size that has since grown.
+        again or deleted. It also waits out a move, local delete or cleanup that
+        overlaps it. Runs after this cycle's scans are in the registry: a row
+        from the cycle before can look complete against a remote size that has
+        since grown.
         """
         if pc.lftp_job_names is None or not pc.remote_scan_in_model:
             # After a restart the pending moves come back before the first remote
@@ -713,8 +727,10 @@ class ModelUpdater:
             if not self._pipeline.in_staging(name, pc):
                 # Deleted, or carried to local_path by an ancestor's move
                 pc.pending_nested_moves.discard(name)
-            elif self._pipeline.find_overlapping_move(name, pc) is None and self._pipeline.staged_nested_complete(
-                name, pc
+            elif (
+                self._pipeline.find_overlapping_move(name, pc) is None
+                and not self._pipeline.local_delete_overlaps(name, pc)
+                and self._pipeline.staged_nested_complete(name, pc)
             ):
                 pc.pending_nested_moves.discard(name)
                 self._pipeline.spawn_move_process(name, pc)
