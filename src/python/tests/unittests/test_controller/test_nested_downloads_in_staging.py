@@ -366,6 +366,65 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
                 sizes = {child.name: child.local_size for child in self.registry.get_file("Top", PAIR).get_children()}
                 self.assertEqual({"g": SIZE, "Sub": SIZE}, sizes)
 
+    def _staged_root_with_older_local_copy(self):
+        for name in self.remote:
+            self.write(name, root=self.local)
+            self.write(name)
+        self.persist.staged_nested_file_names.add(persist_key(PAIR, self.F))
+
+    def test_dangling_link_in_local_path_does_not_stop_the_start(self):
+        """Such as a link into a library whose mount is down"""
+        self._staged_root_with_older_local_copy()
+        link = os.path.join(self.local, self.G)
+        os.remove(link)
+        os.symlink("/nonexistent/g", link)
+        self.start()
+        self.assertEqual(set(), self.pc.pending_completion)
+
+    def test_linked_file_in_local_path_leaves_the_root_out_after_a_restart(self):
+        self._staged_root_with_older_local_copy()
+        elsewhere = self._tempdir()
+        self.write("g", root=elsewhere)
+        link = os.path.join(self.local, self.G)
+        os.remove(link)
+        os.symlink(os.path.join(elsewhere, "g"), link)
+        self.start()
+        self.assertEqual(set(), self.pc.pending_completion)
+
+    def test_linked_dir_in_local_path_is_not_hidden_after_a_restart(self):
+        self.remote.append("Top/L/k")
+        elsewhere = self._tempdir()
+        self.write("k", root=elsewhere)
+        for name in (self.F, self.G):
+            self.write(name, root=self.local)
+            self.write(name)
+        os.symlink(elsewhere, os.path.join(self.local, "Top", "L"))
+        self.persist.staged_nested_file_names.add(persist_key(PAIR, self.F))
+        self.start()
+        self.assertEqual(set(), self.pc.pending_completion)
+        self.cycle()
+        self.assertEqual(S.DOWNLOADED, self.state())
+        sizes = {child.name: child.local_size for child in self.registry.get_file("Top", PAIR).get_children()}
+        self.assertEqual({"g": SIZE, "Sub": SIZE, "L": SIZE}, sizes)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read it anyway")
+    def test_unreadable_local_path_file_does_not_stop_the_start(self):
+        self._staged_root_with_older_local_copy()
+        folder = os.path.join(self.local, "Top", "Sub")
+        os.chmod(folder, 0o444)  # its files are listed, but can't be examined
+        self.addCleanup(os.chmod, folder, 0o755)
+        self.start()
+        self.assertEqual(set(), self.pc.pending_completion)
+
+    def test_extra_file_in_a_complete_local_path_copy_does_not_strand_the_rest(self):
+        self._staged_root_with_older_local_copy()
+        self.write("Top/extracted.txt", root=self.local)
+        self.start()
+        self.assertEqual(set(), self.pc.pending_completion)
+        self.cycle(6)
+        self.assertEqual([], os.listdir(self.staging))
+        self.assertEqual(S.DOWNLOADED, self.state())
+
     def test_root_without_nested_downloads_is_always_scanned_after_a_restart(self):
         """Nothing else would scan it, or start its move"""
         for name in self.remote:

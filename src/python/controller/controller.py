@@ -84,16 +84,19 @@ def holds_top_level_download(staging_dir: str, name: str, staged_nested: set[str
 
 def hides_local_files(staged_root: str, local_root: str) -> bool:
     """True if local_root has a file that staged_root lacks, or has only in part:
-    scanning the staging copy in its place would hide it."""
-    for dirpath, _, filenames in os.walk(local_root):
+    scanning the staging copy in its place would hide it. A link counts as
+    one, and so does a file that can't be examined: this must not stop startup."""
+    for dirpath, dirnames, filenames in os.walk(local_root):
+        if any(os.path.islink(os.path.join(dirpath, name)) for name in [*dirnames, *filenames]):
+            return True
         for filename in filenames:
             path = os.path.join(dirpath, filename)
             staged = os.path.join(staged_root, os.path.relpath(path, local_root))
-            if (
-                not os.path.isfile(staged)
-                or os.path.exists(staged + Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status")
-                or os.path.getsize(staged) < os.path.getsize(path)
-            ):
+            status = staged + Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status"
+            try:
+                if os.path.exists(status) or os.path.getsize(staged) < os.path.getsize(path):
+                    return True
+            except OSError:  # not in staging, or can't be examined
                 return True
     return False
 
