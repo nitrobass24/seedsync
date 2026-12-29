@@ -130,6 +130,8 @@ SeedSync can verify that downloaded files match their remote originals. There ar
 
 Once post-download validation is enabled, a **Validate** button appears next to downloaded files in the dashboard. Click it to manually verify a file at any time. Files show a status of **Validated** (checksum match) or **Corrupt** (mismatch). While a file or folder is being validated, it and anything inside it can't be queued. An automatic validation that can't complete, for example because the server is unreachable, is retried after a minute, then at growing intervals of up to 30 minutes.
 
+With **Auto-validate after download** on, files that are already **Downloaded** and still have a remote copy are also checked in the background, one at a time, after a restart or when the setting is switched on. New downloads are checked first. If **Delete from remote after download** is on too, their remote copies are deleted once they pass.
+
 :::note
 With **Auto-validate after download** and **Delete from remote after download** both on, the remote copy is deleted only after validation passes. If the check fails or can't complete, the remote copy is kept. A folder can also read **Corrupt**, and keep its remote copy, when it contains files matched by the exclude patterns or when auto-extract adds files to it before the check runs. Once the remote copy is gone, the file can't be validated again.
 :::

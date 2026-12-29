@@ -30,18 +30,31 @@ class ValidationRetries:
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         self._clock = clock
         self._owed: dict[str, _Owed] = {}
+        self._queued: set[str] = set()
 
     def is_due(self, key: str, *, downloaded: bool) -> bool:
         """True if the root may be requested now.
 
         A Downloaded root becomes owed here. One that is already Extracted counts
-        only if it was owed before: validating every old Extracted folder would
-        mark those holding their extracted files Corrupt.
+        only if it was owed before: files extracted in an earlier session are left alone.
         """
         if downloaded:
             self._owed.setdefault(key, _Owed())
         owed = self._owed.get(key)
         return owed is not None and self._clock() >= owed.not_before
+
+    def not_before(self, key: str) -> float:
+        """When an owed root is due; 0 if it was never tried."""
+        return self._owed[key].not_before
+
+    def queued(self, key: str) -> None:
+        """The root, or something in it, is being downloaded."""
+        self._queued.add(key)
+        self.reset(key)
+
+    def was_queued(self, key: str) -> bool:
+        """True for a root downloaded in this session and not checked since."""
+        return key in self._queued
 
     def failed(self, key: str) -> None:
         """The check ended in an error: wait, twice as long each time."""
@@ -66,3 +79,4 @@ class ValidationRetries:
     def settled(self, key: str) -> None:
         """The check passed or found a mismatch: nothing is owed."""
         self._owed.pop(key, None)
+        self._queued.discard(key)

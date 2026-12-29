@@ -269,7 +269,7 @@ class CommandPipeline:
             for names in outdated:
                 names.discard(root_key)
             self.sync_persist_callback()
-        self.validation_retries.reset(root_key)
+        self.validation_retries.queued(root_key)
         self._queued_this_step.append((pc.pair_id, file.full_path))
         return True
 

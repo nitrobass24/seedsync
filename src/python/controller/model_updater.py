@@ -281,15 +281,21 @@ class ModelUpdater:
                 self._pipeline.spawn_move_process(file.name, pc)
 
     def _resume_deferred_post_downloads(self) -> None:
-        """Start the post-download step of each held root no move overlaps any more."""
+        """Start the post-download step of each held root no move overlaps any more.
+
+        Also of each root still in staging: its move waited for a validation that may
+        no longer come (auto-validate turned off, or the remote copy gone)."""
         for pc in self._pair_contexts:
-            for name in list(pc.deferred_post_download):
+            for name in pc.deferred_post_download | pc.pending_completion:
                 if self._pipeline.find_overlapping_move(name, pc) is not None:
                     continue
                 pc.deferred_post_download.discard(name)
                 try:
                     file = self._registry.get_file(name, pair_id=pc.pair_id)
                 except ModelError:
+                    continue
+                pkey = persist_key(pc.pair_id, name)
+                if pkey in self._pipeline.moved_file_keys or pkey in self._pipeline.pending_validation_keys:
                     continue
                 # Otherwise its state moved on; a later Downloaded diff starts it afresh
                 if file.state == ModelFile.State.DOWNLOADED:
