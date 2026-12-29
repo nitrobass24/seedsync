@@ -72,8 +72,17 @@ class TestDeleteLocalProcess(unittest.TestCase):
 
             self.assertEqual(["f.bin2"], os.listdir(root))
 
+    def test_a_directory_named_like_a_temp_file_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("Top", "Top.lftp"):
+                os.makedirs(os.path.join(root, name, "Sub"))
+
+            DeleteLocalProcess(root, "Top").run_once()
+
+            self.assertEqual(["Top.lftp"], os.listdir(root))
+
     @patch("controller.delete.delete_process.os.remove")
-    @patch("controller.delete.delete_process.os.path.isfile", return_value=True)
+    @patch("controller.delete.delete_process.os.path.isfile", side_effect=lambda p: p == "/base/myfile.txt")
     @patch("controller.delete.delete_process.os.path.exists", side_effect=lambda p: p == "/base/myfile.txt")
     @patch("controller.delete.delete_process.os.path.realpath")
     def test_regular_file_uses_os_remove(self, mock_realpath, mock_exists, mock_isfile, mock_remove):
