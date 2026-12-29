@@ -205,8 +205,8 @@ class TestControllerLftpWiring(unittest.TestCase):
 
     def _restart_with_nested(self, staged_files, local_dirs=(), nested="Top/Sub/f.bin"):
         """Seeded state after a restart with `staged_files` (a trailing "/" makes an
-        empty dir) in the pair's staging dir, `local_dirs` in local_path, and
-        nested download `nested` tracked."""
+        empty dir) in the pair's staging dir, `local_dirs` (a ".bin" one is
+        a file) in local_path, and nested download `nested` tracked."""
         ctx = _make_context(protocol="sftp", remote_port=22, remote_ftp_port=21, verify_cert=False)
         with tempfile.TemporaryDirectory() as staging, tempfile.TemporaryDirectory() as local:
             ctx.config.controller.use_staging = True
@@ -218,7 +218,11 @@ class TestControllerLftpWiring(unittest.TestCase):
                     with open(path, "w") as f:
                         f.write("x")
             for rel in local_dirs:
-                os.makedirs(os.path.join(local, rel))
+                if rel.endswith(".bin"):
+                    os.makedirs(os.path.dirname(os.path.join(local, rel)))
+                    open(os.path.join(local, rel), "w").close()
+                else:
+                    os.makedirs(os.path.join(local, rel))
             controller = self._build_controller(ctx)
             controller._Controller__persist.staged_nested_file_names.add(persist_key("p1", nested))
             with (
@@ -236,9 +240,9 @@ class TestControllerLftpWiring(unittest.TestCase):
         return pc, mock_active_scanner.call_args.kwargs["initial_files"]
 
     def test_stopped_partial_holding_a_nested_download_is_scanned_after_a_restart(self):
-        """The rest of the partial is seen by no other scan (#879). With Top in
-        local_path too, scanning it would hide the files there."""
-        for local_dirs, seeded in (((), ["Top"]), (("Top/Sub",), [])):
+        """The rest of the partial is seen by no other scan (#879). With files of
+        Top in local_path that it lacks, scanning it would hide those."""
+        for local_dirs, seeded in (((), ["Top"]), (("Top/Sub",), ["Top"]), (("Top/Sub/old.bin",), [])):
             with self.subTest(local_dirs=local_dirs):
                 pc, initial_files = self._restart_with_nested(
                     ["Top/Sub/f.bin", "Top/Sub/g.bin.lftp", "Top/Sub/g.bin.lftp-pget-status"], local_dirs
@@ -309,7 +313,7 @@ class TestControllerLftpWiring(unittest.TestCase):
         self.assertEqual(ModelFile.State.DEFAULT, state)
 
     def test_sibling_sharing_a_nested_downloads_name_prefix_is_not_taken_for_part_of_it(self):
-        for local_dirs, seeded in (((), ["Top"]), (("Top/Sub", "Top/Sub2"), [])):
+        for local_dirs, seeded in (((), ["Top"]), (("Top/Sub", "Top/Sub2"), ["Top"])):
             with self.subTest(local_dirs=local_dirs):
                 pc, initial_files = self._restart_with_nested(
                     ["Top/Sub/f.bin.lftp", "Top/Sub2/a"], local_dirs, nested="Top/Sub"

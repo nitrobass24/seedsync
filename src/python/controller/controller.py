@@ -82,6 +82,22 @@ def holds_top_level_download(staging_dir: str, name: str, staged_nested: set[str
     return False
 
 
+def hides_local_files(staged_root: str, local_root: str) -> bool:
+    """True if local_root has a file that staged_root lacks, or has only in part:
+    scanning the staging copy in its place would hide it."""
+    for dirpath, _, filenames in os.walk(local_root):
+        for filename in filenames:
+            path = os.path.join(dirpath, filename)
+            staged = os.path.join(staged_root, os.path.relpath(path, local_root))
+            if (
+                not os.path.isfile(staged)
+                or os.path.exists(staged + Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status")
+                or os.path.getsize(staged) < os.path.getsize(path)
+            ):
+                return True
+    return False
+
+
 class Controller:
     """
     Top-level class that controls the behaviour of the app
@@ -273,14 +289,17 @@ class Controller:
         if effective_local_path != local_path:
             staged_nested = restore_staged_nested(self.__persist, pair_id, effective_local_path)
             # A top-level name holding nested downloads is scanned through them
-            # when it is there only for them, or is in local_path too: its staging
-            # copy would stand in for the local_path one and hide the files there.
+            # when it is there only for them, or lacks files it has in local_path:
+            # its staging copy would stand in for the local_path one and hide those.
             nested_roots = {path.split("/", 1)[0] for path in staged_nested}
             left_in_staging = {
                 name
                 for name in staged_top_level_names(effective_local_path)
                 if holds_top_level_download(effective_local_path, name, staged_nested)
-                and not (name in nested_roots and os.path.exists(os.path.join(local_path, name)))
+                and not (
+                    name in nested_roots
+                    and hides_local_files(os.path.join(effective_local_path, name), os.path.join(local_path, name))
+                )
             }
         active_scanner = ActiveScanner(
             effective_local_path,

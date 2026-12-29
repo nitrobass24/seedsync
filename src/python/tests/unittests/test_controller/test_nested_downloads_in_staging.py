@@ -318,6 +318,62 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
         self.cycle(4)
         self.assert_all_moved()
 
+    def _restart_with_root_downloaded_again(self):
+        """Top is in local_path already; all of it is in staging again, f tracked."""
+        for name in self.remote:
+            self.write(name, root=self.local)
+        self.remote.append("Top/n")
+        self.cycle()
+        self.queue("Top")
+        self.write(self.G)
+        self.stop(self.F, "Top/n")
+        self.queue(self.F)
+        self.write("Top/n")
+        self.finish_nested()
+        self.start()
+
+    def test_root_downloaded_again_moves_whole_after_a_restart(self):
+        self._restart_with_root_downloaded_again()
+        self.cycle(4)
+        self.assert_all_moved()
+        self.assertEqual(S.DOWNLOADED, self.state())
+
+    def test_local_path_files_staging_lacks_are_not_hidden_after_a_restart(self):
+        """Missing from staging, smaller there, or not finished there: Top is then
+        scanned in local_path, and only the nested download moves."""
+
+        def missing():
+            os.remove(os.path.join(self.staging, self.G))
+
+        def smaller():
+            self.write(self.G, SIZE // 2)
+
+        def unfinished():
+            self.write(self.G + ".lftp-pget-status")
+
+        for spoil in (missing, smaller, unfinished):
+            with self.subTest(spoil=spoil.__name__):
+                self.setUp()
+                for name in self.remote:
+                    self.write(name, root=self.local)
+                    self.write(name)
+                self.write("Top/stray.txt")
+                self.persist.staged_nested_file_names.add(persist_key(PAIR, self.F))
+                spoil()
+                self.start()
+                self.cycle()
+                self.assertEqual(S.DOWNLOADED, self.state())
+                sizes = {child.name: child.local_size for child in self.registry.get_file("Top", PAIR).get_children()}
+                self.assertEqual({"g": SIZE, "Sub": SIZE}, sizes)
+
+    def test_root_without_nested_downloads_is_always_scanned_after_a_restart(self):
+        """Nothing else would scan it, or start its move"""
+        for name in self.remote:
+            self.write(name, root=self.local)
+        self.write(self.F)
+        self.start()
+        self.assertEqual({"Top"}, self.pc.pending_completion)
+
     def test_root_is_validated_whole(self):
         """However the check ends, the root's move follows it."""
         for error, state in ((None, S.VALIDATED), ("ssh error", S.DOWNLOADED)):
