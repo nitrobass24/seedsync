@@ -128,7 +128,7 @@ SeedSync can verify that downloaded files match their remote originals. There ar
 - **Auto-validate after download**: Automatically queue files for validation when their download finishes. Requires post-download validation to be enabled.
 - **Hash Algorithm**: Algorithm used for both inline verification and post-download validation. Options: `md5`, `sha1`, `sha256`.
 
-Once post-download validation is enabled, a **Validate** button appears next to downloaded files in the dashboard. Click it to manually verify a file at any time. Files show a status of **Validated** (checksum match) or **Corrupt** (mismatch). While a file or folder is being validated, it and anything inside it can't be queued.
+Once post-download validation is enabled, a **Validate** button appears next to downloaded files in the dashboard. Click it to manually verify a file at any time. Files show a status of **Validated** (checksum match) or **Corrupt** (mismatch). While a file or folder is being validated, it and anything inside it can't be queued. An automatic validation that can't complete, for example because the server is unreachable, is retried after a minute, then at growing intervals of up to 30 minutes.
 
 :::note
 With **Auto-validate after download** and **Delete from remote after download** both on, the remote copy is deleted only after validation passes. If the check fails or can't complete, the remote copy is kept. A folder can also read **Corrupt**, and keep its remote copy, when it contains files matched by the exclude patterns or when auto-extract adds files to it before the check runs. Once the remote copy is gone, the file can't be validated again.
