@@ -1366,6 +1366,25 @@ class TestRestoredDownloadIsMoved(unittest.TestCase):
         self.assertEqual(set(), self.pc.pending_completion)
         self.pipeline.spawn_move_process.assert_not_called()
 
+    def test_stopped_partial_holding_a_nested_download_shows_its_sizes_and_only_the_nested_one_moves(self):
+        def show(g_size):
+            show = SystemFile("Show", 10 + g_size, True)
+            show.add_child(SystemFile("f.bin", 10, False))
+            show.add_child(SystemFile("g.bin", g_size, False))
+            return show
+
+        self.pc.staged_nested = {"Show/f.bin"}
+        self.pc.pending_nested_moves = {"Show/f.bin"}
+        self.pc.remote_scan_in_model = False
+        self._cycle(self.pc.active_scan_process, [show(5), SystemFile("Show/f.bin", 10, False)])
+        self._cycle(self.pc.remote_scan_process, [show(20)])
+
+        row = self.updater._registry.get_file("Show", pair_id="pair-1")
+        self.assertEqual(ModelFile.State.DEFAULT, row.state)
+        self.assertEqual({"f.bin": 10, "g.bin": 5}, {c.name: c.local_size for c in row.get_children()})
+        self.pipeline.spawn_move_process.assert_called_once_with("Show/f.bin", self.pc)
+        self.assertEqual({"Show"}, self.pc.pending_completion)
+
 
 def _bare_updater(pc, context, persist=None, pipeline=None, registry=None):
     return ModelUpdater(
