@@ -82,14 +82,10 @@ class AutoValidator:
         for file in self._registry.get_all_files():
             if file.state not in _UNCHECKED_STATES or file.remote_size is None or file.local_size is None:
                 continue
-            downloaded = file.state == ModelFile.State.DOWNLOADED
-            if file.is_dir and not downloaded:
-                # Its extracted files aren't on the remote, so it would read Corrupt
-                continue
             pkey = persist_key(file.pair_id, file.name)
             if pkey in self._pipeline.pending_validation_keys:
                 continue
-            if self._pipeline.validation_retries.is_due(pkey, downloaded=downloaded):
+            if self._pipeline.validation_retries.is_due(pkey, downloaded=file.state == ModelFile.State.DOWNLOADED):
                 due.append((file, pkey, pairs[file.pair_id]))
         return due
 

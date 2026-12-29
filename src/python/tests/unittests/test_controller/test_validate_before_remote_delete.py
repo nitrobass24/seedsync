@@ -345,8 +345,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
 
     def test_error_during_extraction_is_retried_once_extracted(self):
-        """Not a folder: its extracted files are local-only, so it would read Corrupt"""
-        for root, retried in ((SystemFile("Show", 10), True), (_folder(ep1=10), False)):
+        for root in (SystemFile("Show", 10), _folder(ep1=10)):
             with self.subTest(is_dir=root.is_dir):
                 self._build()
                 self._cycle(remote=[root], local=[root])
@@ -355,13 +354,27 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 self.assertEqual((S.EXTRACTED, False, False), self._cycle())
                 self.extract.pop_completed.return_value = []
                 self.now += 60
-                self.assertEqual((S.EXTRACTED, retried, False), self._cycle())
+                self.assertEqual((S.EXTRACTED, True, False), self._cycle())
 
-    def test_file_extracted_in_an_earlier_session_is_not_validated(self):
+    def test_folder_extracted_while_another_file_is_checked_is_validated(self):
+        movie, show = SystemFile("Movie", 5), _folder(ep1=10)
+        self._cycle(remote=[movie, show], local=[movie])
+        self.assertEqual(["Movie"], self._requested())
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(local=[movie, show]))
+        self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Show", True)]
+        self.assertEqual((S.EXTRACTED, False, False), self._cycle())
+        self.extract.pop_completed.return_value = []
+        self._cycle(passed="Movie")
+        self.assertEqual([Action.DELETE_REMOTE], [c[0][0].action for c in self.queue_command.call_args_list])
+        self.assertEqual("Movie", self.queue_command.call_args[0][0].filename)
+        self.assertEqual(["Show"], self._requested())
+        self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
+
+    def test_folder_extracted_in_an_earlier_session_is_not_validated(self):
         self.persist.extracted_file_names.add("Show")
         self.updater.sync_persist_to_all_builders()
-        archive = [SystemFile("Show", 10)]
-        self.assertEqual((S.EXTRACTED, False, False), self._cycle(remote=archive, local=archive))
+        folder = [_folder(ep1=10)]
+        self.assertEqual((S.EXTRACTED, False, False), self._cycle(remote=folder, local=folder))
 
     def test_local_scan_landing_before_the_remote_one_is_validated(self):
         self.persist.downloaded_file_names.add("Show")
@@ -403,10 +416,10 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
 
     def test_root_extracted_while_held_is_validated(self):
         self._build(staging=True)
-        self.pipeline.active_move_processes = [MagicMock(pair_id=None, file_name="Show")]
-        archive = [SystemFile("Show", 10)]
-        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=archive, local=archive))
-        self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Show", False)]
+        self.pipeline.active_move_processes = [MagicMock(pair_id=None, file_name="Show/ep1")]
+        folder = [_folder(ep1=10)]
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=folder, local=folder))
+        self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Show", True)]
         self.assertEqual((S.EXTRACTED, False, False), self._cycle())
         self.extract.pop_completed.return_value = []
 
