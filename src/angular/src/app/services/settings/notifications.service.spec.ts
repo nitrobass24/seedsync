@@ -35,7 +35,7 @@ describe('NotificationsService', () => {
     req.flush({});
 
     expect(result!.success).toBe(true);
-    expect(result!.message).toBe('Notification sent successfully');
+    expect(result!.message).toBe('settings.notificationSent');
   });
 
   it("test('discord') surfaces server-provided error message on failure", () => {
@@ -58,7 +58,7 @@ describe('NotificationsService', () => {
     httpMock.expectOne('/server/notifications/test/discord').error(new ProgressEvent('error'));
 
     expect(result!.success).toBe(false);
-    expect(result!.message).toBe('Notification failed');
+    expect(result!.message).toBe('settings.notificationFailed');
   });
 
   it("test('telegram') returns success on HTTP 200", () => {
@@ -70,7 +70,7 @@ describe('NotificationsService', () => {
     req.flush({});
 
     expect(result!.success).toBe(true);
-    expect(result!.message).toBe('Notification sent successfully');
+    expect(result!.message).toBe('settings.notificationSent');
   });
 
   it("test('telegram') surfaces server-provided error message on failure", () => {
@@ -93,6 +93,6 @@ describe('NotificationsService', () => {
     httpMock.expectOne('/server/notifications/test/telegram').error(new ProgressEvent('error'));
 
     expect(result!.success).toBe(false);
-    expect(result!.message).toBe('Notification failed');
+    expect(result!.message).toBe('settings.notificationFailed');
   });
 });

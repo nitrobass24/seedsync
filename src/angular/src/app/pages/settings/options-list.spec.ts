@@ -58,7 +58,7 @@ describe('OPTIONS_CONTEXT_FTPS options', () => {
   it('renders Remote FTP Port as a text field requiring restart', () => {
     const port = findFtpsOption('lftp', 'remote_ftp_port');
     expect(port.type).toBe(OptionType.Text);
-    expect(port.label).toBe('Remote FTP Port');
+    expect(port.label).toBe('setting.lftp.remote_ftp_port.label');
     expect(port.requiresRestart).toBe(true);
   });
 
@@ -194,7 +194,7 @@ describe('applyDisableRules: buildValidateContext', () => {
 
     // validateDisabled options carry no overrideNote, so the description is unchanged.
     expect(autoValidate.description).toBe(
-      'Automatically validate files when download completes. Requires post-download validation above.',
+      'setting.validate.auto_validate.description',
     );
   });
 

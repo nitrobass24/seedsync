@@ -31,6 +31,8 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
       use_temp_file: false,
       net_limit_rate: null,
       net_socket_buffer: null,
+      sftp_max_packets_in_flight: null,
+      sftp_size_read: null,
       pget_min_chunk_size: null,
       mirror_parallel_directories: false,
       net_timeout: null,

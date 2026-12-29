@@ -404,7 +404,7 @@ describe('FileListComponent', () => {
     component.onAction(event);
 
     expect(mockNotifService.show).toHaveBeenCalledTimes(1);
-    expect(mockNotifService.show.mock.calls[0][0].text).toBe('Action failed');
+    expect(mockNotifService.show.mock.calls[0][0].text).toBe('action.failed');
     expect(event.clearActiveAction).toHaveBeenCalledTimes(1);
   });
 
@@ -488,7 +488,8 @@ describe('FileListComponent', () => {
     expect(mockNotifService.show).toHaveBeenCalledTimes(1);
     const notif = mockNotifService.show.mock.calls[0][0];
     expect(notif.level).toBe(NotificationLevel.DANGER);
-    expect(notif.text).toBe('1 of 2 items failed');
+    expect(notif.text).toBe('action.bulkFailed');
+    expect(notif.params).toEqual({ failures: 1, total: 2 });
   });
 
   it('should not show a banner when all bulk items succeed', () => {

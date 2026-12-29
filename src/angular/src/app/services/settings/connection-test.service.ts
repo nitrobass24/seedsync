@@ -21,10 +21,10 @@ export class ConnectionTestService {
 
   testConnection(): Observable<ConnectionTestResult> {
     return this.http.post(TEST_CONNECTION_URL, {}).pipe(
-      map(() => ({ success: true, message: 'Connection successful' })),
+      map(() => ({ success: true, message: 'common.connectionSuccessful' })),
       catchError((err: HttpErrorResponse) =>
         of({
-          ...failureFromHttpError(err, 'Connection failed'),
+          ...failureFromHttpError(err, 'common.connectionFailed'),
           credentialError: errorBodyFromHttpError(err)?.['credential_error'] === true,
         }),
       ),

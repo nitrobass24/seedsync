@@ -124,6 +124,21 @@ class TestLftpSpawn(unittest.TestCase):
         self.assertNotIn("ftp:ssl-force", settings)
         self.assertNotIn("ssl:verify-certificate", settings)
 
+    def test_sftp_pipelining_settings_send_the_exact_set_commands(self):
+        """The lftp `set` stream is a contract: pin the variable names and values."""
+        lftp, fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+
+        lftp.sftp_max_packets_in_flight = 128
+        lftp.sftp_size_read = 131072
+
+        self.assertIn("set sftp:max-packets-in-flight 128", fake.sendlines)
+        self.assertIn("set sftp:size-read 131072", fake.sendlines)
+        for bad in (0, -1):
+            with self.assertRaises(ValueError):
+                lftp.sftp_max_packets_in_flight = bad
+            with self.assertRaises(ValueError):
+                lftp.sftp_size_read = bad
+
     def test_lftp_spawn_ftps(self):
         """FTPS protocol uses ftp:// + the FTP transfer port and issues the
         TLS settings, skipping the sftp:* settings."""

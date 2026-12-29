@@ -1,28 +1,30 @@
 import {
     Component, ChangeDetectionStrategy, ChangeDetectorRef, OnDestroy, input, output, inject
 } from '@angular/core';
+import { TranslocoPipe } from '@jsverse/transloco';
 import { DoubleClickConfirm } from '../../common/double-click-confirm';
 import { FileAction } from '../../models/file-action';
 
 @Component({
     selector: 'app-bulk-action-bar',
     standalone: true,
+    imports: [TranslocoPipe],
     template: `
         <div class="bulk-bar">
-            <span class="count">{{ count() }} selected</span>
-            <button class="btn btn-sm btn-outline-primary" (click)="actionEvent.emit(FileAction.QUEUE)">Queue</button>
-            <button class="btn btn-sm btn-outline-warning" (click)="actionEvent.emit(FileAction.STOP)">Stop</button>
+            <span class="count">{{ 'files.selected' | transloco: { count: count() } }}</span>
+            <button class="btn btn-sm btn-outline-primary" (click)="actionEvent.emit(FileAction.QUEUE)">{{ 'action.queue' | transloco }}</button>
+            <button class="btn btn-sm btn-outline-warning" (click)="actionEvent.emit(FileAction.STOP)">{{ 'action.stop' | transloco }}</button>
             <button class="btn btn-sm btn-outline-danger"
                     [class.confirming]="confirmingDelete === 'local'"
                     (click)="onDeleteLocal()">
-                {{ confirmingDelete === 'local' ? 'Confirm?' : 'Delete Local' }}
+                {{ (confirmingDelete === 'local' ? 'action.confirm' : 'action.deleteLocal') | transloco }}
             </button>
             <button class="btn btn-sm btn-outline-danger"
                     [class.confirming]="confirmingDelete === 'remote'"
                     (click)="onDeleteRemote()">
-                {{ confirmingDelete === 'remote' ? 'Confirm?' : 'Delete Remote' }}
+                {{ (confirmingDelete === 'remote' ? 'action.confirm' : 'action.deleteRemote') | transloco }}
             </button>
-            <button class="btn btn-sm btn-outline-secondary" (click)="clearEvent.emit()">Clear</button>
+            <button class="btn btn-sm btn-outline-secondary" (click)="clearEvent.emit()">{{ 'action.clear' | transloco }}</button>
         </div>
     `,
     styles: [`

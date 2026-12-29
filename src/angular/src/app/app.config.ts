@@ -5,6 +5,7 @@ import { provideHttpClient, withInterceptors, withXhr } from '@angular/common/ht
 import { apiKeyInterceptor } from './services/utils/api-key.interceptor';
 
 import { ROUTES } from './routes';
+import { provideI18n } from './i18n/i18n';
 import { CachedReuseStrategy } from './common/cached-reuse-strategy';
 import { StreamDispatchService } from './services/base/stream-dispatch.service';
 import { ConnectedService } from './services/utils/connected.service';
@@ -15,6 +16,7 @@ import { ViewFileFilterService } from './services/files/view-file-filter.service
 import { ViewFileSortService } from './services/files/view-file-sort.service';
 import { VIEW_FILE_COALESCE_MS } from './services/files/view-file.service';
 import { ThemeService } from './services/utils/theme.service';
+import { LanguageService } from './services/utils/language.service';
 import { ConfigService } from './services/settings/config.service';
 import { AutoQueueService } from './services/autoqueue/autoqueue.service';
 
@@ -49,6 +51,8 @@ export const appConfig: ApplicationConfig = {
     provideBrowserGlobalErrorListeners(),
     provideRouter(ROUTES),
     provideHttpClient(withXhr(), withInterceptors([apiKeyInterceptor])),
+    provideI18n(),
+    provideAppInitializer(() => inject(LanguageService).init()),
     { provide: RouteReuseStrategy, useClass: CachedReuseStrategy },
     // Coalesce the per-file SSE fan-out into one view rebuild per ~100ms window
     // (issue #521). The backend controller loop ticks every ~0.5s, so this batches

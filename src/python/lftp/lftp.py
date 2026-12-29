@@ -57,6 +57,8 @@ class Lftp:
     __SET_TEMP_FILE_NAME = "xfer:temp-file-name"
     __SET_SFTP_AUTO_CONFIRM = "sftp:auto-confirm"
     __SET_SFTP_CONNECT_PROGRAM = "sftp:connect-program"
+    __SET_SFTP_MAX_PACKETS_IN_FLIGHT = "sftp:max-packets-in-flight"
+    __SET_SFTP_SIZE_READ = "sftp:size-read"
     __SET_MIRROR_SET_PERMISSIONS = "mirror:set-permissions"
     __SET_NET_SOCKET_BUFFER = "net:socket-buffer"
     __SET_MIRROR_PARALLEL_DIRECTORIES = "mirror:parallel-directories"
@@ -506,6 +508,26 @@ class Lftp:
     @sftp_connect_program.setter
     def sftp_connect_program(self, program: str):
         self.__set(Lftp.__SET_SFTP_CONNECT_PROGRAM, program)
+
+    @property
+    def sftp_max_packets_in_flight(self) -> int:
+        return int(self.__get(Lftp.__SET_SFTP_MAX_PACKETS_IN_FLIGHT))
+
+    @sftp_max_packets_in_flight.setter
+    def sftp_max_packets_in_flight(self, value: int):
+        if value < 1:
+            raise ValueError("Number of packets in flight must be positive")
+        self.__set(Lftp.__SET_SFTP_MAX_PACKETS_IN_FLIGHT, str(value))
+
+    @property
+    def sftp_size_read(self) -> int:
+        return int(self.__get(Lftp.__SET_SFTP_SIZE_READ), 0)
+
+    @sftp_size_read.setter
+    def sftp_size_read(self, value: int):
+        if value < 1:
+            raise ValueError("Read size must be positive")
+        self.__set(Lftp.__SET_SFTP_SIZE_READ, str(value))
 
     @property
     def net_socket_buffer(self) -> str:

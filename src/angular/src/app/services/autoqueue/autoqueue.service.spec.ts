@@ -105,7 +105,8 @@ describe('AutoQueueService', () => {
     service.add('*.mkv').subscribe(r => result = r);
 
     expect(result!.success).toBe(false);
-    expect(result!.errorMessage).toContain('already exists');
+    expect(result!.errorMessage).toBe('autoqueue.patternExists');
+    expect(result!.errorParams).toEqual({ pattern: '*.mkv' });
   });
 
   it('should append pattern to local list on successful add', () => {
@@ -248,7 +249,7 @@ describe('AutoQueueService', () => {
     service.remove('nonexistent').subscribe(r => result = r);
 
     expect(result!.success).toBe(false);
-    expect(result!.errorMessage).toContain('not found');
+    expect(result!.errorMessage).toBe('autoqueue.patternNotFound');
   });
 
   // --- GET failure ---

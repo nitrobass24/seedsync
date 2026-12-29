@@ -18,8 +18,8 @@ export class NotificationsService {
 
   test(channel: NotificationChannel): Observable<TestResult> {
     return this.http.post(`${BASE_URL}/${channel}`, {}).pipe(
-      map(() => ({ success: true, message: 'Notification sent successfully' })),
-      catchError((err: HttpErrorResponse) => of(failureFromHttpError(err, 'Notification failed'))),
+      map(() => ({ success: true, message: 'settings.notificationSent' })),
+      catchError((err: HttpErrorResponse) => of(failureFromHttpError(err, 'settings.notificationFailed'))),
     );
   }
 }

@@ -2,6 +2,7 @@ import { Component, ChangeDetectionStrategy, ChangeDetectorRef, DestroyRef, OnDe
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { AsyncPipe, NgTemplateOutlet } from '@angular/common';
+import { TranslocoPipe } from '@jsverse/transloco';
 import { EMPTY } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 
@@ -18,7 +19,7 @@ type PathPairPathField = 'remote_path' | 'local_path';
 @Component({
   selector: 'app-path-pairs',
   standalone: true,
-  imports: [FormsModule, AsyncPipe, NgTemplateOutlet, DirectoryPickerComponent],
+  imports: [FormsModule, AsyncPipe, NgTemplateOutlet, DirectoryPickerComponent, TranslocoPipe],
   templateUrl: './path-pairs.component.html',
   styleUrls: ['./path-pairs.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -48,6 +49,7 @@ export class PathPairsComponent implements OnInit, OnDestroy {
   addForm: Omit<PathPair, 'id'> = this.emptyForm();
 
   // Error message
+  /** Translation key of the current error. */
   errorMessage: string | null = null;
 
   // Double-click delete confirmation
@@ -104,14 +106,14 @@ export class PathPairsComponent implements OnInit, OnDestroy {
     this.errorMessage = null;
     this.pathPairsService.create(this.addForm).pipe(
       catchError(() => {
-        this.errorMessage = 'A path pair with that name already exists.';
+        this.errorMessage = 'pairs.errorExists';
         this.cdr.markForCheck();
         return EMPTY;
       }),
       takeUntilDestroyed(this.destroyRef),
     ).subscribe((created) => {
       if (!created) {
-        this.errorMessage = 'Failed to create path pair. Please try again.';
+        this.errorMessage = 'pairs.errorCreate';
         this.cdr.markForCheck();
         return;
       }
@@ -155,14 +157,14 @@ export class PathPairsComponent implements OnInit, OnDestroy {
     this.errorMessage = null;
     this.pathPairsService.update({ id: this.editingId, ...this.editForm }).pipe(
       catchError(() => {
-        this.errorMessage = 'A path pair with that name already exists.';
+        this.errorMessage = 'pairs.errorExists';
         this.cdr.markForCheck();
         return EMPTY;
       }),
       takeUntilDestroyed(this.destroyRef),
     ).subscribe((updated) => {
       if (!updated) {
-        this.errorMessage = 'Failed to update path pair. Please try again.';
+        this.errorMessage = 'pairs.errorUpdate';
         this.cdr.markForCheck();
         return;
       }
@@ -187,7 +189,7 @@ export class PathPairsComponent implements OnInit, OnDestroy {
         if (success) {
           this.errorMessage = null;
         } else {
-          this.errorMessage = 'Failed to delete path pair. Please try again.';
+          this.errorMessage = 'pairs.errorDelete';
         }
         this.cdr.markForCheck();
       });
@@ -214,13 +216,13 @@ export class PathPairsComponent implements OnInit, OnDestroy {
     ).subscribe({
       next: (result) => {
         if (!result) {
-          this.errorMessage = 'Failed to update path pair. Please try again.';
+          this.errorMessage = 'pairs.errorUpdate';
           this.pathPairsService.refresh();
         }
         this.cdr.markForCheck();
       },
       error: () => {
-        this.errorMessage = 'Failed to update path pair. Please try again.';
+        this.errorMessage = 'pairs.errorUpdate';
         this.pathPairsService.refresh();
         this.cdr.markForCheck();
       },
@@ -255,7 +257,7 @@ export class PathPairsComponent implements OnInit, OnDestroy {
     ).subscribe({
       next: (result) => {
         if (!result) {
-          this.errorMessage = 'Failed to attach integration. Please try again.';
+          this.errorMessage = 'pairs.errorAttach';
         } else {
           this.arrPickerPairId = null;
         }
@@ -265,7 +267,7 @@ export class PathPairsComponent implements OnInit, OnDestroy {
         // 409 from the service is the only path that errors; treat any error
         // as a conflict-style failure and keep the picker open so the user can
         // retry.
-        this.errorMessage = 'Failed to attach integration. Please try again.';
+        this.errorMessage = 'pairs.errorAttach';
         this.cdr.markForCheck();
       },
     });
@@ -282,12 +284,12 @@ export class PathPairsComponent implements OnInit, OnDestroy {
     ).subscribe({
       next: (result) => {
         if (!result) {
-          this.errorMessage = 'Failed to detach integration. Please try again.';
+          this.errorMessage = 'pairs.errorDetach';
         }
         this.cdr.markForCheck();
       },
       error: () => {
-        this.errorMessage = 'Failed to detach integration. Please try again.';
+        this.errorMessage = 'pairs.errorDetach';
         this.cdr.markForCheck();
       },
     });
