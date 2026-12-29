@@ -114,6 +114,10 @@ class ModelUpdater:
             self._update_pair_model_state(pc, latest_extract_statuses, latest_validate_statuses)
 
         self._process_extraction_completions(latest_extracted_results)
+        # Before the model is built: this cycle's statuses no longer list a finished
+        # validation, so without its result the root would read Downloaded again and be
+        # validated a second time, racing the remote delete a pass allows (#881).
+        self._process_validation_results(latest_validated_results, latest_failed_validations)
 
         new_model = self._build_aggregate_model()
         model_diff = None if new_model is None else self._registry.apply_diff(new_model)
@@ -133,7 +137,6 @@ class ModelUpdater:
 
         self._prune_stale_persist()
         self._process_extraction_failures(latest_failed_extractions)
-        self._process_validation_results(latest_validated_results, latest_failed_validations)
         self._retry_failed_moves()
         self._resume_deferred_post_downloads()
         self._update_controller_status()

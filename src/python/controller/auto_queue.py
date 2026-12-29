@@ -208,6 +208,7 @@ class AutoQueue:
         self.__patterns_only = context.config.autoqueue.patterns_only
         self.__auto_extract_enabled = context.config.autoqueue.auto_extract
         self.__auto_delete_remote_enabled = context.config.autoqueue.auto_delete_remote
+        self.__auto_validate_enabled = context.config.validate.enabled and context.config.validate.auto_validate
         self.__delete_remote_retry_cycles: dict[tuple[str, str | None], int] = {}
 
         # Build per-pair auto_queue lookup.
@@ -265,8 +266,9 @@ class AutoQueue:
         self.__send_commands(files_to_extract, Controller.Command.Action.EXTRACT, "Auto extracting")
         self.__send_commands(files_to_delete_remote, Controller.Command.Action.DELETE_REMOTE, "Auto deleting remote")
 
-        # Retry delete-remote for DELETED files where remote still exists
-        if self.__auto_delete_remote_enabled:
+        # Retry delete-remote for DELETED files where remote still exists. A DELETED
+        # row doesn't say whether the file passed validation, so not with auto-validate.
+        if self.__auto_delete_remote_enabled and not self.__auto_validate_enabled:
             self.__retry_delete_remote(files_to_delete_remote)
 
         # Clear the processed files (new patterns were already drained above)
@@ -316,21 +318,22 @@ class AutoQueue:
             if old_file.state != new_file.state and new_file.state in (
                 ModelFile.State.DOWNLOADED,
                 ModelFile.State.EXTRACTED,
+                ModelFile.State.VALIDATED,
             ):
                 candidates.append(new_file)
         return self.__filter_candidates(
             candidates=candidates,
-            accept=lambda f: (
-                f.remote_size is not None
-                and (
-                    f.state == ModelFile.State.EXTRACTED
-                    or (
-                        f.state == ModelFile.State.DOWNLOADED
-                        and (not self.__auto_extract_enabled or not f.is_extractable)
-                    )
-                )
-            ),
+            accept=lambda f: f.remote_size is not None and self.__is_done_with_remote(f),
             new_patterns=new_patterns,
+        )
+
+    def __is_done_with_remote(self, file: ModelFile) -> bool:
+        """True if nothing that runs after the download still needs the remote copy."""
+        if self.__auto_validate_enabled:
+            # Validation compares against the remote copy, so only a pass releases it (#881)
+            return file.state == ModelFile.State.VALIDATED
+        return file.state == ModelFile.State.EXTRACTED or (
+            file.state == ModelFile.State.DOWNLOADED and (not self.__auto_extract_enabled or not file.is_extractable)
         )
 
     def __send_commands(
