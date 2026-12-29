@@ -135,6 +135,8 @@ class CommandPipeline:
         # The model only shows a new job after the next update, so commands
         # drained in the same step can't see it there.
         self._queued_this_step: list[tuple[str | None, str]] = []
+        # (pair_id, name) of every Delete Local accepted in the current step()
+        self._deleted_this_step: set[tuple[str | None, str]] = set()
 
     def queue(self, command: Command) -> None:
         """Put a command on the queue for processing."""
@@ -150,6 +152,7 @@ class CommandPipeline:
 
         deferred: list[Command] = []
         self._queued_this_step.clear()
+        self._deleted_this_step.clear()
 
         while not self.command_queue.empty():
             command = self.command_queue.get()
@@ -175,8 +178,13 @@ class CommandPipeline:
             for callback in command.callbacks:
                 callback.on_success()
 
-        self._deferred = deferred
-        for cmd in deferred:
+        # A held AutoQueue Queue would download again what the user just deleted
+        self._deferred = [
+            cmd
+            for cmd in deferred
+            if cmd.action != Command.Action.QUEUE or (cmd.pair_id, cmd.filename) not in self._deleted_this_step
+        ]
+        for cmd in self._deferred:
             self.command_queue.put(cmd)
 
     def _resolve_command_file(self, filename: str, pair_id: str | None) -> ModelFile:
@@ -240,6 +248,8 @@ class CommandPipeline:
         if blocked is not None:
             _notify_failure(command, blocked)
             return False
+        # Before the job can create it
+        starts_over = file.parent is None and file.local_size is None and not self._is_on_disk(command.filename, pc)
         try:
             exclude = parse_exclude_patterns(self._context.config.general.exclude_patterns)
             pc.lftp.queue(command.filename, file.is_dir, exclude_patterns=exclude)
@@ -260,8 +270,16 @@ class CommandPipeline:
                 self.sync_persist_callback()
         # What the root holds is about to change, so its last check no longer counts.
         # Nested jobs have no requeue diff, and a quick job may never show one.
+        # Corrupt stays unless auto-validate or a full download will replace it: as
+        # Downloaded, the root's remote copy could be deleted.
         root_key = persist_key(pc.pair_id, command.filename.split("/", 1)[0])
-        self._drop_last_check(root_key)
+        outdated = [self._persist.validated_file_names]
+        if self.auto_validate_enabled or starts_over:
+            outdated.append(self._persist.corrupt_file_names)
+        if any(root_key in names for names in outdated):
+            for names in outdated:
+                names.discard(root_key)
+            self.sync_persist_callback()
         self.validation_retries.queued(root_key)
         self._queued_this_step.append((pc.pair_id, file.full_path))
         return True
@@ -270,17 +288,12 @@ class CommandPipeline:
     def auto_validate_enabled(self) -> bool:
         return bool(self._context.config.validate.enabled and self._context.config.validate.auto_validate)
 
-    def _drop_last_check(self, root_key: str) -> None:
-        """Forget the result of the root's last validation. Corrupt stays unless
-        auto-validate will replace it: as Downloaded, the root's remote copy could
-        be deleted (#881)."""
-        outdated = [self._persist.validated_file_names]
-        if self.auto_validate_enabled:
-            outdated.append(self._persist.corrupt_file_names)
-        if any(root_key in names for names in outdated):
-            for names in outdated:
-                names.discard(root_key)
-            self.sync_persist_callback()
+    @staticmethod
+    def _is_on_disk(name: str, pc: PairContext) -> bool:
+        """True if there is a local copy, partial or not. The model has none until the
+        first local scan, e.g. for what AutoQueue queues right after a restart."""
+        paths = [os.path.join(folder, name) for folder in (pc.effective_local_path, pc.local_path)]
+        return any(os.path.exists(path) or os.path.exists(path + Constants.LFTP_TEMP_FILE_SUFFIX) for path in paths)
 
     def _queue_blocked_reason(self, name: str, pc: PairContext) -> str | None:
         """Why `name` can't be queued until a staging move or a validation ends, or None."""
@@ -327,7 +340,9 @@ class CommandPipeline:
             return conflict
         path = file.full_path
         for pair_id, queued in self._queued_this_step:
-            if pair_id == pc.pair_id and (path.startswith(queued + "/") or queued.startswith(path + "/")):
+            if pair_id == pc.pair_id and (
+                path == queued or path.startswith(queued + "/") or queued.startswith(path + "/")
+            ):
                 return f"'{queued}' was just queued, which overlaps '{path}'"
         return None
 
@@ -540,6 +555,7 @@ class CommandPipeline:
         command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=command.filename)
         self.active_command_processes.append(command_wrapper)
         command_wrapper.process.start()
+        self._deleted_this_step.add((pc.pair_id, command.filename))
         return True
 
     def _handle_delete_remote(
@@ -730,13 +746,15 @@ class CommandPipeline:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
         pkey = persist_key(pc.pair_id, file.name)
-        self._drop_last_check(pkey)
+        # Corrupt stays until the check passes: if it errors, nothing vouches for the file
+        self._persist.validated_file_names.discard(pkey)
+        self.sync_persist_callback()
         self.validation_retries.reset(pkey)
         req = ValidateRequest(
             name=file.name,
             is_dir=file.is_dir,
             pair_id=pc.pair_id,
-            local_path=pc.effective_local_path,
+            local_path=self._local_copy_dirs(file.name, pc)[0],
             remote_path=pc.remote_path,
             algorithm=self._context.config.validate.algorithm,  # type: ignore[arg-type]
             remote_address=self._context.config.lftp.remote_address,  # type: ignore[arg-type]

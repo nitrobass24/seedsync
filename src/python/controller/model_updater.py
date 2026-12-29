@@ -235,12 +235,16 @@ class ModelUpdater:
             self._move_retry_counts.pop(pkey, None)
             self.sync_persist_to_all_builders()
 
+    def _finished_states(self) -> set[ModelFile.State]:
+        """The states a download that ended shows. Corrupt is where a re-queued Corrupt
+        file ends up with auto-validate off (see _handle_requeued_file)."""
+        if self._pipeline.auto_validate_enabled:
+            return {ModelFile.State.DOWNLOADED}
+        return {ModelFile.State.DOWNLOADED, ModelFile.State.CORRUPT}
+
     def _handle_downloaded_file(self, diff: ModelDiff, pc: PairContext | None) -> None:
         """Handle a newly downloaded file: persist, staging move."""
-        finished = {ModelFile.State.DOWNLOADED}
-        if not self._pipeline.auto_validate_enabled:
-            # Where a re-queued Corrupt file ends up (see _handle_requeued_file)
-            finished.add(ModelFile.State.CORRUPT)
+        finished = self._finished_states()
         is_newly_downloaded = (
             diff.change == ModelDiff.Change.ADDED and diff.new_file is not None and diff.new_file.state in finished
         ) or (
@@ -282,7 +286,11 @@ class ModelUpdater:
         """With staging on, move a Downloaded root to local_path, unless validation
         (see AutoValidator) or extraction will run first and move it after."""
         if self._context.config.controller.use_staging and self._context.config.controller.staging_path:
-            will_auto_extract = self._context.config.autoqueue.auto_extract and file.is_extractable
+            will_auto_extract = (
+                self._context.config.autoqueue.auto_extract
+                and file.is_extractable
+                and file.state != ModelFile.State.CORRUPT
+            )
             if not will_auto_extract and not self._auto_validator.will_validate(file):
                 self._pipeline.spawn_move_process(file.name, pc)
 
@@ -304,7 +312,7 @@ class ModelUpdater:
                 if pkey in self._pipeline.moved_file_keys or pkey in self._pipeline.pending_validation_keys:
                     continue
                 # Otherwise its state moved on; a later Downloaded diff starts it afresh
-                if file.state == ModelFile.State.DOWNLOADED:
+                if file.state in self._finished_states():
                     self._start_post_download(file, pc)
 
     def _recheck_pending_completion(self, pc: PairContext) -> None:
@@ -348,6 +356,8 @@ class ModelUpdater:
         """Track pending_completion state for a file's new model row."""
         if file is None or pc is None or file.name not in pc.pending_completion:
             return
+        if file.name in pc.deferred_post_download:
+            return  # held for a nested move; _resume_deferred_post_downloads moves it
         if not pc.active_scan_received:
             # A download left in staging by a previous session has no local
             # size until the active scanner's first scan, which the first

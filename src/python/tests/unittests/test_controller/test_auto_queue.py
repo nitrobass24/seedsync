@@ -1600,57 +1600,6 @@ class TestAutoQueue(unittest.TestCase):
         self.assertEqual(Controller.Command.Action.DELETE_REMOTE, command.action)
         self.assertEqual("File.One", command.filename)
 
-    def test_delete_remote_retry_for_deleted_file_with_remote(self):
-        """DELETED file with remote still present should trigger delete-remote retry"""
-        self.context.config.autoqueue.enabled = False
-        self.context.config.autoqueue.patterns_only = False
-        self.context.config.autoqueue.auto_extract = False
-        self.context.config.autoqueue.auto_delete_remote = True
-
-        persist = AutoQueuePersist()
-        # noinspection PyTypeChecker
-        auto_queue = AutoQueue(self.context, persist, self.controller)
-
-        # Set up the model to return a DELETED file with remote_size present
-        file_one = ModelFile("File.One", False)
-        file_one.state = ModelFile.State.DELETED
-        file_one.remote_size = 100
-        file_one.local_size = None
-        self.initial_model = [file_one]
-
-        # First process call: retry fires (initial count = RETRY_INTERVAL)
-        auto_queue.process()
-        self.assertEqual(1, self.controller.queue_command.call_count)
-        command = self.controller.queue_command.call_args[0][0]
-        self.assertEqual(Controller.Command.Action.DELETE_REMOTE, command.action)
-        self.assertEqual("File.One", command.filename)
-        self.controller.queue_command.reset_mock()
-
-        # Subsequent calls within interval should NOT fire
-        auto_queue.process()
-        self.controller.queue_command.assert_not_called()
-
-    def test_delete_remote_no_retry_when_remote_gone(self):
-        """DELETED file with remote gone should NOT trigger delete-remote retry"""
-        self.context.config.autoqueue.enabled = False
-        self.context.config.autoqueue.patterns_only = False
-        self.context.config.autoqueue.auto_extract = False
-        self.context.config.autoqueue.auto_delete_remote = True
-
-        persist = AutoQueuePersist()
-        # noinspection PyTypeChecker
-        auto_queue = AutoQueue(self.context, persist, self.controller)
-
-        # Set up the model to return a DELETED file with no remote
-        file_one = ModelFile("File.One", False)
-        file_one.state = ModelFile.State.DELETED
-        file_one.remote_size = None
-        file_one.local_size = None
-        self.initial_model = [file_one]
-
-        auto_queue.process()
-        self.controller.queue_command.assert_not_called()
-
     # --- auto-delete-remote with auto-validate on (#881) ---
 
     def _make_validating_auto_queue(self, auto_extract: bool = False, patterns: tuple[str, ...] = ()) -> AutoQueue:
@@ -1763,11 +1712,16 @@ class TestAutoQueue(unittest.TestCase):
                 auto_queue.process()
                 self.assertEqual(expected, self.controller.queue_command.call_count)
 
-    def test_auto_validate_does_not_retry_delete_for_deleted_file(self):
-        """A DELETED file may never have passed validation, so its remote copy is left alone"""
+    def test_deleted_file_keeps_its_remote_copy(self):
+        """A Deleted row has a remote copy only once auto-delete was turned off without a restart"""
         self.initial_model = [self._make_file(ModelFile.State.DELETED)]
-        self._make_validating_auto_queue().process()
-        self.controller.queue_command.assert_not_called()
+        self._make_validating_auto_queue()
+        for auto_validate in (True, False):
+            with self.subTest(auto_validate=auto_validate):
+                self.context.config.validate.auto_validate = auto_validate
+                # noinspection PyTypeChecker
+                AutoQueue(self.context, self.persist, self.controller).process()
+                self.controller.queue_command.assert_not_called()
 
     def test_partly_enabled_validation_deletes_on_downloaded(self):
         """Without both validation settings on, nothing will validate, so nothing is waited for"""

@@ -409,6 +409,105 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.pc.lftp.queue.assert_called_once_with("Show", True, exclude_patterns=[])
         self.assertTrue(self.pipeline.command_queue.empty())
 
+    def test_corrupt_survives_a_recheck_that_errors_after_validation_is_turned_off(self):
+        for setting in ("auto_validate", "enabled"):
+            with self.subTest(setting=setting):
+                self._build()
+                self._start()
+                self._cycle(failed=self._error(mismatch=True))
+                self._command(Action.VALIDATE, "Show").on_success.assert_called_once_with()
+                self._cycle(validating=True)
+                self._cycle(failed=self._error())
+                self.now += 60
+                self.assertEqual((S.CORRUPT, False, False), self._cycle())  # not retried by itself
+                self._cycle(validating=True)
+                setattr(self.config.validate, setting, False)
+                self.assertEqual((S.CORRUPT, False, False), self._cycle(failed=self._error()))
+
+    def test_held_auto_queue_and_a_new_one_start_one_job(self):
+        self._build(auto_queue=True)
+        self._start()
+        self._cycle(remote=[_folder(ep1=10, ep2=20)])
+        self._run_auto_commands()
+        # The remote grows again in the update that applies the result
+        self._cycle(remote=[_folder(ep1=10, ep2=20, ep3=30)], passed=True)
+        self.queue_command.assert_called_once()
+        self._run_auto_commands()
+        self.pc.lftp.queue.assert_called_once()
+
+    def test_held_auto_queue_is_dropped_by_a_local_delete(self):
+        for held_first in (True, False):
+            with self.subTest(held_first=held_first):
+                self._build(auto_queue=True)
+                self._start()
+                self._cycle(remote=[_folder(ep1=10, ep2=20)])
+                if held_first:
+                    self._run_auto_commands()
+                self.pipeline.queue(Controller.Command(Action.DELETE_LOCAL, "Show"))
+                with patch("controller.command_pipeline.DeleteLocalProcess") as delete_process:
+                    self._run_auto_commands()
+                delete_process.return_value.start.assert_called_once_with()
+                self._cycle(failed=self._error())
+                self._run_auto_commands()
+                self.pc.lftp.queue.assert_not_called()
+
+    def _requeue_corrupt_without_local_copy(self, *, validation_enabled: bool = True):
+        self._validated_then_auto_validate_off(failed=self._error(mismatch=True))
+        self.config.validate.enabled = validation_enabled
+        self.assertEqual((S.DEFAULT, False, False), self._cycle(local=[SystemFile("Other", 1)]))
+        self._command(Action.QUEUE, "Show").on_success.assert_called_once_with()
+        self._cycle(job=LftpJobStatus.State.RUNNING)
+        return self._cycle(local=[_folder(ep1=10)])
+
+    def test_corrupt_ends_when_the_file_is_downloaded_from_scratch(self):
+        """Delete Local, then Queue. The only way out with validation turned off."""
+        for enabled in (True, False):
+            with self.subTest(validation_enabled=enabled):
+                self.assertEqual(
+                    (S.DOWNLOADED, False, True), self._requeue_corrupt_without_local_copy(validation_enabled=enabled)
+                )
+
+    def test_corrupt_stays_when_only_the_local_scan_is_missing(self):
+        """After a restart AutoQueue can queue the file before the first local scan: lftp skips the bad copy"""
+        for on_disk in ("/local/Show", "/local/Show.lftp"):
+            with (
+                self.subTest(on_disk=on_disk),
+                patch("controller.command_pipeline.os.path.exists", side_effect={on_disk}.__contains__),
+            ):
+                self.assertEqual((S.CORRUPT, False, False), self._requeue_corrupt_without_local_copy())
+
+    def test_manual_validate_checks_the_copy_that_holds_the_root(self):
+        """With staging on, that is local_path once the root has moved"""
+        for in_staging, expected in ((set[str](), "/local"), ({"/staging/Show"}, "/staging")):
+            with self.subTest(expected=expected):
+                self._build(staging=True)
+                self._start()
+                self._cycle(failed=self._error(mismatch=True))
+                self.validate.validate.reset_mock()
+                with patch("controller.command_pipeline.os.path.exists", side_effect=in_staging.__contains__):
+                    self._command(Action.VALIDATE, "Show")
+                self.assertEqual(expected, self.validate.validate.call_args[0][0].local_path)
+
+    def test_requeued_corrupt_root_waits_for_a_nested_move(self):
+        for auto_extract in (False, True):
+            with self.subTest(auto_extract=auto_extract):
+                self._build(staging=True, auto_validate=False)
+                self.config.autoqueue.auto_extract = auto_extract
+                self.pc.active_scan_received = True
+                self.persist.corrupt_file_names.add("Show")
+                self.updater.sync_persist_to_all_builders()
+                folder = [_folder(**{"ep1.rar": 10})]
+                self._cycle(remote=folder, local=folder)
+                self._command(Action.QUEUE, "Show").on_success.assert_called_once_with()
+                self._cycle(job=LftpJobStatus.State.RUNNING)
+                with patch.object(self.pipeline, "spawn_move_process") as move:
+                    self.pipeline.active_move_processes = [MagicMock(pair_id=None, file_name="Show/ep0")]
+                    self.assertEqual((S.CORRUPT, False, False), self._cycle())
+                    move.assert_not_called()
+                    self.pipeline.active_move_processes = []
+                    self._cycle()
+                    move.assert_called_once_with("Show", self.pc)
+
     def _start(self):
         folder = [_folder(ep1=10)]
         self.assertEqual((S.DOWNLOADED, True, False), self._cycle(remote=folder, local=folder))
