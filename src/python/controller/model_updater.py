@@ -123,6 +123,7 @@ class ModelUpdater:
         # validation, so without its result the root would read Downloaded again and be
         # validated a second time, racing the remote delete a pass allows (#881).
         self._process_validation_results(latest_validated_results, latest_failed_validations)
+        self._pipeline.release_lost_validations()
 
         new_model = self._build_aggregate_model()
         model_diff = None if new_model is None else self._registry.apply_diff(new_model)
@@ -275,14 +276,14 @@ class ModelUpdater:
     def _start_post_download(self, file: ModelFile, pc: PairContext) -> None:
         """Auto-validate a Downloaded root, and with staging on move it to local_path
         (after validation or extraction when either will run)."""
+        pkey = persist_key(pc.pair_id, file.name)
         will_auto_validate = (
             self._context.config.validate.enabled
             and self._context.config.validate.auto_validate
             and file.remote_size is not None
-            and self._pipeline.validation_error_counts.get(persist_key(pc.pair_id, file.name), 0)
-            < self.MAX_VALIDATION_ERRORS
+            and self._pipeline.validation_error_counts.get(pkey, 0) < self.MAX_VALIDATION_ERRORS
         )
-        if will_auto_validate:
+        if will_auto_validate and pkey not in self._pipeline.pending_validation_keys:
             # Where the root is: staging, or local_path once nested moves have taken
             # all of it there
             staged = os.path.exists(os.path.join(pc.effective_local_path, file.name))
@@ -299,7 +300,7 @@ class ModelUpdater:
                 remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
             )
             self._validate_process.validate(req)
-            self._pipeline.pending_validation_keys.add(persist_key(pc.pair_id, file.name))
+            self._pipeline.pending_validation_keys.add(pkey)
             self._logger.info(f"Auto-queued validation for '{file.name}'")
 
         if self._context.config.controller.use_staging and self._context.config.controller.staging_path:

@@ -117,8 +117,11 @@ class CommandPipeline:
         # Use composite keys (pair_id:name) to avoid collisions across pairs
         self.moved_file_keys: set[str] = set()
 
-        # Track files with pending validation so extraction-completion doesn't race the move
+        # Roots with a validation requested and its result not applied yet. At most one
+        # request each, so a key leaving the set means no result is still to come.
         self.pending_validation_keys: set[str] = set()
+        # Of those, the ones a dead validate worker may have taken with it
+        self._lost_validation_keys: set[str] = set()
 
         # Consecutive validation errors (not mismatches) per root's persist key.
         # ModelUpdater counts them and stops auto-validating at its cap; queueing
@@ -234,6 +237,12 @@ class CommandPipeline:
         if moving is not None:
             _notify_failure(command, f"A staging move is in progress for '{moving}'")
             return False
+        # The result would be recorded for the root, new files included (#881)
+        root = command.filename.split("/", 1)[0]
+        root_key = persist_key(pc.pair_id, root)
+        if root_key in self.pending_validation_keys:
+            _notify_failure(command, f"A validation is in progress for '{root}'")
+            return False
         try:
             exclude = parse_exclude_patterns(self._context.config.general.exclude_patterns)
             pc.lftp.queue(command.filename, file.is_dir, exclude_patterns=exclude)
@@ -254,7 +263,6 @@ class CommandPipeline:
                 self.sync_persist_callback()
         # What the root holds is about to change, so its last check no longer counts.
         # Nested jobs have no requeue diff, and a quick job may never show one.
-        root_key = persist_key(pc.pair_id, command.filename.split("/", 1)[0])
         self.validation_error_counts.pop(root_key, None)
         if root_key in self._persist.validated_file_names | self._persist.corrupt_file_names:
             self._persist.validated_file_names.discard(root_key)
@@ -698,8 +706,9 @@ class CommandPipeline:
             remote_password=self._password,
             remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
         )
-        self._validate_process.validate(req)
-        self.pending_validation_keys.add(pkey)
+        if pkey not in self.pending_validation_keys:
+            self._validate_process.validate(req)
+            self.pending_validation_keys.add(pkey)
         return True
 
     def cleanup(self):
@@ -825,7 +834,8 @@ class CommandPipeline:
         self.__report_if_worker_dead(self._extract_process, "Extract")
         self.__report_if_worker_dead(self._validate_process, "Validate")
         self._extract_process.recreate_if_dead()
-        self._validate_process.recreate_if_dead()
+        if self._validate_process.recreate_if_dead():
+            self._lost_validation_keys.update(self.pending_validation_keys)
 
     def __report_if_worker_dead(
         self, worker: WorkerSupervisor[ExtractProcess] | WorkerSupervisor[ValidateProcess], feature: str
@@ -850,6 +860,12 @@ class CommandPipeline:
                 worker.name,
                 feature.lower(),
             )
+
+    def release_lost_validations(self) -> None:
+        """Stop waiting for results that died with the validate worker. Called once
+        the results it did deliver are applied."""
+        self.pending_validation_keys.difference_update(self._lost_validation_keys)
+        self._lost_validation_keys.clear()
 
     def spawn_deferred_move(self, pair_id: str | None, file_name: str):
         """Spawn the staging->final move for a file whose validation just finished.

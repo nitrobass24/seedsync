@@ -133,8 +133,12 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         return self.registry.get_file("Show").state, self.validate.validate.called, bool(deletes)
 
     def _command(self, action, filename):
-        self.pipeline.queue(Controller.Command(action, filename))
+        command = Controller.Command(action, filename)
+        callback = MagicMock()
+        command.add_callback(callback)
+        self.pipeline.queue(command)
         self.pipeline.step()
+        return callback
 
     @staticmethod
     def _error(mismatch=False):
@@ -163,6 +167,47 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.assertEqual((S.CORRUPT, False, False), self._cycle(failed=self._error(mismatch=True)))
         self._command(Action.QUEUE, "Show/ep1")
         self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+
+    def test_queue_is_refused_while_the_root_is_being_validated(self):
+        """A check that started before a new file arrived must not vouch for it"""
+        both = _folder(ep1=10, ep2=20)
+        for queued in ("Show/ep2", "Show"):
+            for validating in (True, False):  # running, or requested and not reported yet
+                with self.subTest(queued=queued, validating=validating):
+                    self._build()
+                    self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10)])
+                    self._cycle(remote=[both], validating=validating)
+                    callback = self._command(Action.QUEUE, queued)
+                    callback.on_failure.assert_called_once_with("A validation is in progress for 'Show'")
+                    self.pc.lftp.queue.assert_not_called()
+
+                    self.assertEqual((S.DEFAULT, False, False), self._cycle(passed=True))
+                    self.assertEqual({"Show"}, self.persist.validated_file_names)
+
+                    self._command(Action.QUEUE, queued).on_success.assert_called_once_with()
+                    self.assertEqual((S.DOWNLOADED, True, False), self._cycle(local=[both]))
+
+    def test_only_one_validation_is_requested_at_a_time(self):
+        """A second request would still be running once the first result ends the wait"""
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        self._command(Action.VALIDATE, "Show")
+        self.validate.validate.assert_called_once()
+
+        # Validating by hand turns a Validated file Downloaded, which auto-validates
+        self._cycle(passed=True)
+        self._command(Action.VALIDATE, "Show")
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle())
+
+    def test_queue_is_accepted_after_the_validate_worker_died(self):
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        self.validate.recreate_if_dead.return_value = True
+        self.pipeline.propagate_exceptions()
+        # A result it did deliver is applied in the next update, so not before that
+        self._command(Action.QUEUE, "Show").on_failure.assert_called_once()
+        self._cycle()
+        self._command(Action.QUEUE, "Show").on_success.assert_called_once_with()
 
     def test_turning_auto_validate_on_applies_without_a_restart(self):
         self._build(auto_validate=False)
