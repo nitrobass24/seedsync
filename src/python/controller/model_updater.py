@@ -18,6 +18,7 @@ from lftp import LftpError, LftpJobStatus
 from model import Model, ModelDiff, ModelError, ModelFile, is_nested_name
 from system import apply_umask_modes
 
+from .auto_validator import AutoValidator
 from .command_pipeline import CommandPipeline
 from .controller_persist import ControllerPersist
 from .exclude_patterns import filter_excluded_files
@@ -31,7 +32,6 @@ from .validate import (
     ValidateCompletedResult,
     ValidateFailedResult,
     ValidateProcess,
-    ValidateRequest,
     ValidateStatusResult,
 )
 from .worker_supervisor import WorkerSupervisor
@@ -82,8 +82,10 @@ class ModelUpdater:
         self._extract_process = extract_process
         self._validate_process = validate_process
         self._context = context
-        self._password = password
         self._logger = logger
+        self._auto_validator = AutoValidator(
+            pair_contexts, pipeline, registry, validate_process, context, password, logger
+        )
         # Share the same PersistSync instance with the CommandPipeline when one
         # is injected; otherwise build one over the same pair_contexts/persist so
         # standalone use (and unit tests) behaves identically.
@@ -144,6 +146,8 @@ class ModelUpdater:
         self._process_extraction_failures(latest_failed_extractions)
         self._retry_failed_moves()
         self._resume_deferred_post_downloads()
+        # Last: roots held above are known, and rows are this cycle's
+        self._auto_validator.request_due()
         self._update_controller_status()
 
     def _process_extraction_completions(self, latest_extracted_results: list[ExtractCompletedResult]) -> None:
@@ -204,7 +208,7 @@ class ModelUpdater:
         return new_model
 
     def _process_model_diffs(self, model_diff: list[ModelDiff]) -> None:
-        """Process each diff: update persist state, auto-validate, staging moves, pending completion."""
+        """Process each diff: update persist state, staging moves, pending completion."""
         for diff in model_diff:
             diff_file = diff.new_file or diff.old_file
             assert diff_file is not None
@@ -232,7 +236,7 @@ class ModelUpdater:
             self.sync_persist_to_all_builders()
 
     def _handle_downloaded_file(self, diff: ModelDiff, pc: PairContext | None) -> None:
-        """Handle a newly downloaded file: persist, auto-validate, staging move."""
+        """Handle a newly downloaded file: persist, staging move."""
         finished = {ModelFile.State.DOWNLOADED}
         if not self._pipeline.auto_validate_enabled:
             # Where a re-queued Corrupt file ends up (see _handle_requeued_file)
@@ -275,49 +279,29 @@ class ModelUpdater:
         self._start_post_download(diff.new_file, pc)
 
     def _start_post_download(self, file: ModelFile, pc: PairContext) -> None:
-        """Auto-validate a Downloaded root, and with staging on move it to local_path
-        (after validation or extraction when either will run)."""
-        pkey = persist_key(pc.pair_id, file.name)
-        will_auto_validate = (
-            self._context.config.validate.enabled
-            and self._context.config.validate.auto_validate
-            and file.remote_size is not None
-        )
-        if will_auto_validate and pkey not in self._pipeline.pending_validation_keys:
-            # Where the root is: staging, or local_path once nested moves have taken
-            # all of it there
-            staged = os.path.exists(os.path.join(pc.effective_local_path, file.name))
-            req = ValidateRequest(
-                name=file.name,
-                is_dir=file.is_dir,
-                pair_id=pc.pair_id,
-                local_path=pc.effective_local_path if staged else pc.local_path,
-                remote_path=pc.remote_path,
-                algorithm=self._context.config.validate.algorithm,  # type: ignore[arg-type]
-                remote_address=self._context.config.lftp.remote_address,  # type: ignore[arg-type]
-                remote_username=self._context.config.lftp.remote_username,  # type: ignore[arg-type]
-                remote_password=self._password,
-                remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
-            )
-            self._validate_process.validate(req)
-            self._pipeline.pending_validation_keys.add(pkey)
-            self._logger.info(f"Auto-queued validation for '{file.name}'")
-
+        """With staging on, move a Downloaded root to local_path, unless validation
+        (see AutoValidator) or extraction will run first and move it after."""
         if self._context.config.controller.use_staging and self._context.config.controller.staging_path:
             will_auto_extract = self._context.config.autoqueue.auto_extract and file.is_extractable
-            if not will_auto_extract and not will_auto_validate:
+            if not will_auto_extract and not self._auto_validator.will_validate(file):
                 self._pipeline.spawn_move_process(file.name, pc)
 
     def _resume_deferred_post_downloads(self) -> None:
-        """Start the post-download step of each held root no move overlaps any more."""
+        """Start the post-download step of each held root no move overlaps any more.
+
+        Also of each root still in staging: its move waited for a validation that may
+        no longer come (auto-validate turned off, or the remote copy gone)."""
         for pc in self._pair_contexts:
-            for name in list(pc.deferred_post_download):
+            for name in pc.deferred_post_download | pc.pending_completion:
                 if self._pipeline.find_overlapping_move(name, pc) is not None:
                     continue
                 pc.deferred_post_download.discard(name)
                 try:
                     file = self._registry.get_file(name, pair_id=pc.pair_id)
                 except ModelError:
+                    continue
+                pkey = persist_key(pc.pair_id, name)
+                if pkey in self._pipeline.moved_file_keys or pkey in self._pipeline.pending_validation_keys:
                     continue
                 # Otherwise its state moved on; a later Downloaded diff starts it afresh
                 if file.state == ModelFile.State.DOWNLOADED:
@@ -482,6 +466,7 @@ class ModelUpdater:
             self._logger.info(f"Validation passed for '{result.name}'")
             pkey = persist_key(result.pair_id, result.name)
             self._pipeline.pending_validation_keys.discard(pkey)
+            self._pipeline.validation_retries.settled(pkey)
             self._persist.validated_file_names.add(pkey)
             self._persist.corrupt_file_names.discard(pkey)
             self.sync_persist_to_all_builders()
@@ -493,12 +478,14 @@ class ModelUpdater:
             self._pipeline.pending_validation_keys.discard(pkey)
             if result.is_checksum_mismatch:
                 # Checksum mismatch -- mark as corrupt
+                self._pipeline.validation_retries.settled(pkey)
                 self._persist.corrupt_file_names.add(pkey)
                 self._persist.validated_file_names.discard(pkey)
                 self.sync_persist_to_all_builders()
             else:
                 # Non-mismatch failure (SSH error, etc.) -- don't mark corrupt,
-                # just log so the user can retry
+                # retry later
+                self._pipeline.validation_retries.failed(pkey)
                 self._logger.warning(
                     f"Validation error for '{result.name}' (not marking corrupt): {result.error_message}"
                 )

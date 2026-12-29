@@ -29,6 +29,7 @@ from .move import MoveProcess, prune_empty_staging_parents
 from .pair_context import PairContext
 from .persist_keys import persist_key
 from .validate import ValidateProcess, ValidateRequest
+from .validation_retries import ValidationRetries
 from .worker_supervisor import WorkerSupervisor
 
 
@@ -124,6 +125,7 @@ class CommandPipeline:
         self.pending_validation_keys: set[str] = set()
         # Of those, the ones a dead validate worker may have taken with it
         self._lost_validation_keys: set[str] = set()
+        self.validation_retries = ValidationRetries()
 
         # Worker ids already reported as dead, so a permanently-dead extract/
         # validate worker is surfaced once at ERROR rather than every cycle.
@@ -258,7 +260,9 @@ class CommandPipeline:
                 self.sync_persist_callback()
         # What the root holds is about to change, so its last check no longer counts.
         # Nested jobs have no requeue diff, and a quick job may never show one.
-        self._drop_last_check(persist_key(pc.pair_id, command.filename.split("/", 1)[0]))
+        root_key = persist_key(pc.pair_id, command.filename.split("/", 1)[0])
+        self._drop_last_check(root_key)
+        self.validation_retries.queued(root_key)
         self._queued_this_step.append((pc.pair_id, file.full_path))
         return True
 
@@ -727,6 +731,7 @@ class CommandPipeline:
             return False
         pkey = persist_key(pc.pair_id, file.name)
         self._drop_last_check(pkey)
+        self.validation_retries.reset(pkey)
         req = ValidateRequest(
             name=file.name,
             is_dir=file.is_dir,
@@ -870,6 +875,10 @@ class CommandPipeline:
         self._extract_process.recreate_if_dead()
         if self._validate_process.recreate_if_dead():
             self._lost_validation_keys.update(self.pending_validation_keys)
+            # The new worker reports nothing until it gets a request, so the row the
+            # dead one was checking would stay Validating
+            for pc in self._pair_contexts:
+                pc.model_builder.set_validate_statuses([])
 
     def __report_if_worker_dead(
         self, worker: WorkerSupervisor[ExtractProcess] | WorkerSupervisor[ValidateProcess], feature: str
@@ -898,7 +907,9 @@ class CommandPipeline:
     def release_lost_validations(self) -> None:
         """Stop waiting for results that died with the validate worker. Called once
         the results it did deliver are applied."""
-        self.pending_validation_keys.difference_update(self._lost_validation_keys)
+        for key in self._lost_validation_keys & self.pending_validation_keys:
+            self.pending_validation_keys.discard(key)
+            self.validation_retries.worker_died(key)
         self._lost_validation_keys.clear()
 
     def spawn_deferred_move(self, pair_id: str | None, file_name: str):
