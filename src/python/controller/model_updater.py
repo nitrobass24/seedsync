@@ -296,6 +296,9 @@ class ModelUpdater:
             for name in pc.deferred_post_download | pc.pending_completion:
                 if self._pipeline.find_overlapping_move(name, pc) is not None:
                     continue
+                # A job inside the root still writes there, though the root can read Downloaded
+                if pc.lftp_job_names is None or any(job.startswith(name + "/") for job in pc.lftp_job_names):
+                    continue
                 pc.deferred_post_download.discard(name)
                 try:
                     file = self._registry.get_file(name, pair_id=pc.pair_id)
@@ -787,6 +790,10 @@ class ModelUpdater:
         will_validate = self._auto_validator.will_validate(file)
         if file.state == ModelFile.State.DOWNLOADED:
             return will_validate or not self._will_auto_extract(file)
+        # The remote gained a file while the root waited: it moves once that is downloaded.
+        # Not a root queued again and stopped, which may stay partial: that empties the set.
+        if file.state == ModelFile.State.DEFAULT:
+            return any(name.startswith(root + "/") for name in pc.nested_moving_with_root)
         # Moved when the extraction is done; if it fails, when validated
         return will_validate and file.state in (ModelFile.State.EXTRACTING, ModelFile.State.EXTRACT_FAILED)
 
