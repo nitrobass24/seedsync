@@ -9,7 +9,7 @@ import logging
 from common import Context
 from model import ModelFile
 
-from .command_pipeline import CommandPipeline, dir_to_validate
+from .command_pipeline import CommandPipeline, dir_to_validate, is_local_copy_deleted
 from .model_registry import ModelRegistry
 from .pair_context import PairContext
 from .persist_keys import persist_key
@@ -107,7 +107,11 @@ class AutoValidator:
         apart = set[str]() if pc.model_builder.has_active_root(name) else pc.staged_nested - pc.nested_moving_with_root
         if any(nested.startswith(name + "/") for nested in pc.lftp_job_names | apart):
             return True
-        if self._pipeline.has_active_command(name):
+        # Deletes and cleanups. They don't record their pair; another pair's root of the
+        # same name just waits too.
+        if any(cp.filename.split("/", 1)[0] == name for cp in self._pipeline.active_command_processes):
+            return True
+        if is_local_copy_deleted(name, pc):
             return True
         cfg = self._context.config.controller
         return bool(cfg.use_staging and cfg.staging_path) and (

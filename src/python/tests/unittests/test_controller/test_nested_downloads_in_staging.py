@@ -665,6 +665,35 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
         delete_process.assert_not_called()
         self.assertTrue(self.pipeline.command_queue.empty())
 
+    def test_older_local_copy_is_checked_after_a_local_delete_from_staging(self):
+        """The pass was for the copy in staging that is gone; local_path has a Corrupt one"""
+        for passed_before_click in (False, True):
+            with self.subTest(passed_before_click=passed_before_click):
+                self.setUp()
+                self.auto_validate()
+                for name in self.remote:
+                    self.write(name, root=self.local)
+                self._mark_corrupt()
+                self.cycle()
+                self.queue("Top")
+                for name in self.remote:
+                    self.write(name)
+                self.jobs = []
+                self.cycle()
+                self.assertEqual([self.staging], [request.local_path for request in self.validate.requests])
+                if passed_before_click:
+                    # Keeps the root's move from taking the copy in staging along
+                    self.pipeline.moved_file_keys.add(persist_key(PAIR, "Top"))
+                    self.validate.finish()
+                    self.cycle()
+                    self.assertEqual(S.VALIDATED, self.state())
+                self.pipeline.queue(Command(Action.DELETE_LOCAL, "Top", PAIR))
+                self.validate.finish()
+                self.cycle(3)
+                self.assertEqual(set(), self.files(self.staging))
+                self.assertEqual(S.DOWNLOADED, self.state())
+                self.assertEqual([self.local], [request.local_path for request in self.validate.requests])
+
     def test_root_move_is_not_due_for_a_corrupt_root_whose_check_errored(self):
         """Nothing requests that check again, so a nested download must not wait for it"""
         self._root_waiting_behind_another_check()

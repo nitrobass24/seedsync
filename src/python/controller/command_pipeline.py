@@ -76,6 +76,12 @@ def dir_to_validate(name: str, pc: PairContext) -> str:
     return pc.local_path
 
 
+def is_local_copy_deleted(root: str, pc: PairContext) -> bool:
+    """True from the start of a Delete Local of `root`, or of something in it, until the
+    model shows what is left."""
+    return any(name.split("/", 1)[0] == root for name in pc.deleted_since_scan)
+
+
 def _is_fully_local(file: ModelFile) -> bool:
     """True if `file`, or every remote file under it, is at full size locally."""
     if file.remote_size is None:
@@ -578,17 +584,16 @@ class CommandPipeline:
 
         def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
             # Noted first, so the forced scans count as begun after it
-            root, ended = command.filename.split("/", 1)[0], datetime.now()
-            _pc.deleted_since_local_scan[root] = ended
+            _pc.deleted_since_scan[command.filename] = (datetime.now(), touched_staging)
             _pc.local_scan_process.force_scan()
             if touched_staging:
-                _pc.deleted_since_active_scan[root] = ended
                 _pc.active_scan_process.force_scan()
                 self.sweep_staged_nested(_pc)
 
         command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=command.filename)
         self.active_command_processes.append(command_wrapper)
         command_wrapper.process.start()
+        pc.deleted_since_scan[command.filename] = (datetime.max, touched_staging)
         self._deleted_this_step.add((pc.pair_id, command.filename))
         return True
 
@@ -605,8 +610,7 @@ class CommandPipeline:
             # The file may be downloading again; the model can't show it until lftp answers
             pc.lftp_job_names is None
             # Its local copy is being deleted, or was and the model doesn't show it yet
-            or self.has_active_command(command.filename)
-            or command.filename in pc.deleted_since_local_scan.keys() | pc.deleted_since_active_scan.keys()
+            or is_local_copy_deleted(command.filename, pc)
         ):
             deferred.append(command)
             return False
@@ -821,11 +825,6 @@ class CommandPipeline:
             self._validate_process.validate(req)
             self.validation_requested(pkey)
         return True
-
-    def has_active_command(self, root: str) -> bool:
-        """True while a delete or cleanup of `root`, or of something in it, runs. They don't
-        record their pair: another pair's root of the same name counts too."""
-        return any(cp.filename.split("/", 1)[0] == root for cp in self.active_command_processes)
 
     def cleanup(self):
         """

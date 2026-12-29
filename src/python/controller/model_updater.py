@@ -21,7 +21,7 @@ from model import Model, ModelDiff, ModelError, ModelFile, is_nested_name
 from system import apply_umask_modes
 
 from .auto_validator import AutoValidator
-from .command_pipeline import CommandPipeline
+from .command_pipeline import CommandPipeline, is_local_copy_deleted
 from .controller_persist import ControllerPersist
 from .exclude_patterns import filter_excluded_files
 from .extract import ExtractCompletedResult, ExtractFailedResult, ExtractProcess, ExtractStatus, ExtractStatusResult
@@ -122,6 +122,7 @@ class ModelUpdater:
         # validation, so without its result the root would read Downloaded again and be
         # validated a second time, racing the remote delete a pass allows (#881).
         self._process_validation_results(latest_validated_results, latest_failed_validations)
+        self._forget_scanned_deletes()
 
         new_model = self._build_aggregate_model()
         model_diff = None if new_model is None else self._registry.apply_diff(new_model)
@@ -489,9 +490,14 @@ class ModelUpdater:
         """Process validation completions and failures."""
         # Process validation completions -- mark as validated
         for result in latest_validated_results:
-            self._logger.info(f"Validation passed for '{result.name}'")
             pkey = persist_key(result.pair_id, result.name)
             self._pipeline.pending_validation_keys.discard(pkey)
+            pc = self._pipeline.find_pair_by_id(result.pair_id)
+            if pc is not None and is_local_copy_deleted(result.name, pc):
+                # What is left may be another copy, even one known to be Corrupt
+                self._logger.info(f"Ignoring the passed validation of '{result.name}': its local copy was deleted")
+                continue
+            self._logger.info(f"Validation passed for '{result.name}'")
             self._pipeline.validation_retries.settled(pkey)
             self._persist.validated_file_names.add(pkey)
             self._persist.corrupt_file_names.discard(pkey)
@@ -662,11 +668,13 @@ class ModelUpdater:
             pc.model_builder.set_remote_files(remote_files)
         if latest_local_scan is not None and not latest_local_scan.failed:
             pc.model_builder.set_local_files(latest_local_scan.files)
-            self._forget_scanned(pc.deleted_since_local_scan, latest_local_scan)
+            pc.local_scan_began = latest_local_scan.timestamp
         if latest_active_scan is not None:
             pc.model_builder.set_active_files(latest_active_scan.files)
-            self._forget_scanned(pc.jobs_ended_since_scan, latest_active_scan)
-            self._forget_scanned(pc.deleted_since_active_scan, latest_active_scan)
+            pc.active_scan_began = latest_active_scan.timestamp
+            for name, ended in list(pc.jobs_ended_since_scan.items()):
+                if ended <= latest_active_scan.timestamp:
+                    del pc.jobs_ended_since_scan[name]
             if not latest_active_scan.failed:
                 pc.active_scan_received = True
         if lftp_statuses is not None:
@@ -678,12 +686,22 @@ class ModelUpdater:
             pair_validate_statuses = [s for s in latest_validate_statuses.statuses if s.pair_id == pc.pair_id]
             pc.model_builder.set_validate_statuses(pair_validate_statuses)
 
-    @staticmethod
-    def _forget_scanned(ended_at: dict[str, datetime], scan: ScannerResult) -> None:
-        """Remove the names whose job or delete ended before `scan` began."""
-        for name, ended in list(ended_at.items()):
-            if ended <= scan.timestamp:
-                del ended_at[name]
+    def _forget_scanned_deletes(self) -> None:
+        """Forget each Delete Local whose effect is in this cycle's scans. A pass from
+        before it doesn't vouch for what is left, such as an older copy in local_path
+        after a delete from staging. Not while a check of the root runs: its pass
+        wouldn't either (see _process_validation_results)."""
+        for pc in self._pair_contexts:
+            for name, (ended, touched_staging) in list(pc.deleted_since_scan.items()):
+                key = persist_key(pc.pair_id, name.split("/", 1)[0])
+                if (
+                    ended <= pc.local_scan_began
+                    and (ended <= pc.active_scan_began or not touched_staging)
+                    and key not in self._pipeline.pending_validation_keys
+                ):
+                    del pc.deleted_since_scan[name]
+                    self._persist.validated_file_names.discard(key)
+                    self.sync_persist_to_all_builders()
 
     def _detect_lftp_completions(self, pc: PairContext, lftp_statuses: list[LftpJobStatus] | None) -> None:
         """Detect LFTP download completions and update persist/pending state."""

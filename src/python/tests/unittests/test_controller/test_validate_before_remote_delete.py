@@ -409,8 +409,12 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 self._build()
                 self._start()
                 process = self._start_local_delete(deleted)
+                # AutoQueue sends the delete for a pass from before the click just the same
+                self.persist.validated_file_names.add("Show")
+                self.updater.sync_persist_to_all_builders()
                 self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
                 self._assert_no_delete_until_scanned(process)
+                self.assertEqual(set(), self.persist.validated_file_names)
 
     def test_held_auto_delete_does_not_follow_a_local_delete(self):
         self._defer_auto_delete(auto_validate=False)
@@ -421,16 +425,35 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.assertEqual((S.DOWNLOADED, False, False), self._cycle())
         self._assert_no_delete_until_scanned(process)
 
-    def test_auto_delete_runs_after_a_local_delete_that_failed(self):
-        self._build()
-        self._start()
+    def test_auto_delete_after_a_failed_local_delete_waits_for_a_new_check(self):
+        for check_ends_late in (False, True):
+            with self.subTest(check_ends_late=check_ends_late):
+                self._build()
+                self._start()
+                process = self._start_local_delete("Show")
+                if not check_ends_late:
+                    self.assertEqual((S.DOWNLOADED, False, False), self._cycle(passed=True))
+                process.is_alive.return_value = False
+                self.pipeline.cleanup()
+                if check_ends_late:
+                    self._cycle(local=[_folder(ep1=10)], validating=True)
+                else:
+                    self.assertEqual((S.DOWNLOADED, False, False), self._cycle())  # not scanned yet
+                self.assertEqual(
+                    (S.DOWNLOADED, True, False), self._cycle(local=[_folder(ep1=10)], passed=check_ends_late)
+                )
+                self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
+                self.assertTrue(self._run_auto_commands())
+
+    def test_check_that_passes_during_a_local_delete_leaves_the_file_corrupt(self):
+        """With auto-validate off nothing checks what is left, so as Downloaded it would lose its remote copy"""
+        self._validated_then_auto_validate_off(failed=self._error(mismatch=True))
+        self._command(Action.VALIDATE, "Show")
         process = self._start_local_delete("Show")
-        self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
-        self.assertFalse(self._run_auto_commands())
+        self.assertEqual((S.CORRUPT, False, False), self._cycle(passed=True))
         process.is_alive.return_value = False
         self.pipeline.cleanup()
-        self._cycle(local=[_folder(ep1=10)])
-        self.assertTrue(self._run_auto_commands())
+        self.assertEqual((S.CORRUPT, False, False), self._cycle(local=[_folder(ep1=10)]))
 
     def test_manual_remote_delete_does_not_wait_for_a_local_delete(self):
         self._defer_auto_delete(auto_validate=False)
