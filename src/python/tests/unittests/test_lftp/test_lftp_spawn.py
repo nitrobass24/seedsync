@@ -124,6 +124,21 @@ class TestLftpSpawn(unittest.TestCase):
         self.assertNotIn("ftp:ssl-force", settings)
         self.assertNotIn("ssl:verify-certificate", settings)
 
+    def test_sftp_pipelining_settings_send_the_exact_set_commands(self):
+        """The lftp `set` stream is a contract: pin the variable names and values."""
+        lftp, fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+
+        lftp.sftp_max_packets_in_flight = 128
+        lftp.sftp_size_read = 131072
+
+        self.assertIn("set sftp:max-packets-in-flight 128", fake.sendlines)
+        self.assertIn("set sftp:size-read 131072", fake.sendlines)
+        for bad in (0, -1):
+            with self.assertRaises(ValueError):
+                lftp.sftp_max_packets_in_flight = bad
+            with self.assertRaises(ValueError):
+                lftp.sftp_size_read = bad
+
     def test_lftp_spawn_ftps(self):
         """FTPS protocol uses ftp:// + the FTP transfer port and issues the
         TLS settings, skipping the sftp:* settings."""
@@ -292,3 +307,55 @@ class TestLftpFtpsErrorDetection(unittest.TestCase):
 
     def test_clean_output_not_flagged(self):
         self.assertFalse(self._detect("`file' at 100 (50%) 1.2M/s eta:30s [Receiving data/TLS]"))
+
+
+class TestLftpStatusTimeout(unittest.TestCase):
+    """A timed-out 'jobs -v' reads back as empty output, the same as no jobs.
+    status() must report it as unavailable (None), or callers take every
+    running job for finished."""
+
+    def test_status_is_none_when_jobs_command_times_out(self):
+        lftp, fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+        with patch.object(fake, "expect", side_effect=lftp_mod.pexpect.exceptions.TIMEOUT("timed out")):
+            self.assertIsNone(lftp.status())
+
+    def test_kill_raises_when_status_is_unavailable(self):
+        """An unreadable job list isn't "no such job": Stop must not report
+        that there was nothing to stop, or count it as a finished job."""
+        lftp, fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+        with patch.object(fake, "expect", side_effect=lftp_mod.pexpect.exceptions.TIMEOUT("timed out")):
+            with self.assertRaises(LftpError):
+                lftp.kill("a.mkv")
+
+    def test_kill_returns_false_when_the_job_is_not_listed(self):
+        lftp, _fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+        self.assertFalse(lftp.kill("a.mkv"))
+
+    def test_status_is_empty_list_when_there_are_no_jobs(self):
+        lftp, _fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+        self.assertEqual([], lftp.status())
+
+    def test_status_recovers_after_a_timeout(self):
+        lftp, fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+        with patch.object(fake, "expect", side_effect=lftp_mod.pexpect.exceptions.TIMEOUT("timed out")):
+            lftp.status()
+        self.assertEqual([], lftp.status())
+
+    def test_status_is_none_when_error_output_read_times_out(self):
+        """When 'jobs -v' output matches an error pattern, a second read drains it.
+        A timeout on that read must also report the status as unavailable."""
+        lftp, fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+        calls = {"n": 0}
+
+        def expect(pattern, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                fake.before = b"pget: Access failed: Permission denied"
+                return 0
+            raise lftp_mod.pexpect.exceptions.TIMEOUT("timed out")
+
+        with patch.object(fake, "expect", side_effect=expect):
+            self.assertIsNone(lftp.status())
+        self.assertEqual(2, calls["n"])
+        with self.assertRaises(LftpError):
+            lftp.raise_pending_error()

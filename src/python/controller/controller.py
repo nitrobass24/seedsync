@@ -20,6 +20,7 @@ from .model_builder import ModelBuilder
 from .model_registry import ModelRegistry
 from .model_updater import ModelUpdater
 from .pair_context import ControllerError, PairContext, configure_lftp, validate_config
+from .persist_keys import strip_persist_key
 from .persist_sync import PersistSync
 from .scan import ActiveScanner, LocalScanner, RemoteScanner, ScannerProcess
 from .validate import ValidateProcess
@@ -28,6 +29,38 @@ from .worker_supervisor import WorkerSupervisor
 # Anything torn down in Controller.exit(): a raw worker AppProcess or a WorkerSupervisor
 # wrapping one (both expose terminate/join/is_alive/close_queues/name).
 _TerminableWorker = AppProcess | WorkerSupervisor[ExtractProcess] | WorkerSupervisor[ValidateProcess]
+
+
+def staged_top_level_names(staging_dir: str) -> set[str]:
+    """Names of the top-level entries in staging_dir, as download names.
+
+    lftp's "<name>.lftp" temp file is listed as <name>; its
+    "<name>.lftp-pget-status" progress file is skipped. A missing dir lists
+    nothing. Anything else left in the dir is listed too: ModelUpdater drops
+    what turns out not to be a download once the first remote listing is in.
+    """
+    try:
+        entries = os.listdir(staging_dir)
+    except FileNotFoundError:
+        return set()
+    suffix = Constants.LFTP_TEMP_FILE_SUFFIX
+    return {entry.removesuffix(suffix) for entry in entries if not entry.endswith(suffix + "-pget-status")}
+
+
+def restore_staged_nested(persist: ControllerPersist, pair_id: str | None, staging_dir: str) -> set[str]:
+    """Names of the pair's nested downloads a previous session left in
+    staging_dir. Persisted names no longer there are forgotten."""
+    names: set[str] = set()
+    for key in list(persist.staged_nested_file_names):
+        name = strip_persist_key(key, pair_id)
+        if name == key and pair_id is not None:
+            continue  # another pair's
+        path = os.path.join(staging_dir, name)
+        if os.path.exists(path) or os.path.exists(path + Constants.LFTP_TEMP_FILE_SUFFIX):
+            names.add(name)
+        else:
+            persist.staged_nested_file_names.discard(key)
+    return names
 
 
 class Controller:
@@ -207,12 +240,31 @@ class Controller:
         lftp.set_base_local_dir_path(effective_local_path)
         self._configure_lftp(lftp)
 
-        # Scanners
+        # Scanners. Both always recognise lftp temp files, whatever
+        # use_temp_file is set to: the setting is hot-applied to lftp
+        # (_LFTP_TUNING_KEYS), so it can change after these are built, and
+        # temp files from an earlier interrupted download can outlive it.
+        # pending_completion is in memory only: re-seed it with what a previous
+        # session left in staging (finished or stopped), so the active scanner
+        # shows it and a finished one still gets its move. The scanner gets the
+        # names now so its first scan covers them: ModelUpdater holds off on
+        # pending_completion until that scan.
+        left_in_staging: set[str] = set()
+        staged_nested: set[str] = set()
+        if effective_local_path != local_path:
+            staged_nested = restore_staged_nested(self.__persist, pair_id, effective_local_path)
+            # A top-level name holding nested downloads is scanned through them:
+            # its staging copy holds nothing else, and would stand in for its
+            # local_path copy.
+            left_in_staging = staged_top_level_names(effective_local_path) - {
+                name.split("/", 1)[0] for name in staged_nested
+            }
         active_scanner = ActiveScanner(
             effective_local_path,
-            lftp_temp_suffix=Constants.LFTP_TEMP_FILE_SUFFIX if self.__context.config.lftp.use_temp_file else None,
+            lftp_temp_suffix=Constants.LFTP_TEMP_FILE_SUFFIX,
+            initial_files=sorted(left_in_staging | staged_nested),
         )
-        local_scanner = LocalScanner(local_path=local_path, use_temp_file=self.__context.config.lftp.use_temp_file)  # type: ignore[arg-type]
+        local_scanner = LocalScanner(local_path=local_path)
         remote_scanner = RemoteScanner(
             remote_address=self.__context.config.lftp.remote_address,  # type: ignore[arg-type]
             remote_username=self.__context.config.lftp.remote_username,  # type: ignore[arg-type]
@@ -270,6 +322,12 @@ class Controller:
             local_scan_process=local_scan_process,
             remote_scan_process=remote_scan_process,
             model_builder=model_builder,
+            pending_completion=left_in_staging,
+            staged_nested=staged_nested,
+            # One move per outermost name: it carries the complete ones inside it
+            pending_nested_moves={
+                name for name in staged_nested if not any(name.startswith(other + "/") for other in staged_nested)
+            },
         )
 
     def _configure_lftp(self, lftp: Lftp):

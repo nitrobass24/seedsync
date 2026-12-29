@@ -54,18 +54,21 @@ function makeViewFile(overrides: Partial<ViewFile> = {}): ViewFile {
     isArchive: false,
     isSelected: false,
     isChecked: false,
+    isIndeterminate: false,
     isQueueable: true,
     isStoppable: false,
     isExtractable: false,
     isLocallyDeletable: false,
     isRemotelyDeletable: true,
     isCleanupLocalable: false,
+    hasDownloadingDescendant: false,
     isValidatable: false,
     validateTooltip: null,
     localCreatedTimestamp: null,
     localModifiedTimestamp: null,
     remoteCreatedTimestamp: null,
     remoteModifiedTimestamp: null,
+    children: [],
     ...overrides,
   };
 }
@@ -332,7 +335,19 @@ describe('FileListComponent', () => {
     const file = makeViewFile({ name: 'check-me.txt' });
     component.onCheck({ file, shiftKey: true });
 
-    expect(mockViewFileService.shiftCheck).toHaveBeenCalledWith(file);
+    // Second arg is the component's latest flattened, on-screen row keys
+    // (empty here since filteredFilesSubject hasn't emitted any rows).
+    expect(mockViewFileService.shiftCheck).toHaveBeenCalledWith(file, []);
+  });
+
+  it('should pass the current flattened visible row keys to shiftCheck', () => {
+    const a = makeViewFile({ name: 'a.txt', fullPath: 'a.txt' });
+    const b = makeViewFile({ name: 'b.txt', fullPath: 'b.txt' });
+    filteredFilesSubject.next([a, b]);
+
+    component.onCheck({ file: b, shiftKey: true });
+
+    expect(mockViewFileService.shiftCheck).toHaveBeenCalledWith(b, ['a.txt', 'b.txt']);
   });
 
   // --- Individual file actions ---
@@ -389,7 +404,7 @@ describe('FileListComponent', () => {
     component.onAction(event);
 
     expect(mockNotifService.show).toHaveBeenCalledTimes(1);
-    expect(mockNotifService.show.mock.calls[0][0].text).toBe('Action failed');
+    expect(mockNotifService.show.mock.calls[0][0].text).toBe('action.failed');
     expect(event.clearActiveAction).toHaveBeenCalledTimes(1);
   });
 
@@ -437,14 +452,24 @@ describe('FileListComponent', () => {
 
   // --- Track-by function ---
 
-  it('should generate track key from pairId and name', () => {
-    const file = makeViewFile({ pairId: 'pair-x', name: 'movie.mkv' });
-    expect(FileListComponent.identify(0, file)).toBe(fileKey('pair-x', 'movie.mkv'));
+  it('should generate track key from pairId and fullPath', () => {
+    const file = makeViewFile({ pairId: 'pair-x', name: 'movie.mkv', fullPath: 'movie.mkv' });
+    const row = { file, depth: 0, hasChildren: false, isExpanded: false };
+    expect(FileListComponent.identify(0, row)).toBe(fileKey('pair-x', 'movie.mkv'));
   });
 
-  it('should generate track key with just name when pairId is null', () => {
-    const file = makeViewFile({ pairId: null, name: 'movie.mkv' });
-    expect(FileListComponent.identify(0, file)).toBe(fileKey(null, 'movie.mkv'));
+  it('should generate track key with just fullPath when pairId is null', () => {
+    const file = makeViewFile({ pairId: null, name: 'movie.mkv', fullPath: 'movie.mkv' });
+    const row = { file, depth: 0, hasChildren: false, isExpanded: false };
+    expect(FileListComponent.identify(0, row)).toBe(fileKey(null, 'movie.mkv'));
+  });
+
+  it('should generate a distinct track key for a nested row with the same leaf name', () => {
+    const topFile = makeViewFile({ pairId: null, name: 'movie.mkv', fullPath: 'movie.mkv' });
+    const nestedFile = makeViewFile({ pairId: null, name: 'movie.mkv', fullPath: 'TopDir/movie.mkv' });
+    const topRow = { file: topFile, depth: 0, hasChildren: false, isExpanded: false };
+    const nestedRow = { file: nestedFile, depth: 1, hasChildren: false, isExpanded: false };
+    expect(FileListComponent.identify(0, topRow)).not.toBe(FileListComponent.identify(1, nestedRow));
   });
 
   // --- Bulk response handling ---
@@ -463,7 +488,8 @@ describe('FileListComponent', () => {
     expect(mockNotifService.show).toHaveBeenCalledTimes(1);
     const notif = mockNotifService.show.mock.calls[0][0];
     expect(notif.level).toBe(NotificationLevel.DANGER);
-    expect(notif.text).toBe('1 of 2 items failed');
+    expect(notif.text).toBe('action.bulkFailed');
+    expect(notif.params).toEqual({ failures: 1, total: 2 });
   });
 
   it('should not show a banner when all bulk items succeed', () => {

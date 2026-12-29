@@ -10,10 +10,11 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { AsyncPipe, NgTemplateOutlet } from '@angular/common';
-import { Observable } from 'rxjs';
+import { Observable, combineLatest, map } from 'rxjs';
 import { CdkVirtualScrollViewport, CdkFixedSizeVirtualScroll, CdkVirtualForOf } from '@angular/cdk/scrolling';
+import { TranslocoPipe } from '@jsverse/transloco';
 
 import { ViewFileService } from '../../services/files/view-file.service';
 import { WebReaction } from '../../services/utils/rest.service';
@@ -23,7 +24,8 @@ import { ViewFileOptionsService } from '../../services/files/view-file-options.s
 import { LoggerService } from '../../services/utils/logger.service';
 import { NotificationService } from '../../services/utils/notification.service';
 import { NotificationLevel, createNotification } from '../../models/notification';
-import { fileKey } from '../../services/files/file-key';
+import { viewFileKey } from '../../services/files/file-key';
+import { flattenVisibleRows, FlatViewFileRow } from '../../services/files/view-file-tree-flatten';
 import { FileAction } from '../../models/file-action';
 import { FileComponent, FileActionEvent, FileCleanupEvent } from './file.component';
 import { BulkActionBarComponent } from './bulk-action-bar.component';
@@ -33,7 +35,7 @@ const MOBILE_FILE_LIST_QUERY = '(max-width: 600px)';
 @Component({
   selector: 'app-file-list',
   standalone: true,
-  imports: [AsyncPipe, NgTemplateOutlet, FileComponent, BulkActionBarComponent, CdkVirtualScrollViewport, CdkFixedSizeVirtualScroll, CdkVirtualForOf],
+  imports: [AsyncPipe, NgTemplateOutlet, FileComponent, BulkActionBarComponent, CdkVirtualScrollViewport, CdkFixedSizeVirtualScroll, CdkVirtualForOf, TranslocoPipe],
   templateUrl: './file-list.component.html',
   styleUrls: ['./file-list.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush
@@ -55,12 +57,35 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
 
   readonly useNativeScrolling = signal(false);
 
-  files: Observable<ViewFile[]> = this.viewFileService.filteredFiles$;
+  // Rows expanded via the chevron toggle. Keyed by viewFileKey (fullPath), so
+  // it stays keyed correctly across an incremental model update that swaps
+  // out a row's ViewFile object.
+  private readonly expandedKeys = signal(new Set<string>());
+
   options: Observable<ViewFileOptions> = this.viewFileOptionsService.options$;
   checked$ = this.viewFileService.checked$;
   identify = FileListComponent.identify;
 
+  // Flattened, expansion-aware display list. Each row carries its own depth
+  // and expand state so <app-file> stays a plain row component - see
+  // view-file-tree-flatten.ts for why this can't be recursive rendering.
+  files: Observable<FlatViewFileRow[]> = combineLatest([
+    this.viewFileService.filteredFiles$,
+    toObservable(this.expandedKeys),
+  ]).pipe(
+    map(([files, expandedKeys]) => flattenVisibleRows(files, expandedKeys)),
+  );
+
+  // Latest flattened, on-screen row keys (top-level + expanded nested rows),
+  // kept in sync so a shift-click range can span exactly what's visible,
+  // including nested rows - shiftCheck needs this synchronously at click time.
+  private latestVisibleKeys: string[] = [];
+
   constructor() {
+    this.files.pipe(takeUntilDestroyed()).subscribe((rows) => {
+      this.latestVisibleKeys = rows.map((row) => viewFileKey(row.file));
+    });
+
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
 
     this.mobileMediaQuery = window.matchMedia(MOBILE_FILE_LIST_QUERY);
@@ -68,8 +93,8 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
     this.mobileMediaQuery.addEventListener('change', this.onMobileMediaChange);
   }
 
-  static identify(_index: number, item: ViewFile): string {
-    return fileKey(item.pairId, item.name);
+  static identify(_index: number, row: FlatViewFileRow): string {
+    return viewFileKey(row.file);
   }
 
   ngAfterViewInit(): void {
@@ -137,6 +162,17 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
     this.useNativeScrolling.set(event.matches);
   };
 
+  onToggleExpand(file: ViewFile): void {
+    const key = viewFileKey(file);
+    const next = new Set(this.expandedKeys());
+    if (next.has(key)) {
+      next.delete(key);
+    } else {
+      next.add(key);
+    }
+    this.expandedKeys.set(next);
+  }
+
   onSelect(file: ViewFile): void {
     if (file.isSelected) {
       this.viewFileService.unsetSelected();
@@ -167,27 +203,32 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
     if (reaction.success) {
       this.logger.info(reaction.data);
     } else {
-      this.failAction(reaction.errorMessage ?? 'Action failed', event);
+      this.failAction(reaction.errorMessage ?? 'action.failed', event, reaction.errorParams);
     }
   }
 
   private handleActionError(err: unknown, event: Pick<FileActionEvent, 'clearActiveAction'>): void {
-    this.failAction('Action failed', event);
+    this.failAction('action.failed', event);
     this.logger.error('Action failed:', err);
   }
 
   // A backend rejection leaves the file model unchanged, so the child's
   // ngOnChanges can't recover the row. Surface the error and clear the child's
   // activeAction so the buttons re-enable and the spinner stops without a reload.
-  private failAction(text: string, event: Pick<FileActionEvent, 'clearActiveAction'>): void {
-    this.notifService.show(createNotification(NotificationLevel.DANGER, text, true));
+  // `text` is a translation key or the server's own message.
+  private failAction(
+    text: string,
+    event: Pick<FileActionEvent, 'clearActiveAction'>,
+    params?: Record<string, unknown>,
+  ): void {
+    this.notifService.show(createNotification(NotificationLevel.DANGER, text, true, params));
     event.clearActiveAction();
     this.logger.error(text);
   }
 
   onCheck(event: {file: ViewFile, shiftKey: boolean}): void {
     if (event.shiftKey) {
-      this.viewFileService.shiftCheck(event.file);
+      this.viewFileService.shiftCheck(event.file, this.latestVisibleKeys);
     } else {
       this.viewFileService.toggleCheck(event.file);
     }
@@ -223,8 +264,9 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
           this.logger.warn(`Bulk action: ${failures} of ${reactions.length} items failed`);
           this.notifService.show(createNotification(
             NotificationLevel.DANGER,
-            `${failures} of ${reactions.length} items failed`,
+            'action.bulkFailed',
             true,
+            { failures, total: reactions.length },
           ));
         }
       },

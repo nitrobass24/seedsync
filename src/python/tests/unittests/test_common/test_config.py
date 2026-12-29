@@ -257,6 +257,8 @@ class TestConfig(unittest.TestCase):
             "use_temp_file": "True",
             "net_limit_rate": "500K",
             "net_socket_buffer": "8M",
+            "sftp_max_packets_in_flight": "128",
+            "sftp_size_read": "131072",
             "pget_min_chunk_size": "100M",
             "mirror_parallel_directories": "True",
             "net_timeout": "20",
@@ -284,6 +286,8 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(True, lftp.use_temp_file)
         self.assertEqual("500K", lftp.net_limit_rate)
         self.assertEqual("8M", lftp.net_socket_buffer)
+        self.assertEqual(128, lftp.sftp_max_packets_in_flight)
+        self.assertEqual(131072, lftp.sftp_size_read)
         self.assertEqual("100M", lftp.pget_min_chunk_size)
         self.assertEqual(True, lftp.mirror_parallel_directories)
         self.assertEqual(20, lftp.net_timeout)
@@ -381,6 +385,7 @@ class TestConfig(unittest.TestCase):
             "use_local_path_as_extract_path": "True",
             "use_staging": "False",
             "staging_path": "/staging/path",
+            "enable_nested_navigation": "False",
         }
         controller = Config.Controller.from_dict(good_dict)
         self.assertEqual(30000, controller.interval_ms_remote_scan)
@@ -390,6 +395,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(True, controller.use_local_path_as_extract_path)
         self.assertEqual(False, controller.use_staging)
         self.assertEqual("/staging/path", controller.staging_path)
+        self.assertEqual(False, controller.enable_nested_navigation)
 
         self.check_common(
             Config.Controller,
@@ -402,6 +408,7 @@ class TestConfig(unittest.TestCase):
                 "use_local_path_as_extract_path",
                 "use_staging",
                 "staging_path",
+                "enable_nested_navigation",
             },
         )
 
@@ -416,6 +423,8 @@ class TestConfig(unittest.TestCase):
         self.check_bad_value_error(Config.Controller, good_dict, "use_local_path_as_extract_path", "-1")
         self.check_bad_value_error(Config.Controller, good_dict, "use_staging", "SomeString")
         self.check_bad_value_error(Config.Controller, good_dict, "use_staging", "-1")
+        self.check_bad_value_error(Config.Controller, good_dict, "enable_nested_navigation", "SomeString")
+        self.check_bad_value_error(Config.Controller, good_dict, "enable_nested_navigation", "-1")
 
     def test_web(self):
         good_dict = {
@@ -613,6 +622,8 @@ class TestConfig(unittest.TestCase):
         config.lftp.use_temp_file = True
         config.lftp.net_limit_rate = "500K"
         config.lftp.net_socket_buffer = "8M"
+        config.lftp.sftp_max_packets_in_flight = 128
+        config.lftp.sftp_size_read = 131072
         config.lftp.pget_min_chunk_size = "100M"
         config.lftp.mirror_parallel_directories = True
         config.lftp.net_timeout = 20
@@ -626,6 +637,7 @@ class TestConfig(unittest.TestCase):
         config.controller.use_local_path_as_extract_path = True
         config.controller.use_staging = False
         config.controller.staging_path = "/staging"
+        config.controller.enable_nested_navigation = False
         config.web.port = 13
         config.autoqueue.enabled = True
         config.autoqueue.patterns_only = True
@@ -660,6 +672,8 @@ class TestConfig(unittest.TestCase):
         use_temp_file = True
         net_limit_rate = 500K
         net_socket_buffer = 8M
+        sftp_max_packets_in_flight = 128
+        sftp_size_read = 131072
         pget_min_chunk_size = 100M
         mirror_parallel_directories = True
         net_timeout = 20
@@ -678,6 +692,7 @@ class TestConfig(unittest.TestCase):
         use_local_path_as_extract_path = True
         use_staging = False
         staging_path = /staging
+        enable_nested_navigation = False
 
         [Web]
         port = 13

@@ -65,6 +65,22 @@ Cleanup Local decides what is "local-only" by comparing against the seedbox list
 
 In those cases the button is disabled. Deletions are double-click confirmed, like the delete buttons.
 
+### Nested folder navigation
+
+By default the Dashboard works on top-level items only: queueing a folder transfers everything in it. Turn on **Settings → Other Settings → Enable nested folder navigation** to work inside folders.
+
+With it on:
+
+- Folders expand in place, and sorting applies inside each folder.
+- A nested file or folder can be **queued**, **stopped**, and **deleted** (local or remote) by itself, without touching the rest of its parent.
+- Checking a folder checks everything in it; a folder with only some items checked shows a partial checkbox.
+- A folder with a nested download running shows **Nested Files Downloading** and offers **Stop Nested Downloads**, which stops every nested download under it.
+- Queue, delete and cleanup are refused while they would collide with a running download above or below the item.
+
+**Extract** and **Validate** are not available on nested items; use them on the top-level folder.
+
+With the [staging directory](./configuration.md#staging-directory) on, a nested download lands in staging and is moved to the final folder once all of its files are complete. A stopped nested download stays in staging until it is queued again or deleted.
+
 ## AutoQueue
 
 AutoQueue can automatically queue new files discovered on the remote server.
@@ -83,6 +99,10 @@ See [Configuration](./configuration.md#staging-directory) for setup details.
 ## Dark Mode
 
 Use the theme toggle in the navbar to switch between light and dark mode. Your preference is saved in the browser.
+
+## Language
+
+Use the **Language** selector in the sidebar to switch the interface between English and French. Dates and file sizes follow the language, and the choice is saved in the browser. Log contents and error text from the server are shown as they are, in English.
 
 ## Logs
 

@@ -51,8 +51,26 @@ class PairContext:
     active_extracting_file_names: list[str] = field(default_factory=list[str])
     prev_downloading_file_names: set[str] = field(default_factory=set[str])
     pending_completion: set[str] = field(default_factory=set[str])
+    # Nested names queued while staging is on, awaiting their staging->final
+    # move once lftp no longer lists the job (see ModelUpdater._spawn_nested_moves)
+    pending_nested_moves: set[str] = field(default_factory=set[str])
+    # Every job in this cycle's lftp status; None when the status call failed
+    lftp_job_names: set[str] | None = None
+    # Nested names queued while staging is on whose download still sits in
+    # staging (finished or not). A top-level move leaves the incomplete ones
+    # behind (see CommandPipeline.spawn_move_process).
+    staged_nested: set[str] = field(default_factory=set[str])
+    # Downloaded roots whose validation/move waits for an overlapping move (see
+    # ModelUpdater._handle_downloaded_file)
+    deferred_post_download: set[str] = field(default_factory=set[str])
     remote_scan_received: bool = False
+    # True once a model built from a remote scan is in the registry, so a
+    # nested row's remote size can be resolved (see ModelUpdater._spawn_nested_moves)
+    remote_scan_in_model: bool = False
     local_scan_received: bool = False
+    # pending_completion names get their local size from the active scanner;
+    # until its first scan, a row with none isn't known to be gone
+    active_scan_received: bool = False
 
     # Temporary storage for latest scan results (set during ModelUpdater._update_pair_model_state)
     latest_remote_scan: ScannerResult | None = None
@@ -143,6 +161,10 @@ def configure_lftp(lftp: Lftp, config: Config) -> None:
         lftp.rate_limit = cfg.net_limit_rate
     if cfg.net_socket_buffer:
         lftp.net_socket_buffer = cfg.net_socket_buffer
+    if cfg.sftp_max_packets_in_flight is not None:
+        lftp.sftp_max_packets_in_flight = cfg.sftp_max_packets_in_flight
+    if cfg.sftp_size_read is not None:
+        lftp.sftp_size_read = cfg.sftp_size_read
     if cfg.pget_min_chunk_size:
         lftp.min_chunk_size = cfg.pget_min_chunk_size
     if cfg.mirror_parallel_directories is not None:

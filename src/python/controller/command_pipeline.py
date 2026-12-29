@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterator
 from queue import Queue
 
-from common import Context, MultiprocessingLogger, UnrecoverableError
+from common import Constants, Context, MultiprocessingLogger, UnrecoverableError
 from lftp import LftpError
-from model import ModelError, ModelFile
+from model import ModelError, ModelFile, is_nested_name
 
 from .commands import MAX_CONCURRENT_COMMAND_PROCESSES, Command, CommandProcessWrapper
 from .controller_persist import ControllerPersist
@@ -24,7 +25,7 @@ from .delete import CleanupLocalProcess, DeleteLocalProcess, DeleteRemoteProcess
 from .exclude_patterns import parse_exclude_patterns
 from .extract import ExtractProcess, ExtractRequest
 from .model_registry import ModelRegistry
-from .move import MoveProcess
+from .move import MoveProcess, prune_empty_staging_parents
 from .pair_context import PairContext
 from .persist_keys import persist_key
 from .validate import ValidateProcess, ValidateRequest
@@ -49,6 +50,15 @@ def _find_local_only_paths(file: ModelFile) -> list[str]:
 
     _walk(file, "")
     return local_only_paths
+
+
+def _is_fully_local(file: ModelFile) -> bool:
+    """True if `file`, or every remote file under it, is at full size locally."""
+    if file.remote_size is None:
+        return False
+    if not file.is_dir:
+        return file.local_size is not None and file.local_size >= file.remote_size
+    return all(_is_fully_local(child) for child in file.iter_children() if child.remote_size is not None)
 
 
 def _remote_listing_failure_reason(pc: PairContext, file: ModelFile) -> str | None:
@@ -114,6 +124,11 @@ class CommandPipeline:
         # validate worker is surfaced once at ERROR rather than every cycle.
         self.__reported_dead_workers: set[int] = set()
 
+        # (pair_id, full_path) of every Queue accepted in the current step().
+        # The model only shows a new job after the next update, so commands
+        # drained in the same step can't see it there.
+        self._queued_this_step: list[tuple[str | None, str]] = []
+
     def queue(self, command: Command) -> None:
         """Put a command on the queue for processing."""
         self.command_queue.put(command)
@@ -127,6 +142,7 @@ class CommandPipeline:
                 _callback.on_failure(_msg)
 
         deferred: list[Command] = []
+        self._queued_this_step.clear()
 
         while not self.command_queue.empty():
             command = self.command_queue.get()
@@ -138,7 +154,7 @@ class CommandPipeline:
                 continue
 
             try:
-                file = self._registry.get_file(command.filename, pair_id=pc.pair_id)
+                file = self._resolve_command_file(command.filename, pc.pair_id)
             except ModelError:
                 _notify_failure(command, f"File '{command.filename}' not found")
                 continue
@@ -154,6 +170,19 @@ class CommandPipeline:
         for cmd in deferred:
             self.command_queue.put(cmd)
 
+    def _resolve_command_file(self, filename: str, pair_id: str | None) -> ModelFile:
+        """Resolve a command's filename to a ModelFile.
+
+        Falls back to the plain top-level lookup unless nested navigation is
+        enabled AND the filename looks nested (contains '/'), so behavior is
+        byte-for-byte identical to before this feature when the toggle is off
+        (no top-level name ever contains '/', so the plain lookup already
+        raises "not found" for a nested-looking name).
+        """
+        if not is_nested_name(filename) or not self._context.config.controller.enable_nested_navigation:
+            return self._registry.get_file(filename, pair_id=pair_id)
+        return self._registry.resolve_full_path(filename, pair_id=pair_id)
+
     def _dispatch_command(
         self,
         command: Command,
@@ -164,6 +193,9 @@ class CommandPipeline:
     ) -> bool:
         """Dispatch a command to the appropriate handler. Returns True on success."""
         Action = Command.Action
+        if command.action in (Action.EXTRACT, Action.VALIDATE) and file.parent is not None:
+            _notify_failure(command, f"Nested {command.action.name} is not supported")
+            return False
         handlers = {
             Action.QUEUE: lambda: self._handle_queue(command, file, pc, _notify_failure),
             Action.STOP: lambda: self._handle_stop(command, file, pc, _notify_failure),
@@ -186,16 +218,113 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the QUEUE action. Returns True on success, False on failure."""
+        conflict = self._job_conflict(file, pc)
+        if conflict is not None:
+            _notify_failure(command, conflict)
+            return False
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
+        moving = self.find_overlapping_move(command.filename, pc)
+        if moving is not None:
+            _notify_failure(command, f"A staging move is in progress for '{moving}'")
+            return False
         try:
             exclude = parse_exclude_patterns(self._context.config.general.exclude_patterns)
-            pc.lftp.queue(file.name, file.is_dir, exclude_patterns=exclude)
+            pc.lftp.queue(command.filename, file.is_dir, exclude_patterns=exclude)
         except LftpError as e:
             _notify_failure(command, f"Lftp error: {e!s}")
             return False
+        if is_nested_name(command.filename):
+            if pc.effective_local_path != pc.local_path:
+                pc.pending_nested_moves.add(command.filename)
+                pc.staged_nested.add(command.filename)
+                self._persist.staged_nested_file_names.add(persist_key(pc.pair_id, command.filename))
+            # A nested job's move has no requeue diff to reset it
+            # (ModelUpdater._handle_requeued_file sees top-level files only).
+            move_key = persist_key(pc.pair_id, command.filename)
+            self.moved_file_keys.discard(move_key)
+            if move_key in self._persist.move_failed_file_names:
+                self._persist.move_failed_file_names.discard(move_key)
+                self.sync_persist_callback()
+        self._queued_this_step.append((pc.pair_id, file.full_path))
         return True
+
+    def find_overlapping_move(self, name: str, pc: PairContext) -> str | None:
+        """Name of an in-flight staging move for this pair that `name` is, lies
+        inside, or contains, or None."""
+        for move_process in self.active_move_processes:
+            if move_process.pair_id != pc.pair_id:
+                continue
+            moving = move_process.file_name
+            if name == moving or name.startswith(moving + "/") or moving.startswith(name + "/"):
+                return moving
+        return None
+
+    def _job_conflict(self, file: ModelFile, pc: PairContext) -> str | None:
+        """`_find_active_job_conflict`, plus Queues accepted earlier in this
+        step() that the model doesn't show as active yet."""
+        conflict = self._find_active_job_conflict(file)
+        if conflict is not None:
+            return conflict
+        path = file.full_path
+        for pair_id, queued in self._queued_this_step:
+            if pair_id == pc.pair_id and (path.startswith(queued + "/") or queued.startswith(path + "/")):
+                return f"'{queued}' was just queued, which overlaps '{path}'"
+        return None
+
+    @staticmethod
+    def _iter_active_descendants(file: ModelFile) -> Iterator[ModelFile]:
+        """BFS over `file`'s descendants, yielding each independently active
+        (Queued/Downloading) node.
+
+        Each yielded node is the root of one independently active subtree (a
+        standalone nested job); its own children aren't independently active
+        while it is (no new job can start under an already-active node), so
+        we don't descend past it - stopping it stops everything beneath it
+        via the same lftp job.
+        """
+        active_states = (ModelFile.State.QUEUED, ModelFile.State.DOWNLOADING)
+        frontier = deque(file.get_children())
+        while frontier:
+            descendant = frontier.popleft()
+            if descendant.state in active_states:
+                yield descendant
+            else:
+                frontier.extend(descendant.get_children())
+
+    @staticmethod
+    def _find_active_job_conflict(file: ModelFile) -> str | None:
+        """Check for ancestor/descendant job conflicts before queuing or
+        deleting `file`.
+
+        If any ancestor is already queued/downloading, its mirror job owns
+        `file`: a new nested job would race it, and a delete would pull files
+        out from under it. Conversely, if anything inside a directory is
+        queued/downloading, a new job on the directory would race it and a
+        delete would remove an in-flight download. Returns a failure message,
+        or None if there's no conflict.
+        """
+        active_states = (ModelFile.State.QUEUED, ModelFile.State.DOWNLOADING)
+        ancestor = file.parent
+        while ancestor is not None:
+            if ancestor.state in active_states:
+                return f"'{ancestor.full_path}' is already queued/downloading, which includes '{file.full_path}'"
+            ancestor = ancestor.parent
+        if file.is_dir:
+            descendant = next(CommandPipeline._iter_active_descendants(file), None)
+            if descendant is not None:
+                return f"'{descendant.full_path}' inside this folder is already queued/downloading"
+        return None
+
+    @staticmethod
+    def _find_active_nested_descendants(file: ModelFile) -> list[ModelFile]:
+        """Find independently active (Queued/Downloading) descendants of `file`.
+
+        See `_iter_active_descendants` for why we don't descend past an
+        active node.
+        """
+        return list(CommandPipeline._iter_active_descendants(file))
 
     def _handle_stop(
         self,
@@ -205,13 +334,63 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the STOP action. Returns True on success, False on failure."""
-        if file.state not in (ModelFile.State.DOWNLOADING, ModelFile.State.QUEUED):
-            _notify_failure(command, f"File '{command.filename}' is not Queued or Downloading")
+        if file.state in (ModelFile.State.DOWNLOADING, ModelFile.State.QUEUED):
+            try:
+                killed = pc.lftp.kill(command.filename)
+            except LftpError as e:
+                _notify_failure(command, f"Lftp error: {e!s}")
+                return False
+            if not killed:
+                _notify_failure(
+                    command,
+                    f"File '{command.filename}' has no independent download job to stop "
+                    "(it may be downloading as part of its parent folder)",
+                )
+                return False
+            return True
+
+        # "Stop Nested Downloads": a folder (top-level or nested) whose own
+        # job isn't active but has independently active nested descendants.
+        if self._context.config.controller.enable_nested_navigation and file.is_dir:
+            nested_active = self._find_active_nested_descendants(file)
+            if nested_active:
+                return self._handle_stop_nested_descendants(command, nested_active, pc, _notify_failure)
+
+        _notify_failure(command, f"File '{command.filename}' is not Queued or Downloading")
+        return False
+
+    def _handle_stop_nested_descendants(
+        self,
+        command: Command,
+        nested_active: list[ModelFile],
+        pc: PairContext,
+        _notify_failure: Callable[[Command, str], None],
+    ) -> bool:
+        """Stop every independently-active nested job under a folder whose own
+        job isn't active. Tries every job even if one fails, and fails the
+        command if any kill raised. A job lftp no longer has (it finished on
+        its own since the last scan) counts as stopped, unless none of the
+        jobs could be found at all.
+        """
+        any_killed = False
+        errors: list[str] = []
+        for descendant in nested_active:
+            try:
+                killed = pc.lftp.kill(descendant.full_path)
+            except LftpError as e:
+                errors.append(f"'{descendant.full_path}': {e!s}")
+                continue
+            any_killed = any_killed or killed
+        if errors:
+            message = (
+                f"Failed to stop {len(errors)} of {len(nested_active)} nested downloads "
+                f"in '{command.filename}': " + "; ".join(errors)
+            )
+            self._logger.error(message)
+            _notify_failure(command, message)
             return False
-        try:
-            pc.lftp.kill(file.name)
-        except LftpError as e:
-            _notify_failure(command, f"Lftp error: {e!s}")
+        if not any_killed:
+            _notify_failure(command, f"No nested download jobs found to stop in '{command.filename}'")
             return False
         return True
 
@@ -232,6 +411,11 @@ class CommandPipeline:
             ModelFile.State.CORRUPT,
         ):
             _notify_failure(command, f"File '{command.filename}' in state {file.state!s} cannot be extracted")
+            return False
+        # Extraction overwrites files in the folder a nested job is writing to
+        conflict = self._job_conflict(file, pc)
+        if conflict is not None:
+            _notify_failure(command, conflict)
             return False
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
@@ -274,24 +458,28 @@ class CommandPipeline:
                 f"Local file '{command.filename}' cannot be deleted in state {file.state!s}",
             )
             return False
+        conflict = self._job_conflict(file, pc)
+        if conflict is not None:
+            _notify_failure(command, conflict)
+            return False
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
-        delete_path = pc.local_path
-        pair_staging = self._pair_staging_dir(pc)
-        if pair_staging:
-            staging_file = os.path.join(pair_staging, file.name)
-            if os.path.exists(staging_file):
-                delete_path = pair_staging
-        process = DeleteLocalProcess(local_path=delete_path, file_name=file.name)
+        delete_path, staged_nested_path = self._local_copy_dirs(command.filename, pc)
+        process = DeleteLocalProcess(
+            local_path=delete_path, file_name=command.filename, second_local_path=staged_nested_path
+        )
         process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
 
-        def post_callback(delete_path: str = delete_path, _pc: PairContext = pc) -> None:
-            _pc.local_scan_process.force_scan()
-            if delete_path != _pc.local_path:
-                _pc.active_scan_process.force_scan()
+        touched_staging = delete_path != pc.local_path or staged_nested_path is not None
 
-        command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=file.name)
+        def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
+            _pc.local_scan_process.force_scan()
+            if touched_staging:
+                _pc.active_scan_process.force_scan()
+                self._sweep_staged_nested(_pc)
+
+        command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=command.filename)
         self.active_command_processes.append(command_wrapper)
         command_wrapper.process.start()
         return True
@@ -328,6 +516,10 @@ class CommandPipeline:
                 f"Remote file '{command.filename}' cannot be deleted in state {file.state!s}",
             )
             return False
+        conflict = self._job_conflict(file, pc)
+        if conflict is not None:
+            _notify_failure(command, conflict)
+            return False
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
@@ -337,11 +529,11 @@ class CommandPipeline:
             remote_password=self._password,
             remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
             remote_path=pc.remote_path,
-            file_name=file.name,
+            file_name=command.filename,
         )
         process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
         command_wrapper = CommandProcessWrapper(
-            process=process, post_callback=pc.remote_scan_process.force_scan, filename=file.name
+            process=process, post_callback=pc.remote_scan_process.force_scan, filename=command.filename
         )
         self.active_command_processes.append(command_wrapper)
         command_wrapper.process.start()
@@ -389,23 +581,18 @@ class CommandPipeline:
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
-        remote_failure_reason = _remote_listing_failure_reason(pc, file)
-        if remote_failure_reason is not None:
-            _notify_failure(command, f"Cannot clean up '{command.filename}': {remote_failure_reason}")
+        blocked_reason = self._cleanup_blocked_reason(command, file, pc)
+        if blocked_reason is not None:
+            _notify_failure(command, blocked_reason)
             return False
         local_only_paths = _find_local_only_paths(file)
         if not local_only_paths:
             _notify_failure(command, f"No local-only content found in '{command.filename}'")
             return False
-        cleanup_path = pc.local_path
-        pair_staging = self._pair_staging_dir(pc)
-        if pair_staging:
-            staging_file = os.path.join(pair_staging, file.name)
-            if os.path.exists(staging_file):
-                cleanup_path = pair_staging
+        cleanup_path, _ = self._local_copy_dirs(command.filename, pc)
         process = CleanupLocalProcess(
             local_path=cleanup_path,
-            file_name=file.name,
+            file_name=command.filename,
             relative_paths=local_only_paths,
         )
         process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
@@ -415,7 +602,7 @@ class CommandPipeline:
             if cleanup_path != _pc.local_path:
                 _pc.active_scan_process.force_scan()
 
-        command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=file.name)
+        command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=command.filename)
         try:
             command_wrapper.process.start()
         except OSError as exc:
@@ -425,6 +612,35 @@ class CommandPipeline:
             return False
         self.active_command_processes.append(command_wrapper)
         return True
+
+    def _local_copy_dirs(self, name: str, pc: PairContext) -> tuple[str, str | None]:
+        """Where `name`'s local copy is: staging while it is there, else local_path.
+
+        With nested downloads staged under `name`, staging/<name> exists just to
+        hold them once local_path has `name` too. The copy is then local_path's,
+        and the staging dir is returned second (None otherwise)."""
+        staging = self._pair_staging_dir(pc)
+        if staging is None or not self.in_staging(name, pc):
+            return pc.local_path, None
+        holds_nested = any(staged.startswith(name + "/") for staged in pc.staged_nested)
+        if holds_nested and os.path.exists(os.path.join(pc.local_path, name)):
+            return pc.local_path, staging
+        return staging, None
+
+    def _cleanup_blocked_reason(self, command: Command, file: ModelFile, pc: PairContext) -> str | None:
+        """Why cleanup of `file` must be rejected right now, or None.
+
+        Blocked while a job inside or above the folder is active (an
+        in-flight download's partial files look local-only), and while the
+        remote listing can't be trusted.
+        """
+        conflict = self._job_conflict(file, pc)
+        if conflict is not None:
+            return conflict
+        remote_failure_reason = _remote_listing_failure_reason(pc, file)
+        if remote_failure_reason is not None:
+            return f"Cannot clean up '{command.filename}': {remote_failure_reason}"
+        return None
 
     def _handle_validate(
         self,
@@ -543,6 +759,10 @@ class CommandPipeline:
         # pair; fall back to all pairs only if the owner can't be located.
         owner = next((pc for pc in self._pair_contexts if pc.pair_id == move_process.pair_id), None)
         if owner is not None:
+            staging = self._pair_staging_dir(owner)
+            if not failed and staging is not None and is_nested_name(move_process.file_name):
+                prune_empty_staging_parents(staging, move_process.file_name, owner.pending_nested_moves)
+            self._sweep_staged_nested(owner)
             owner.local_scan_process.force_scan()
         else:
             for pc in self._pair_contexts:
@@ -638,6 +858,8 @@ class CommandPipeline:
         a no-op (already moved / in flight, staging disabled, or nothing left in
         staging). A retry of a failed move uses this to tell a real retry from a
         resolved no-op so it can clear a stale MOVE_FAILED state (#536 follow-up).
+
+        Unfinished nested downloads under file_name stay in staging.
         """
         pair_id = pc.pair_id
         move_key = persist_key(pair_id, file_name)
@@ -664,6 +886,7 @@ class CommandPipeline:
             file_name=file_name,
             pair_id=pair_id,
             umask=self._context.args.umask,
+            leave_in_staging=self._unfinished_staged_nested(file_name, pc),
         )
         process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
         # Start before publishing bookkeeping: if start() raises we must not leave
@@ -675,6 +898,51 @@ class CommandPipeline:
         self.active_move_processes.append(process)
         self._logger.info(f"Spawned move process for {file_name} (staging -> local)")
         return True
+
+    def staged_nested_complete(self, name: str, pc: PairContext) -> bool:
+        """True if the model has every remote file of nested download `name`
+        at full size locally. A row that can't be resolved isn't complete.
+
+        The model's local sizes come from the scanner, which reads pget's
+        status file, and its remote tree has the exclude patterns applied."""
+        if not pc.model_builder.has_staged_nested(name):
+            # Not scanned in staging yet: the row would show local_path's copy
+            return False
+        try:
+            return _is_fully_local(self._registry.resolve_full_path(name, pair_id=pc.pair_id))
+        except ModelError:
+            return False
+
+    def _unfinished_staged_nested(self, file_name: str, pc: PairContext) -> list[str]:
+        """Paths relative to file_name of the staged nested downloads under it
+        that aren't complete."""
+        prefix = file_name + "/"
+        return [
+            name[len(prefix) :]
+            for name in pc.staged_nested
+            if name.startswith(prefix) and not self.staged_nested_complete(name, pc)
+        ]
+
+    def in_staging(self, name: str, pc: PairContext) -> bool:
+        """True if `name`, or its lftp temp file, is in the pair's staging dir."""
+        staging = self._pair_staging_dir(pc)
+        if staging is None:
+            return False
+        path = os.path.join(staging, name)
+        return os.path.exists(path) or os.path.exists(path + Constants.LFTP_TEMP_FILE_SUFFIX)
+
+    def _sweep_staged_nested(self, pc: PairContext) -> None:
+        """Forget staged nested downloads that are no longer pending and no
+        longer in staging (moved, deleted, or carried along by an ancestor's move)."""
+        # A name still pending stays: a queued job has nothing in staging yet
+        gone = [
+            name
+            for name in pc.staged_nested
+            if self._pair_staging_dir(pc) is None
+            or (name not in pc.pending_nested_moves and not self.in_staging(name, pc))
+        ]
+        pc.staged_nested.difference_update(gone)
+        self._persist.staged_nested_file_names.difference_update(persist_key(pc.pair_id, name) for name in gone)
 
     def _get_pair_context_for_command(self, command: Command) -> PairContext | None:
         """Find the pair context for a command based on pair_id."""

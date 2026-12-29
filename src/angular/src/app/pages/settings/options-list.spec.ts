@@ -6,6 +6,7 @@ import {
   OVERRIDE_NOTE,
   OPTIONS_CONTEXT_AUTOQUEUE,
   OPTIONS_CONTEXT_FTPS,
+  OPTIONS_CONTEXT_OTHER,
   OPTIONS_CONTEXT_SERVER,
   OPTIONS_CONTEXT_VALIDATE,
   applyDisableRules,
@@ -57,7 +58,7 @@ describe('OPTIONS_CONTEXT_FTPS options', () => {
   it('renders Remote FTP Port as a text field requiring restart', () => {
     const port = findFtpsOption('lftp', 'remote_ftp_port');
     expect(port.type).toBe(OptionType.Text);
-    expect(port.label).toBe('Remote FTP Port');
+    expect(port.label).toBe('setting.lftp.remote_ftp_port.label');
     expect(port.requiresRestart).toBe(true);
   });
 
@@ -65,6 +66,17 @@ describe('OPTIONS_CONTEXT_FTPS options', () => {
     const verify = findFtpsOption('lftp', 'ftp_ssl_verify_certificate');
     expect(verify.type).toBe(OptionType.Checkbox);
     expect(verify.requiresRestart).toBe(true);
+  });
+});
+
+describe('OPTIONS_CONTEXT_OTHER options', () => {
+  it('renders nested navigation as a Checkbox not requiring restart', () => {
+    const option = OPTIONS_CONTEXT_OTHER.options.find(
+      (o) => o.valuePath[0] === 'controller' && o.valuePath[1] === 'enable_nested_navigation',
+    );
+    expect(option).toBeDefined();
+    expect(option!.type).toBe(OptionType.Checkbox);
+    expect(option!.requiresRestart).toBeFalsy();
   });
 });
 
@@ -182,7 +194,7 @@ describe('applyDisableRules: buildValidateContext', () => {
 
     // validateDisabled options carry no overrideNote, so the description is unchanged.
     expect(autoValidate.description).toBe(
-      'Automatically validate files when download completes. Requires post-download validation above.',
+      'setting.validate.auto_validate.description',
     );
   });
 

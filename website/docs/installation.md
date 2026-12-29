@@ -109,16 +109,18 @@ To control file permissions for downloaded files, add `-e UMASK=002` (for 775/66
 Password-based SSH works, but key-based auth is more secure and reliable.
 
 1. Generate a key pair and add the public key to your server.
-2. Mount your SSH directory into the container:
+2. Mount your private key into the container, read-only:
 
 ```bash
--v ~/.ssh:/home/seedsync/.ssh:ro
+-v ~/.ssh/id_rsa:/home/seedsync/.ssh/id_rsa:ro
 ```
+
+Only the private key is needed — no `id_rsa.pub` or `known_hosts`. For another key type keep the file name, e.g. `~/.ssh/id_ed25519:/home/seedsync/.ssh/id_ed25519:ro`.
 
 3. In the UI, enable **Use password-less key-based authentication** and restart the container.
 
 :::tip
-If you run the container with a custom user (`PUID`/`PGID`), make sure that user can read the mounted `.ssh` directory.
+If you run the container with a custom user (`PUID`/`PGID`), make sure that user can read the mounted key. A read-only mount is never modified by the container, so its ownership and permissions (`600`) must already be right on the host.
 :::
 
 ## Unraid

@@ -205,7 +205,8 @@ describe('IntegrationsService', () => {
     req.flush({ success: true, version: '4.0.0.1' });
 
     expect(result!.success).toBe(true);
-    expect(result!.message).toContain('4.0.0.1');
+    expect(result!.message).toBe('integrations.connectedVersion');
+    expect(result!.params).toEqual({ version: '4.0.0.1' });
   });
 
   it('test() surfaces server-provided error message on failure', () => {
@@ -228,6 +229,6 @@ describe('IntegrationsService', () => {
     httpMock.expectOne('/server/integrations/inst-1/test').error(new ProgressEvent('error'));
 
     expect(result!.success).toBe(false);
-    expect(result!.message).toContain('Connection failed');
+    expect(result!.message).toBe('common.connectionFailed');
   });
 });

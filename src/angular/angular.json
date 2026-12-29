@@ -93,7 +93,8 @@
         "test": {
           "builder": "@angular/build:unit-test",
           "options": {
-            "runner": "vitest"
+            "runner": "vitest",
+            "providersFile": "src/test-providers.ts"
           }
         },
         "lint": {

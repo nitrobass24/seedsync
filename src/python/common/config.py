@@ -292,6 +292,8 @@ class Config(Persist):
         use_temp_file = PROP("use_temp_file", Checkers.null, Converters.bool)
         net_limit_rate = PROP("net_limit_rate", Checkers.string_allow_empty, Converters.null)
         net_socket_buffer = PROP("net_socket_buffer", Checkers.string_allow_empty, Converters.null)
+        sftp_max_packets_in_flight = PROP("sftp_max_packets_in_flight", Checkers.int_positive, Converters.int)
+        sftp_size_read = PROP("sftp_size_read", Checkers.int_positive, Converters.int)
         pget_min_chunk_size = PROP("pget_min_chunk_size", Checkers.string_allow_empty, Converters.null)
         mirror_parallel_directories = PROP("mirror_parallel_directories", Checkers.null, Converters.bool)
         net_timeout = PROP("net_timeout", Checkers.int_non_negative, Converters.int)
@@ -323,6 +325,8 @@ class Config(Persist):
             self.use_temp_file = None
             self.net_limit_rate = ""
             self.net_socket_buffer = None
+            self.sftp_max_packets_in_flight = None
+            self.sftp_size_read = None
             self.pget_min_chunk_size = None
             self.mirror_parallel_directories = None
             self.net_timeout = None
@@ -341,6 +345,7 @@ class Config(Persist):
         use_local_path_as_extract_path = PROP("use_local_path_as_extract_path", Checkers.null, Converters.bool)
         use_staging = PROP("use_staging", Checkers.null, Converters.bool)
         staging_path = PROP("staging_path", Checkers.string_nonempty, Converters.null)
+        enable_nested_navigation = PROP("enable_nested_navigation", Checkers.null, Converters.bool)
 
         def __init__(self):
             super().__init__()
@@ -351,6 +356,7 @@ class Config(Persist):
             self.use_local_path_as_extract_path = None
             self.use_staging = None
             self.staging_path = None
+            self.enable_nested_navigation = None
 
     class Web(InnerConfig):
         port = PROP("port", Checkers.int_positive, Converters.int)

@@ -20,7 +20,7 @@
 <div id="outside-sidebar"
      role="button"
      tabindex="0"
-     aria-label="Close sidebar"
+     [attr.aria-label]="'nav.closeSidebar' | transloco"
      [class.outside-sidebar-show]="showSidebar()"
      [class.outside-sidebar-hide]="!showSidebar()"
      (click)="showSidebar.set(false)"
@@ -38,7 +38,7 @@
         <button type="button" id="sidebar-btn-open" class="sidebar-btn" (click)="showSidebar.set(!showSidebar())">
           &#9776;
         </button>
-        <span id="title">{{ activeRoute()?.name }}</span>
+        <span id="title">@if (activeRoute(); as route) {{{ route.titleKey | transloco }}}</span>
       </div>
 
     </div>

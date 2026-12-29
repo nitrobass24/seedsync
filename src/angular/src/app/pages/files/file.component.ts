@@ -3,13 +3,13 @@ import {
   ViewChild, ElementRef, input, output, inject
 } from '@angular/core';
 import { AsyncPipe, DatePipe } from '@angular/common';
+import { TranslocoDirective, TranslocoPipe } from '@jsverse/transloco';
 
 import { ViewFile, ViewFileStatus } from '../../models/view-file';
 import { ViewFileOptions } from '../../models/view-file-options';
 import { FileAction, FILE_ACTIONS } from '../../models/file-action';
 import { FileSizePipe } from '../../common/file-size.pipe';
 import { EtaPipe } from '../../common/eta.pipe';
-import { CapitalizePipe } from '../../common/capitalize.pipe';
 import { ClickStopPropagationDirective } from '../../common/click-stop-propagation.directive';
 import { DoubleClickConfirm } from '../../common/double-click-confirm';
 
@@ -48,7 +48,8 @@ export interface FileCleanupEvent {
     DatePipe,
     FileSizePipe,
     EtaPipe,
-    CapitalizePipe,
+    TranslocoDirective,
+    TranslocoPipe,
     ClickStopPropagationDirective,
   ],
   templateUrl: './file.component.html',
@@ -65,8 +66,14 @@ export class FileComponent implements OnChanges, OnDestroy {
 
   file = input.required<ViewFile>();
   options = input.required<Observable<ViewFileOptions>>();
+  /** Nesting depth in the flattened, expansion-aware display list (0 = top-level). */
+  depth = input<number>(0);
+  /** Whether this row has nested children to expand (only true when nested nav is enabled). */
+  hasChildren = input<boolean>(false);
+  isExpanded = input<boolean>(false);
 
   checkEvent = output<{file: ViewFile, shiftKey: boolean}>();
+  toggleExpandEvent = output<ViewFile>();
   actionEvent = output<FileActionEvent>();
   cleanupLocalEvent = output<FileCleanupEvent>();
 
@@ -85,7 +92,7 @@ export class FileComponent implements OnChanges, OnDestroy {
       const oldFile: ViewFile | undefined = fileChange.previousValue;
       const newFile: ViewFile | undefined = fileChange.currentValue;
       if (oldFile != null && newFile != null) {
-        if (oldFile.pairId !== newFile.pairId || oldFile.name !== newFile.name) {
+        if (oldFile.pairId !== newFile.pairId || oldFile.fullPath !== newFile.fullPath) {
           this.activeAction = null;
           this.deleteConfirm.reset();
         } else if (oldFile.status !== newFile.status) {
@@ -106,6 +113,9 @@ export class FileComponent implements OnChanges, OnDestroy {
                    oldFile.isCleanupLocalable && !newFile.isCleanupLocalable) {
           this.activeAction = null;
           this.deleteConfirm.reset();
+        } else if (this.activeAction === FileAction.STOP &&
+                   oldFile.hasDownloadingDescendant && !newFile.hasDownloadingDescendant) {
+          this.activeAction = null;
         }
 
         if (!oldFile.isSelected && newFile.isSelected && this.fileElement &&
@@ -124,6 +134,11 @@ export class FileComponent implements OnChanges, OnDestroy {
     event.stopPropagation();
     const shiftKey = (event as MouseEvent | KeyboardEvent).shiftKey ?? false;
     this.checkEvent.emit({file, shiftKey});
+  }
+
+  onToggleExpand(event: Event, file: ViewFile): void {
+    event.stopPropagation();
+    this.toggleExpandEvent.emit(file);
   }
 
   canDo(action: FileAction): boolean {
@@ -145,7 +160,7 @@ export class FileComponent implements OnChanges, OnDestroy {
       const current = this.file();
       if (
         current.pairId !== forFile.pairId ||
-        current.name !== forFile.name ||
+        current.fullPath !== forFile.fullPath ||
         this.activeAction !== forAction
       ) {
         return;

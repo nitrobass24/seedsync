@@ -3,7 +3,7 @@
 import os
 import shutil
 
-from common import AppOneShotProcess, escape_remote_path_double, escape_remote_path_single
+from common import AppOneShotProcess, Constants, escape_remote_path_double, escape_remote_path_single
 from ssh import Sshcp
 
 
@@ -44,24 +44,49 @@ def _resolve_child_path(base_path: str, relative_path: str) -> str | None:
 
 
 class DeleteLocalProcess(AppOneShotProcess):
-    def __init__(self, local_path: str, file_name: str):
+    """Deletes ``file_name`` under ``local_path``, and under ``second_local_path``
+    when given: a download can be split between staging and the final dir."""
+
+    def __init__(self, local_path: str, file_name: str, second_local_path: str | None = None):
         super().__init__(name=self.__class__.__name__)
-        self.__local_path = local_path
+        self.__local_paths = [local_path] if second_local_path is None else [local_path, second_local_path]
         self.__file_name = file_name
 
     def run_once(self):
-        file_path = os.path.join(self.__local_path, self.__file_name)
-        if not _is_contained(self.__local_path, file_path):
-            self.logger.error(f"Path traversal blocked: {file_path} escapes {self.__local_path}")
+        errors: list[OSError] = []
+        for local_path in self.__local_paths:
+            try:
+                self.__delete_under(local_path)
+            except OSError as e:
+                self.logger.error(f"Failed to delete {self.__file_name} under {local_path}: {e!s}")
+                errors.append(e)
+        if errors:
+            raise errors[0]
+
+    def __delete_under(self, local_path: str) -> None:
+        file_path = os.path.join(local_path, self.__file_name)
+        if not _is_contained(local_path, file_path):
+            self.logger.error(f"Path traversal blocked: {file_path} escapes {local_path}")
             return
         self.logger.debug(f"Deleting local file {self.__file_name}")
-        if not os.path.exists(file_path):
+        deleted = False
+        if os.path.isfile(file_path):
+            os.remove(file_path)
+            deleted = True
+        elif os.path.exists(file_path):
+            shutil.rmtree(file_path)
+            deleted = True
+        # A download lftp hasn't finished is its temp file, and a segmented one
+        # has pget's status file beside it. Files only: a directory named like
+        # one is somebody's directory.
+        temp = Constants.LFTP_TEMP_FILE_SUFFIX
+        status = temp + "-pget-status"
+        for path in (file_path + temp, file_path + status, file_path + temp + status):
+            if os.path.isfile(path) and _is_contained(local_path, path):
+                os.remove(path)
+                deleted = True
+        if not deleted:
             self.logger.error(f"Failed to delete non-existing file: {file_path}")
-        else:
-            if os.path.isfile(file_path):
-                os.remove(file_path)
-            else:
-                shutil.rmtree(file_path, ignore_errors=True)
 
 
 class CleanupLocalProcess(AppOneShotProcess):

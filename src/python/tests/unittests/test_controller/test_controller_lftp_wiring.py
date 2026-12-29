@@ -4,11 +4,15 @@
 protocol, port selection, and SSL params, while keeping the scanner on SSH."""
 
 import logging
+import os
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from common import Args, Config, Context, Status
-from controller.controller import Controller
+from common import Args, Config, Constants, Context, Status
+from controller.controller import Controller, restore_staged_nested, staged_top_level_names
+from controller.controller_persist import ControllerPersist
+from controller.persist_keys import persist_key
 
 
 def _make_context(protocol: str, remote_port: int, remote_ftp_port: int | None, verify_cert: bool) -> Context:
@@ -57,6 +61,7 @@ class TestControllerLftpWiring(unittest.TestCase):
         controller.logger = context.logger.getChild("Controller")
         controller._Controller__context = context
         controller._Controller__password = context.config.lftp.remote_password
+        controller._Controller__persist = ControllerPersist()
         mp_logger = MagicMock()
         mp_logger.queue = MagicMock()
         mp_logger.log_level = logging.INFO
@@ -108,6 +113,138 @@ class TestControllerLftpWiring(unittest.TestCase):
         # Scanner stays on SSH remote_port (22), not the FTP port (990)
         _, scanner_kwargs = mock_remote_scanner.call_args
         self.assertEqual(scanner_kwargs["remote_port"], 22)
+
+    def test_active_scanner_recognises_lftp_temp_files_with_use_temp_file_off(self):
+        """use_temp_file is hot-applied to lftp, so it can be switched on after
+        the scanners are built; they must recognise temp files regardless or a
+        download shows up twice (the file and its local-only ".lftp" temp)."""
+        ctx = _make_context(protocol="sftp", remote_port=22, remote_ftp_port=21, verify_cert=False)
+        controller = self._build_controller(ctx)
+        with (
+            patch("controller.controller.Lftp"),
+            patch("controller.controller.RemoteScanner"),
+            patch("controller.controller.ActiveScanner") as mock_active_scanner,
+            patch("controller.controller.LocalScanner"),
+            patch("controller.controller.ScannerProcess"),
+            patch("controller.controller.ModelBuilder"),
+            patch("controller.controller.configure_lftp"),
+        ):
+            controller._create_pair_context(pair_id="p1", name="pair", remote_path="/remote", local_path="/local")
+
+        _, kwargs = mock_active_scanner.call_args
+        self.assertEqual(Constants.LFTP_TEMP_FILE_SUFFIX, kwargs["lftp_temp_suffix"])
+
+    def _pending_completion_for(self, ctx: Context):
+        controller = self._build_controller(ctx)
+        with (
+            patch("controller.controller.Lftp"),
+            patch("controller.controller.RemoteScanner"),
+            patch("controller.controller.ActiveScanner") as mock_active_scanner,
+            patch("controller.controller.LocalScanner"),
+            patch("controller.controller.ScannerProcess"),
+            patch("controller.controller.ModelBuilder"),
+            patch("controller.controller.configure_lftp"),
+        ):
+            pc = controller._create_pair_context(pair_id="p1", name="pair", remote_path="/remote", local_path="/local")
+        # The scanner's first scan covers them too, ahead of the first update cycle
+        self.assertEqual(sorted(pc.pending_completion), mock_active_scanner.call_args.kwargs["initial_files"])
+        return pc.pending_completion
+
+    def test_downloads_left_in_staging_are_scanned_after_a_restart(self):
+        """pending_completion is in memory only, so a download that finished
+        or was stopped in staging before a restart would otherwise go unseen:
+        the local scan covers only local_path."""
+        ctx = _make_context(protocol="sftp", remote_port=22, remote_ftp_port=21, verify_cert=False)
+        with tempfile.TemporaryDirectory() as staging:
+            ctx.config.controller.use_staging = True
+            ctx.config.controller.staging_path = staging
+            os.makedirs(os.path.join(staging, "p1", "Show.S01"))
+
+            self.assertEqual({"Show.S01"}, self._pending_completion_for(ctx))
+
+    def test_nested_downloads_left_in_staging_are_scanned_from_the_first_scan(self):
+        """staging/Top holds only the nested download: scanned as "Top" it would
+        stand in for Top's local_path copy and flip a Downloaded row to Default
+        for a scan. Sent after construction, the corrected names can lose the
+        race with the first scan, so the scanner is built with them."""
+        ctx = _make_context(protocol="sftp", remote_port=22, remote_ftp_port=21, verify_cert=False)
+        with tempfile.TemporaryDirectory() as staging:
+            ctx.config.controller.use_staging = True
+            ctx.config.controller.staging_path = staging
+            os.makedirs(os.path.join(staging, "p1", "Top", "Sub", "inner"))
+            os.makedirs(os.path.join(staging, "p1", "Show.S01"))
+            controller = self._build_controller(ctx)
+            controller._Controller__persist.staged_nested_file_names.update(
+                persist_key("p1", name) for name in ("Top/Sub", "Top/Sub/inner")
+            )
+            with (
+                patch("controller.controller.Lftp"),
+                patch("controller.controller.RemoteScanner"),
+                patch("controller.controller.ActiveScanner") as mock_active_scanner,
+                patch("controller.controller.LocalScanner"),
+                patch("controller.controller.ScannerProcess"),
+                patch("controller.controller.ModelBuilder"),
+                patch("controller.controller.configure_lftp"),
+            ):
+                pc = controller._create_pair_context(
+                    pair_id="p1", name="pair", remote_path="/remote", local_path="/local"
+                )
+
+        self.assertEqual(
+            ["Show.S01", "Top/Sub", "Top/Sub/inner"], mock_active_scanner.call_args.kwargs["initial_files"]
+        )
+        self.assertEqual({"Show.S01"}, pc.pending_completion)
+        self.assertEqual({"Top/Sub", "Top/Sub/inner"}, pc.staged_nested)
+        # One move for the outermost name: an inner one would empty part of its tree
+        self.assertEqual({"Top/Sub"}, pc.pending_nested_moves)
+
+    def test_nothing_seeded_with_staging_off(self):
+        ctx = _make_context(protocol="sftp", remote_port=22, remote_ftp_port=21, verify_cert=False)
+        self.assertEqual(set(), self._pending_completion_for(ctx))
+
+
+class TestStagedTopLevelNames(unittest.TestCase):
+    def test_lists_downloads_in_staging_by_their_final_name(self):
+        """lftp's "<name>.lftp" temp file is the download <name>; its
+        "<name>.lftp-pget-status" progress file is not a download."""
+        with tempfile.TemporaryDirectory() as staging:
+            os.makedirs(os.path.join(staging, "Show.S01"))
+            for name in ("movie.mkv", "partial.mkv.lftp", "movie.mkv.lftp-pget-status"):
+                with open(os.path.join(staging, name), "w") as f:
+                    f.write("x")
+
+            self.assertEqual({"Show.S01", "movie.mkv", "partial.mkv"}, staged_top_level_names(staging))
+
+    def test_missing_staging_dir_lists_nothing(self):
+        with tempfile.TemporaryDirectory() as parent:
+            self.assertEqual(set(), staged_top_level_names(os.path.join(parent, "nope")))
+
+
+class TestRestoreStagedNested(unittest.TestCase):
+    def test_restores_this_pairs_names_still_in_staging_and_forgets_the_rest(self):
+        persist = ControllerPersist()
+        other_pair_key = persist_key("p2", "X/y.bin")
+        persist.staged_nested_file_names.update(
+            {
+                persist_key("p1", "Top/Sub/f.bin"),
+                persist_key("p1", "Top/temp.bin"),
+                persist_key("p1", "Top/gone.bin"),
+                other_pair_key,
+            }
+        )
+        with tempfile.TemporaryDirectory() as staging:
+            os.makedirs(os.path.join(staging, "Top", "Sub"))
+            for name in ("Top/Sub/f.bin", "Top/temp.bin" + Constants.LFTP_TEMP_FILE_SUFFIX):
+                with open(os.path.join(staging, name), "w") as f:
+                    f.write("x")
+
+            names = restore_staged_nested(persist, "p1", staging)
+
+        self.assertEqual({"Top/Sub/f.bin", "Top/temp.bin"}, names)
+        self.assertEqual(
+            {persist_key("p1", "Top/Sub/f.bin"), persist_key("p1", "Top/temp.bin"), other_pair_key},
+            persist.staged_nested_file_names,
+        )
 
 
 if __name__ == "__main__":

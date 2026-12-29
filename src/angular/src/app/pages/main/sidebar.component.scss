@@ -61,6 +61,11 @@
     }
   }
 
+  .language-select {
+    width: calc(100% - 32px);
+    margin: 8px 16px;
+  }
+
   hr {
     margin-top: 3px;
     margin-bottom: 3px;

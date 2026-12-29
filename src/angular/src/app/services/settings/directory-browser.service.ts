@@ -53,7 +53,7 @@ export class DirectoryBrowserService {
           path: null,
           parent: null,
           directories: [],
-          errorMessage: failureFromHttpError(err, 'Failed to browse directory').message,
+          errorMessage: failureFromHttpError(err, 'picker.failed').message,
           badPath: err.status === 400,
         }),
       ),
