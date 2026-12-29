@@ -21,17 +21,22 @@ def prune_empty_staging_parents(source_path: str, file_name: str, keep_parents_o
     """Remove the staging dirs above `file_name` that its move emptied, up to
     (not including) source_path. Stops at the first one still holding
     something, or that a name in `keep_parents_of` lies under: a queued nested
-    job's dir is made at queue time, and pget won't recreate it.
+    job's dir is made at queue time, and pget won't recreate it. Stops as well
+    where a symlink leads out of source_path.
 
     Runs on the controller thread once the move has finished, so it sees every
     nested job queued while the move ran."""
     parent = os.path.dirname(os.path.join(source_path, file_name))
     while os.path.normpath(parent) != os.path.normpath(source_path):
+        if not os.path.realpath(parent).startswith(os.path.realpath(source_path) + os.sep):
+            return
         rel_parent = os.path.relpath(parent, source_path) + os.sep
         if any(path.startswith(rel_parent) for path in keep_parents_of):
             return
         try:
             os.rmdir(parent)
+        except FileNotFoundError:
+            pass  # already gone; the ones above it may be empty now
         except OSError:
             return
         parent = os.path.dirname(parent)

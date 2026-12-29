@@ -535,11 +535,11 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
 
     def test_not_requested_while_a_nested_download_waits_for_its_move(self):
         self._build(staging=True)
-        self.pc.pending_nested_moves = {"Show/ep1"}
+        self.pc.staged_nested = {"Show/ep1"}
         folder = [_folder(ep1=10)]
         with patch.object(self.pipeline, "in_staging", return_value=True):
             self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=folder, local=folder))
-        self.pc.pending_nested_moves = set()
+        self.pc.staged_nested = set()
         self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
 
     def test_not_requested_while_lftp_lists_a_nested_job(self):
@@ -555,15 +555,9 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
 
     def test_validates_the_copy_that_holds_the_root(self):
-        """Not a staging dir that only holds one of its nested downloads"""
-        for in_staging, staged_nested, expected in (
-            ({"/staging/Show"}, set[str](), "/staging"),
-            (set[str](), set[str](), "/local"),
-            ({"/staging/Show", "/local/Show"}, {"Show/ep2"}, "/local"),
-        ):
-            with self.subTest(in_staging=in_staging, staged_nested=staged_nested):
+        for in_staging, expected in (({"/staging/Show"}, "/staging"), (set[str](), "/local")):
+            with self.subTest(expected=expected):
                 self._build(staging=True)
-                self.pc.staged_nested = staged_nested
                 with patch("controller.command_pipeline.os.path.exists", side_effect=in_staging.__contains__):
                     self._start()
                 self.assertEqual(expected, self.validate.validate.call_args[0][0].local_path)
@@ -573,12 +567,18 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             with self.subTest(reason=reason):
                 self._build(staging=True)
                 self.pc.pending_completion = {"Show"}
-                with patch.object(self.pipeline, "spawn_move_process") as move:
-                    self._start()
-                    self._kill_worker()
+
+                def spawn(name: str, _pc: PairContext, moved: set[str] = self.pipeline.moved_file_keys):
+                    moved.add(name)
+
+                with patch.object(self.pipeline, "spawn_move_process", side_effect=spawn) as move:
+                    self.pipeline.active_command_processes = [MagicMock(filename="Show/ep1")]
+                    folder = [_folder(ep1=10)]
+                    self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=folder, local=folder))
+                    move.assert_not_called()
                     if reason == "turned off":
                         self.config.validate.auto_validate = False
-                        self._cycle(validating=None)
+                        self._cycle()
                     else:
-                        self._cycle(remote=[SystemFile("Movie", 5)], validating=None)
+                        self._cycle(remote=[SystemFile("Movie", 5)])
                     move.assert_called_once_with("Show", self.pc)

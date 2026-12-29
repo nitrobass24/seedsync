@@ -43,6 +43,9 @@ class ValidationRetries:
         owed = self._owed.get(key)
         return owed is not None and self._clock() >= owed.not_before
 
+    def is_owed(self, key: str) -> bool:
+        return key in self._owed
+
     def not_before(self, key: str) -> float:
         """When an owed root is due; 0 if it was never tried."""
         return self._owed[key].not_before
