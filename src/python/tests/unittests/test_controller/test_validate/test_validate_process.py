@@ -260,7 +260,7 @@ class TestValidateProcess(unittest.TestCase):
         ]
         # Remote has: mydir/a.txt, mydir/c.txt (c.txt is remote-only)
         ssh_mock = MagicMock()
-        ssh_mock.shell.return_value = b"./a.txt\n./c.txt\n"
+        ssh_mock.shell.return_value = b"./a.txt\0./c.txt\0"
         mock_ssh.return_value = ssh_mock
 
         req = self._make_request(name="mydir", is_dir=True)
@@ -291,7 +291,7 @@ class TestValidateProcess(unittest.TestCase):
             ("/local/mydir", [], ["a.txt", "b.txt"]),
         ]
         ssh_mock = MagicMock()
-        ssh_mock.shell.return_value = b"./a.txt\n./b.txt\n"
+        ssh_mock.shell.return_value = b"./a.txt\0./b.txt\0"
         mock_ssh.return_value = ssh_mock
 
         req = self._make_request(name="mydir", is_dir=True)
@@ -323,7 +323,7 @@ class TestValidateProcess(unittest.TestCase):
             ("/local/mydir", [], ["a.txt", "b.txt"]),
         ]
         ssh_mock = MagicMock()
-        ssh_mock.shell.return_value = b"./a.txt\n./b.txt\n"
+        ssh_mock.shell.return_value = b"./a.txt\0./b.txt\0"
         mock_ssh.return_value = ssh_mock
 
         req = self._make_request(name="mydir", is_dir=True, remote_path="~/downloads")
@@ -351,7 +351,7 @@ class TestValidateProcess(unittest.TestCase):
             ("/local/mydir", [], ["a.txt"]),
         ]
         ssh_mock = MagicMock()
-        ssh_mock.shell.return_value = b"./a.txt\n"
+        ssh_mock.shell.return_value = b"./a.txt\0"
         mock_ssh.return_value = ssh_mock
 
         req = self._make_request(name="mydir", is_dir=True, remote_path="~/downloads")
@@ -393,7 +393,7 @@ class TestValidateProcess(unittest.TestCase):
             ("/local/mydir", [], ["a.txt"]),
         ]
         ssh_mock = MagicMock()
-        ssh_mock.shell.return_value = b"./a.txt\n"
+        ssh_mock.shell.return_value = b"./a.txt\0"
         mock_ssh.return_value = ssh_mock
 
         req = self._make_request(name="mydir", is_dir=True)
@@ -462,6 +462,14 @@ class TestValidateProcess(unittest.TestCase):
     def test_remote_only_file_not_excluded_still_fails(self):
         error = self._validate_trees({"a.mkv": "a", "b.mkv": "b", "c.nfo": "c"}, {"a.mkv": "a"}, "*.nfo")
         self.assertEqual("Directory validation failed for mydir: Remote-only file: mydir/b.mkv", error)
+
+    def test_names_differing_only_in_whitespace_are_each_compared(self):
+        for name in ("a ", " a", "a\n", "a\nb"):
+            with self.subTest(name=name):
+                remote = {"a": "same", name: "remote"}
+                self.assertIsNone(self._validate_trees(remote, remote))
+                error = self._validate_trees(remote, {"a": "same", name: "broken"})
+                self.assertIn(f"Checksum mismatch for mydir/{name}:", error or "")
 
     def test_same_named_subfolder_passes(self):
         tree = {"a.mkv": "a", "mydir/a.mkv": "nested", "mydir/mydir/b.mkv": "b"}

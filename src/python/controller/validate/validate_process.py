@@ -227,14 +227,15 @@ class ValidateProcess(AppProcess):
                 local_paths.add(os.path.relpath(os.path.join(root, filename), local_dir))
 
         # List from inside the directory: the shell may expand a leading ~ (#519), so
-        # the prefix of absolute paths wouldn't be known here
+        # the prefix of absolute paths wouldn't be known here. NUL-separated, so names that
+        # differ only in whitespace stay distinct.
         remote_dir = os.path.join(req.remote_path, req.name)
-        find_cmd = f"cd {self._escape_remote(remote_dir)} && find . -type f"
+        find_cmd = f"cd {self._escape_remote(remote_dir)} && find . -type f -print0"
         try:
-            find_output = sshcp.shell(find_cmd)
+            listing = sshcp.shell(find_cmd).decode()
         except Exception as e:
             raise ValueError(f"Failed to list remote directory {remote_dir}: {e!s}") from e
-        remote_paths = {line.strip().removeprefix("./") for line in find_output.decode().split("\n") if line.strip()}
+        remote_paths = {path.removeprefix("./") for path in listing.split("\0") if path}
         remote_paths = {path for path in remote_paths if not is_excluded_file(path, req.exclude_patterns)}
 
         for path in sorted(local_paths - remote_paths):
