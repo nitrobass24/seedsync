@@ -185,7 +185,13 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
     this.viewFileService.command(event.action, event.file).pipe(
       takeUntilDestroyed(this.destroyRef),
     ).subscribe({
-      next: (data) => this.handleActionResponse(data, event),
+      next: (data) => {
+        this.handleActionResponse(data, event);
+        // A check can end in the status it started from, with no row change to clear it
+        if (data.success && event.action === FileAction.VALIDATE) {
+          event.clearActiveAction();
+        }
+      },
       error: (err) => this.handleActionError(err, event),
     });
   }

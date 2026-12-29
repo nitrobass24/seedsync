@@ -422,6 +422,17 @@ describe('FileListComponent', () => {
     expect(logger.info).toHaveBeenCalledWith('ok');
   });
 
+  it('clears activeAction when a validation was accepted, since the row may never change', () => {
+    const event = makeActionEvent(makeViewFile(), FileAction.VALIDATE);
+    mockViewFileService.command.mockReturnValue(
+      of({ success: true, data: 'ok', errorMessage: null }),
+    );
+
+    component.onAction(event);
+
+    expect(event.clearActiveAction).toHaveBeenCalledTimes(1);
+  });
+
   it('shows a DANGER banner and clears activeAction when the action stream errors', () => {
     const event = makeActionEvent(makeViewFile());
     mockViewFileService.command.mockReturnValue(
