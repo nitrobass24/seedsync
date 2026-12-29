@@ -942,7 +942,6 @@ class TestDeferredPostDownload(unittest.TestCase):
         pipeline = MagicMock()
         pipeline.find_overlapping_move.return_value = overlapping_move
         pipeline.pending_validation_keys = set()
-        pipeline.validation_error_counts = {}
         registry = MagicMock()
         validate_process = MagicMock()
         updater = ModelUpdater(
@@ -1061,7 +1060,6 @@ class TestFinishedValidationIsNotRepeated(unittest.TestCase):
         pc.active_scan_process.pop_latest_result.return_value = None
         pipeline = MagicMock()
         pipeline.pending_validation_keys = set()
-        pipeline.validation_error_counts = {}
         pipeline.moved_file_keys = set()
         pipeline.get_pair_context_for_file.return_value = pc
         registry = ModelRegistry(Model())

@@ -85,6 +85,21 @@ class TestArrNotifier(unittest.TestCase):
             notifier.shutdown(timeout=2)
             mock_send.assert_not_called()
 
+    def test_fires_again_when_validated(self):
+        """With staging on the file is moved to its final path only after the check"""
+        inst = ArrInstance(name="Sonarr", kind="sonarr", url="http://s", api_key="k")
+        pair = self._make_pair(arr_target_ids=[inst.id])
+        notifier, _, _ = self._build_notifier(instances=[inst], pairs=[pair])
+        S = ModelFile.State
+
+        with patch.object(notifier, "_send_post") as mock_send:
+            for old, new in ((S.DOWNLOADING, S.DOWNLOADED), (S.DOWNLOADED, S.VALIDATING), (S.VALIDATING, S.VALIDATED)):
+                notifier.file_updated(
+                    self._make_file(state=old, pair_id=pair.id), self._make_file(state=new, pair_id=pair.id)
+                )
+            notifier.shutdown(timeout=2)
+            self.assertEqual(["/media/tv/Show.S01E01.mkv"] * 2, [c[0][3]["path"] for c in mock_send.call_args_list])
+
     def test_skips_orphan_file_without_pair(self):
         inst = ArrInstance(name="Sonarr", kind="sonarr", url="http://s", api_key="k")
         notifier, _, _ = self._build_notifier(instances=[inst], pairs=[])

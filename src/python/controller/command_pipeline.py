@@ -123,11 +123,6 @@ class CommandPipeline:
         # Of those, the ones a dead validate worker may have taken with it
         self._lost_validation_keys: set[str] = set()
 
-        # Consecutive validation errors (not mismatches) per root's persist key.
-        # ModelUpdater counts them and stops auto-validating at its cap; queueing
-        # the root or validating it by hand starts over.
-        self.validation_error_counts: dict[str, int] = {}
-
         # Worker ids already reported as dead, so a permanently-dead extract/
         # validate worker is surfaced once at ERROR rather than every cycle.
         self.__reported_dead_workers: set[int] = set()
@@ -263,10 +258,14 @@ class CommandPipeline:
                 self.sync_persist_callback()
         # What the root holds is about to change, so its last check no longer counts.
         # Nested jobs have no requeue diff, and a quick job may never show one.
-        self.validation_error_counts.pop(root_key, None)
-        if root_key in self._persist.validated_file_names | self._persist.corrupt_file_names:
-            self._persist.validated_file_names.discard(root_key)
-            self._persist.corrupt_file_names.discard(root_key)
+        # Corrupt stays unless a new check will replace it: as Downloaded, the root's
+        # remote copy could be deleted.
+        outdated = [self._persist.validated_file_names]
+        if self._context.config.validate.enabled and self._context.config.validate.auto_validate:
+            outdated.append(self._persist.corrupt_file_names)
+        if any(root_key in names for names in outdated):
+            for names in outdated:
+                names.discard(root_key)
             self.sync_persist_callback()
         self._queued_this_step.append((pc.pair_id, file.full_path))
         return True
@@ -690,7 +689,6 @@ class CommandPipeline:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
         pkey = persist_key(pc.pair_id, file.name)
-        self.validation_error_counts.pop(pkey, None)
         self._persist.validated_file_names.discard(pkey)
         self._persist.corrupt_file_names.discard(pkey)
         self.sync_persist_callback()
@@ -706,9 +704,10 @@ class CommandPipeline:
             remote_password=self._password,
             remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
         )
-        if pkey not in self.pending_validation_keys:
+        if pkey not in self.pending_validation_keys or pkey in self._lost_validation_keys:
             self._validate_process.validate(req)
             self.pending_validation_keys.add(pkey)
+            self._lost_validation_keys.discard(pkey)
         return True
 
     def cleanup(self):

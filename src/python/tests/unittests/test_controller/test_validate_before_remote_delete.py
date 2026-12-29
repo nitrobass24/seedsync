@@ -168,6 +168,17 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self._command(Action.QUEUE, "Show/ep1")
         self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
 
+    def test_queueing_keeps_a_corrupt_record_nothing_will_recheck(self):
+        """With auto-validate off the folder would read Downloaded, and its remote copy be deleted"""
+        self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10)])
+        self.assertEqual((S.CORRUPT, False, False), self._cycle(failed=self._error(mismatch=True)))
+        self.config.validate.auto_validate = False
+
+        grown = _folder(ep1=10, ep3=30)
+        self.assertEqual((S.DEFAULT, False, False), self._cycle(remote=[grown]))
+        self._command(Action.QUEUE, "Show/ep3").on_success.assert_called_once_with()
+        self.assertEqual((S.CORRUPT, False, False), self._cycle(local=[grown]))
+
     def test_queue_is_refused_while_the_root_is_being_validated(self):
         """A check that started before a new file arrived must not vouch for it"""
         both = _folder(ep1=10, ep2=20)
@@ -209,6 +220,18 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self._cycle()
         self._command(Action.QUEUE, "Show").on_success.assert_called_once_with()
 
+    def test_validate_is_sent_to_the_worker_that_replaced_a_dead_one(self):
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        self.validate.validate.reset_mock()
+        self.validate.recreate_if_dead.return_value = True
+        self.pipeline.propagate_exceptions()
+        self._command(Action.VALIDATE, "Show").on_success.assert_called_once_with()
+        self.validate.validate.assert_called_once()
+        self._cycle()
+        # That request is still waited for
+        self._command(Action.QUEUE, "Show").on_failure.assert_called_once()
+
     def test_turning_auto_validate_on_applies_without_a_restart(self):
         self._build(auto_validate=False)
         self.config.validate.auto_validate = True
@@ -220,41 +243,13 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         folder = [_folder(ep1=10)]
         self.assertEqual((S.DOWNLOADED, False, True), self._cycle(remote=folder, local=folder))
 
-    def _fail_until_given_up(self):
-        for _ in range(ModelUpdater.MAX_VALIDATION_ERRORS - 1):
-            self.assertEqual((S.VALIDATING, False, False), self._cycle(validating=True))
-            self.assertEqual((S.DOWNLOADED, True, False), self._cycle(failed=self._error()))
-        self._cycle(validating=True)
-        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(failed=self._error()))
-
-    def _give_up_logs(self):
-        return [c for c in self.logger.error.call_args_list if "Not auto-validating" in c[0][0]]
-
-    def test_repeated_validation_errors_stop_auto_validation(self):
+    def test_validation_errors_are_retried_until_a_pass(self):
         folder = [_folder(ep1=10)]
         self._cycle(remote=folder, local=folder)
-        self._fail_until_given_up()
-        self.assertEqual(1, len(self._give_up_logs()))
-
-        # A manual Validate starts the count over
-        self._command(Action.VALIDATE, "Show")
-        self._fail_until_given_up()
-
-        # and so does queueing it again
-        self._command(Action.QUEUE, "Show")
-        self.assertEqual({}, self.pipeline.validation_error_counts)
-
-    def test_a_finished_check_resets_the_error_count(self):
-        folder = [_folder(ep1=10)]
-        for result in ({"passed": True}, {"failed": self._error(mismatch=True)}):
-            with self.subTest(result=result):
-                self._build()
-                self._cycle(remote=folder, local=folder)
-                self._cycle(validating=True)
-                self._cycle(failed=self._error())
-                self.assertEqual({"Show": 1}, self.pipeline.validation_error_counts)
-                self._cycle(**result)
-                self.assertEqual({}, self.pipeline.validation_error_counts)
+        for _ in range(5):
+            self.assertEqual((S.VALIDATING, False, False), self._cycle(validating=True))
+            self.assertEqual((S.DOWNLOADED, True, False), self._cycle(failed=self._error()))
+        self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
 
     def test_deferred_move_sees_this_cycles_scan(self):
         """The move leaves incomplete nested downloads in staging, judged by the model:

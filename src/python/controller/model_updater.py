@@ -62,11 +62,6 @@ class ModelUpdater:
     # move does not re-spawn on every cycle forever (#536).
     MAX_MOVE_RETRIES = 3
 
-    # Consecutive validation errors (not mismatches) before a file is no longer
-    # auto-validated: each error turns it Downloaded again, which would otherwise
-    # queue, and re-hash, it forever (e.g. no md5sum on the server).
-    MAX_VALIDATION_ERRORS = 3
-
     def __init__(
         self,
         pair_contexts: list[PairContext],
@@ -281,7 +276,6 @@ class ModelUpdater:
             self._context.config.validate.enabled
             and self._context.config.validate.auto_validate
             and file.remote_size is not None
-            and self._pipeline.validation_error_counts.get(pkey, 0) < self.MAX_VALIDATION_ERRORS
         )
         if will_auto_validate and pkey not in self._pipeline.pending_validation_keys:
             # Where the root is: staging, or local_path once nested moves have taken
@@ -482,7 +476,6 @@ class ModelUpdater:
             self._logger.info(f"Validation passed for '{result.name}'")
             pkey = persist_key(result.pair_id, result.name)
             self._pipeline.pending_validation_keys.discard(pkey)
-            self._pipeline.validation_error_counts.pop(pkey, None)
             self._persist.validated_file_names.add(pkey)
             self._persist.corrupt_file_names.discard(pkey)
             self.sync_persist_to_all_builders()
@@ -494,7 +487,6 @@ class ModelUpdater:
             self._pipeline.pending_validation_keys.discard(pkey)
             if result.is_checksum_mismatch:
                 # Checksum mismatch -- mark as corrupt
-                self._pipeline.validation_error_counts.pop(pkey, None)
                 self._persist.corrupt_file_names.add(pkey)
                 self._persist.validated_file_names.discard(pkey)
                 self.sync_persist_to_all_builders()
@@ -504,12 +496,6 @@ class ModelUpdater:
                 self._logger.warning(
                     f"Validation error for '{result.name}' (not marking corrupt): {result.error_message}"
                 )
-                errors = self._pipeline.validation_error_counts.get(pkey, 0) + 1
-                self._pipeline.validation_error_counts[pkey] = errors
-                if errors == self.MAX_VALIDATION_ERRORS:
-                    self._logger.error(
-                        f"Not auto-validating '{result.name}' again after {errors} errors; validate it by hand to retry"
-                    )
 
     def _retry_failed_moves(self) -> None:
         """Re-spawn staging->final moves that previously failed, within the session.
