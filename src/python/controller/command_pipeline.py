@@ -27,7 +27,7 @@ from .extract import ExtractProcess, ExtractRequest
 from .model_registry import ModelRegistry
 from .move import MoveProcess, prune_empty_staging_parents
 from .pair_context import PairContext
-from .persist_keys import persist_key
+from .persist_keys import persist_key, strip_persist_key
 from .validate import ValidateProcess, ValidateRequest
 from .worker_supervisor import WorkerSupervisor
 
@@ -55,6 +55,28 @@ def _find_local_only_paths(file: ModelFile) -> list[str]:
 def _overlaps(name: str, other: str) -> bool:
     """True if one path is the other, or lies inside it."""
     return name == other or name.startswith(other + "/") or other.startswith(name + "/")
+
+
+def _is_empty_leftover(staging_path: str, local_path: str) -> bool:
+    """True if staging_path is a dir with no file anywhere under it, such as one a
+    nested download left behind, and local_path has the actual copy. False if part
+    of it can't be listed."""
+    errors: list[OSError] = []
+    return (
+        os.path.isdir(staging_path)
+        and os.path.isdir(local_path)
+        and not any(filenames for _, _, filenames in os.walk(staging_path, onerror=errors.append))
+        and not errors
+    )
+
+
+def dir_to_validate(name: str, pc: PairContext) -> str:
+    """Dir holding the copy of root `name` to validate: staging while it is there,
+    other than as an empty leftover, else local_path."""
+    path = os.path.join(pc.effective_local_path, name)
+    if os.path.exists(path) and not _is_empty_leftover(path, os.path.join(pc.local_path, name)):
+        return pc.effective_local_path
+    return pc.local_path
 
 
 def _is_fully_local(file: ModelFile) -> bool:
@@ -124,6 +146,8 @@ class CommandPipeline:
 
         # Track files with pending validation so extraction-completion doesn't race the move
         self.pending_validation_keys: set[str] = set()
+        # Of those, the ones a dead validate worker took with it
+        self._lost_validation_keys: set[str] = set()
 
         # Worker ids already reported as dead, so a permanently-dead extract/
         # validate worker is surfaced once at ERROR rather than every cycle.
@@ -252,6 +276,13 @@ class CommandPipeline:
             if move_key in self._persist.move_failed_file_names:
                 self._persist.move_failed_file_names.discard(move_key)
                 self.sync_persist_callback()
+        # The new job may change them, so they are no longer known to be complete
+        queued = command.filename + "/"
+        pc.nested_moving_with_root = {
+            name
+            for name in pc.nested_moving_with_root
+            if not (name + "/").startswith(queued) and not queued.startswith(name + "/")
+        }
         self._queued_this_step.append((pc.pair_id, file.full_path))
         return True
 
@@ -494,7 +525,7 @@ class CommandPipeline:
             _pc.local_scan_process.force_scan()
             if touched_staging:
                 _pc.active_scan_process.force_scan()
-                self._sweep_staged_nested(_pc)
+                self.sweep_staged_nested(_pc)
 
         command_wrapper = CommandProcessWrapper(
             process=process, post_callback=post_callback, filename=command.filename, deletes_local_of=pc
@@ -624,7 +655,7 @@ class CommandPipeline:
             _pc.local_scan_process.force_scan()
             if touched_staging:
                 _pc.active_scan_process.force_scan()
-                self._sweep_staged_nested(_pc)
+                self.sweep_staged_nested(_pc)
 
         command_wrapper = CommandProcessWrapper(
             process=process, post_callback=post_callback, filename=command.filename, deletes_local_of=pc
@@ -644,13 +675,16 @@ class CommandPipeline:
 
         With nested downloads staged under `name`, staging/<name> exists just to
         hold them once local_path has `name` too. The copy is then local_path's,
-        and the staging dir is returned second (None otherwise)."""
+        and the staging dir is returned second (None otherwise). A staging dir
+        without files is no copy when local_path has one."""
         staging = self._pair_staging_dir(pc)
         if staging is None or not self.in_staging(name, pc):
             return pc.local_path, None
         holds_nested = any(staged.startswith(name + "/") for staged in pc.staged_nested)
         if holds_nested and os.path.exists(os.path.join(pc.local_path, name)):
             return pc.local_path, staging
+        if _is_empty_leftover(os.path.join(staging, name), os.path.join(pc.local_path, name)):
+            return pc.local_path, None
         return staging, None
 
     def _cleanup_blocked_reason(self, command: Command, file: ModelFile, pc: PairContext) -> str | None:
@@ -706,7 +740,7 @@ class CommandPipeline:
             name=file.name,
             is_dir=file.is_dir,
             pair_id=pc.pair_id,
-            local_path=pc.effective_local_path,
+            local_path=dir_to_validate(file.name, pc),
             remote_path=pc.remote_path,
             algorithm=self._context.config.validate.algorithm,  # type: ignore[arg-type]
             remote_address=self._context.config.lftp.remote_address,  # type: ignore[arg-type]
@@ -715,7 +749,7 @@ class CommandPipeline:
             remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
         )
         self._validate_process.validate(req)
-        self.pending_validation_keys.add(pkey)
+        self.validation_requested(pkey)
         return True
 
     def cleanup(self):
@@ -792,7 +826,7 @@ class CommandPipeline:
             staging = self._pair_staging_dir(owner)
             if not failed and staging is not None and is_nested_name(move_process.file_name):
                 prune_empty_staging_parents(staging, move_process.file_name, owner.pending_nested_moves)
-            self._sweep_staged_nested(owner)
+            self.sweep_staged_nested(owner)
             owner.local_scan_process.force_scan()
         else:
             for pc in self._pair_contexts:
@@ -841,7 +875,8 @@ class CommandPipeline:
         self.__report_if_worker_dead(self._extract_process, "Extract")
         self.__report_if_worker_dead(self._validate_process, "Validate")
         self._extract_process.recreate_if_dead()
-        self._validate_process.recreate_if_dead()
+        if self._validate_process.recreate_if_dead():
+            self._lost_validation_keys.update(self.pending_validation_keys)
 
     def __report_if_worker_dead(
         self, worker: WorkerSupervisor[ExtractProcess] | WorkerSupervisor[ValidateProcess], feature: str
@@ -866,6 +901,31 @@ class CommandPipeline:
                 worker.name,
                 feature.lower(),
             )
+
+    def validation_requested(self, key: str) -> None:
+        """Wait for the result of a request just sent. The live worker has it, so
+        it isn't lost with a dead one, whatever that one was asked."""
+        self.pending_validation_keys.add(key)
+        self._lost_validation_keys.discard(key)
+
+    def release_lost_validations(self) -> None:
+        """Stop waiting for results that died with the validate worker, and move
+        those files as after any other validation error. Called once the results
+        it did deliver are applied. One being downloaded again stays: its next
+        Downloaded diff starts it afresh. While lftp's status is unknown, so is
+        that: the file is kept for the next cycle."""
+        undecided: set[str] = set()
+        for key in self._lost_validation_keys & self.pending_validation_keys:
+            for pc in self._pair_contexts:
+                name = strip_persist_key(key, pc.pair_id)
+                if name != key or pc.pair_id is None:
+                    if pc.lftp_job_names is None:
+                        undecided.add(key)
+                    elif name not in pc.lftp_job_names:
+                        self.spawn_deferred_move(pc.pair_id, name)
+                    break
+        self.pending_validation_keys -= self._lost_validation_keys - undecided
+        self._lost_validation_keys = undecided
 
     def spawn_deferred_move(self, pair_id: str | None, file_name: str):
         """Spawn the staging->final move for a file whose validation just finished.
@@ -946,6 +1006,8 @@ class CommandPipeline:
 
         The model's local sizes come from the scanner, which reads pget's
         status file, and its remote tree has the exclude patterns applied."""
+        if name in pc.nested_moving_with_root:
+            return True
         if not pc.model_builder.has_staged_nested(name):
             # Not scanned in staging yet: the row would show local_path's copy
             return False
@@ -972,7 +1034,7 @@ class CommandPipeline:
         path = os.path.join(staging, name)
         return os.path.exists(path) or os.path.exists(path + Constants.LFTP_TEMP_FILE_SUFFIX)
 
-    def _sweep_staged_nested(self, pc: PairContext) -> None:
+    def sweep_staged_nested(self, pc: PairContext) -> None:
         """Forget staged nested downloads that are no longer pending and no
         longer in staging (moved, deleted, or carried along by an ancestor's move)."""
         # A name still pending stays: a queued job has nothing in staging yet

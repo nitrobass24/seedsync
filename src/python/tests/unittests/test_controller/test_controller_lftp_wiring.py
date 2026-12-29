@@ -13,6 +13,8 @@ from common import Args, Config, Constants, Context, Status
 from controller.controller import Controller, restore_staged_nested, staged_top_level_names
 from controller.controller_persist import ControllerPersist
 from controller.persist_keys import persist_key
+from model import ModelFile
+from system import SystemFile
 
 
 def _make_context(protocol: str, remote_port: int, remote_ftp_port: int | None, verify_cert: bool) -> Context:
@@ -159,8 +161,10 @@ class TestControllerLftpWiring(unittest.TestCase):
             ctx.config.controller.use_staging = True
             ctx.config.controller.staging_path = staging
             os.makedirs(os.path.join(staging, "p1", "Show.S01"))
+            open(os.path.join(staging, "p1", "Show.S01", "ep1.mkv"), "w").close()
+            open(os.path.join(staging, "p1", "movie.mkv.lftp"), "w").close()
 
-            self.assertEqual({"Show.S01"}, self._pending_completion_for(ctx))
+            self.assertEqual({"Show.S01", "movie.mkv"}, self._pending_completion_for(ctx))
 
     def test_nested_downloads_left_in_staging_are_scanned_from_the_first_scan(self):
         """staging/Top holds only the nested download: scanned as "Top" it would
@@ -173,6 +177,7 @@ class TestControllerLftpWiring(unittest.TestCase):
             ctx.config.controller.staging_path = staging
             os.makedirs(os.path.join(staging, "p1", "Top", "Sub", "inner"))
             os.makedirs(os.path.join(staging, "p1", "Show.S01"))
+            open(os.path.join(staging, "p1", "Show.S01", "ep1.mkv"), "w").close()
             controller = self._build_controller(ctx)
             controller._Controller__persist.staged_nested_file_names.update(
                 persist_key("p1", name) for name in ("Top/Sub", "Top/Sub/inner")
@@ -197,6 +202,142 @@ class TestControllerLftpWiring(unittest.TestCase):
         self.assertEqual({"Top/Sub", "Top/Sub/inner"}, pc.staged_nested)
         # One move for the outermost name: an inner one would empty part of its tree
         self.assertEqual({"Top/Sub"}, pc.pending_nested_moves)
+
+    def _restart_with_nested(self, staged_files, local_dirs=(), nested="Top/Sub/f.bin"):
+        """Seeded state after a restart with `staged_files` (a trailing "/" makes an
+        empty dir) in the pair's staging dir, `local_dirs` (a ".bin" one is
+        a file) in local_path, and nested download `nested` tracked."""
+        ctx = _make_context(protocol="sftp", remote_port=22, remote_ftp_port=21, verify_cert=False)
+        with tempfile.TemporaryDirectory() as staging, tempfile.TemporaryDirectory() as local:
+            ctx.config.controller.use_staging = True
+            ctx.config.controller.staging_path = staging
+            for rel in staged_files:
+                path = os.path.join(staging, "p1", rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                if not rel.endswith("/"):
+                    with open(path, "w") as f:
+                        f.write("x")
+            for rel in local_dirs:
+                if rel.endswith(".bin"):
+                    os.makedirs(os.path.dirname(os.path.join(local, rel)))
+                    open(os.path.join(local, rel), "w").close()
+                else:
+                    os.makedirs(os.path.join(local, rel))
+            controller = self._build_controller(ctx)
+            controller._Controller__persist.staged_nested_file_names.add(persist_key("p1", nested))
+            with (
+                patch("controller.controller.Lftp"),
+                patch("controller.controller.RemoteScanner"),
+                patch("controller.controller.ActiveScanner") as mock_active_scanner,
+                patch("controller.controller.LocalScanner"),
+                patch("controller.controller.ScannerProcess"),
+                patch("controller.controller.ModelBuilder"),
+                patch("controller.controller.configure_lftp"),
+            ):
+                pc = controller._create_pair_context(pair_id="p1", name="pair", remote_path="/remote", local_path=local)
+        self.assertEqual({nested}, pc.staged_nested)
+        self.assertEqual({nested}, pc.pending_nested_moves)
+        return pc, mock_active_scanner.call_args.kwargs["initial_files"]
+
+    def test_stopped_partial_holding_a_nested_download_is_scanned_after_a_restart(self):
+        """The rest of the partial is seen by no other scan (#879). With files of
+        Top in local_path that it lacks, scanning it would hide those."""
+        for local_dirs, seeded in (((), ["Top"]), (("Top/Sub",), ["Top"]), (("Top/Sub/old.bin",), [])):
+            with self.subTest(local_dirs=local_dirs):
+                pc, initial_files = self._restart_with_nested(
+                    ["Top/Sub/f.bin", "Top/Sub/g.bin.lftp", "Top/Sub/g.bin.lftp-pget-status"], local_dirs
+                )
+                self.assertEqual(set(seeded), pc.pending_completion)
+                self.assertEqual([*seeded, "Top/Sub/f.bin"], initial_files)
+
+    def _row_after_restart(self, *, local, staged, remote):
+        """Top's row from the first scans after a restart, given {name: size} of
+        its files in each place, with nested download Top/f.bin tracked."""
+        ctx = _make_context(protocol="sftp", remote_port=22, remote_ftp_port=21, verify_cert=False)
+        with tempfile.TemporaryDirectory() as staging, tempfile.TemporaryDirectory() as local_path:
+            ctx.config.controller.use_staging = True
+            ctx.config.controller.staging_path = staging
+            for top, files in ((os.path.join(local_path, "Top"), local), (os.path.join(staging, "p1", "Top"), staged)):
+                if files:
+                    os.makedirs(top)
+                for name, size in files.items():
+                    with open(os.path.join(top, name), "w") as f:
+                        f.write("x" * size)
+            controller = self._build_controller(ctx)
+            controller._Controller__persist.staged_nested_file_names.add(persist_key("p1", "Top/f.bin"))
+            with (
+                patch("controller.controller.Lftp"),
+                patch("controller.controller.RemoteScanner"),
+                patch("controller.controller.ScannerProcess"),
+                patch("controller.controller.configure_lftp"),
+            ):
+                pc = controller._create_pair_context(
+                    pair_id="p1", name="pair", remote_path="/remote", local_path=local_path
+                )
+            self.addCleanup(pc.active_scanner.close)
+            remote_top = SystemFile("Top", sum(remote.values()), True)
+            for name, size in remote.items():
+                remote_top.add_child(SystemFile(name, size, False))
+            pc.model_builder.set_downloaded_files({"Top"})
+            pc.model_builder.set_remote_files([remote_top])
+            pc.model_builder.set_local_files(pc.local_scanner.scan())
+            pc.model_builder.set_active_files(pc.active_scanner.scan())
+            row = pc.model_builder.build_model().get_file("Top", pair_id="p1")
+        return row.state, {child.name: child.local_size for child in row.get_children()}
+
+    def test_stray_file_in_staging_does_not_hide_the_local_copy_after_a_restart(self):
+        """Top reading Default would also have AutoQueue download it again."""
+        state, sizes = self._row_after_restart(
+            local={"f.bin": 10, "g.bin": 20},
+            staged={"f.bin": 10, "stray.txt": 3},
+            remote={"f.bin": 10, "g.bin": 20},
+        )
+        self.assertEqual({"f.bin": 10, "g.bin": 20}, sizes)
+        self.assertEqual(ModelFile.State.DOWNLOADED, state)
+
+    def test_requeued_then_stopped_root_does_not_hide_the_local_copy_after_a_restart(self):
+        """The remote gained new.bin, so Top is incomplete and reads Default."""
+        state, sizes = self._row_after_restart(
+            local={"f.bin": 10, "g.bin": 20},
+            staged={"f.bin": 10, "new.bin": 3},
+            remote={"f.bin": 10, "g.bin": 20, "new.bin": 10},
+        )
+        self.assertEqual({"f.bin": 10, "g.bin": 20, "new.bin": None}, sizes)
+        self.assertEqual(ModelFile.State.DEFAULT, state)
+
+    def test_stopped_partial_shows_its_sizes_after_a_restart(self):
+        state, sizes = self._row_after_restart(
+            local={}, staged={"f.bin": 4, "g.bin": 5}, remote={"f.bin": 10, "g.bin": 20}
+        )
+        self.assertEqual({"f.bin": 4, "g.bin": 5}, sizes)
+        self.assertEqual(ModelFile.State.DEFAULT, state)
+
+    def test_sibling_sharing_a_nested_downloads_name_prefix_is_not_taken_for_part_of_it(self):
+        for local_dirs, seeded in (((), ["Top"]), (("Top/Sub", "Top/Sub2"), ["Top"])):
+            with self.subTest(local_dirs=local_dirs):
+                pc, initial_files = self._restart_with_nested(
+                    ["Top/Sub/f.bin.lftp", "Top/Sub2/a"], local_dirs, nested="Top/Sub"
+                )
+                self.assertEqual(set(seeded), pc.pending_completion)
+                self.assertEqual([*seeded, "Top/Sub"], initial_files)
+
+    def test_real_file_named_like_a_pget_status_file_counts_as_content(self):
+        """Only lftp's own ".lftp-pget-status" suffix marks a progress file."""
+        pc, _ = self._restart_with_nested(["Top/Sub/f.bin", "Top/notes-pget-status"])
+        self.assertEqual({"Top"}, pc.pending_completion)
+
+    def test_staging_dir_holding_only_nested_download_files_is_not_scanned_as_a_download(self):
+        """Its temp and pget status files are the nested download's too."""
+        for staged_files in (
+            ["Top/Sub/f.bin"],
+            ["Top/Sub/f.bin", "Top/Sub/f.bin.lftp-pget-status"],
+            ["Top/Sub/f.bin.lftp", "Top/Sub/f.bin.lftp.lftp-pget-status"],
+            ["Top/Sub/f.bin", "Top/Sub2/"],
+        ):
+            with self.subTest(staged_files=staged_files):
+                pc, initial_files = self._restart_with_nested(staged_files)
+                self.assertEqual(set(), pc.pending_completion)
+                self.assertEqual(["Top/Sub/f.bin"], initial_files)
 
     def test_nothing_seeded_with_staging_off(self):
         ctx = _make_context(protocol="sftp", remote_port=22, remote_ftp_port=21, verify_cert=False)
