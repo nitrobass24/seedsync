@@ -417,11 +417,32 @@ class TestValidateProcess(unittest.TestCase):
         getsize.assert_called_once_with("/local/mydir/big.mkv")
         self.assertEqual(5000, ssh_mock.shell.call_args.kwargs["extra_timeout"])
 
+    def test_escaped_remote_hash_output_is_parsed(self):
+        """GNU md5sum/sha*sum start the line with a backslash when they escape the filename."""
+        local_hash = "60b725f10c9c85c70d97880dfe8191b3"
+        name = "a\\b.mkv"
+        ssh_mock = MagicMock()
+        with (
+            patch("controller.validate.validate_process.os.path.exists", return_value=True),
+            patch("controller.validate.validate_process.os.path.getsize", return_value=1),
+            patch.object(self.process, "_create_ssh", return_value=ssh_mock),
+            patch.object(self.process, "_hash_local_file", return_value=local_hash),
+        ):
+            for remote_hash, passes in ((local_hash, True), ("0" * 32, False)):
+                with self.subTest(passes=passes):
+                    ssh_mock.shell.return_value = f"\\{remote_hash}  /remote/a\\\\b.mkv\n".encode()
+                    self.process.validate(self._make_request(name=name))
+                    self.process.run_loop()
+                    self.assertEqual(passes, len(self.process.pop_completed()) == 1)
+                    failed = self.process.pop_failed()
+                    self.assertEqual([] if passes else [True], [f.is_checksum_mismatch for f in failed])
+
     def _validate_trees(self, remote: dict[str, str], local: dict[str, str], exclude_patterns=""):
         """Validate directory 'mydir' built from {path: content} maps, running the remote
         commands in a local shell. Returns the error message, or None if it passed."""
         with tempfile.TemporaryDirectory() as tmp:
             for side, tree in (("remote", remote), ("local", local)):
+                os.makedirs(os.path.join(tmp, side, "mydir"))
                 for path, content in tree.items():
                     full = os.path.join(tmp, side, "mydir", path)
                     os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -458,6 +479,24 @@ class TestValidateProcess(unittest.TestCase):
     def test_excluded_remote_files_are_not_compared(self):
         remote = {"a.mkv": "a", "Info.NFO": "n", "Sample/s.mkv": "s", "sub/deep.nfo": "d"}
         self.assertIsNone(self._validate_trees(remote, {"a.mkv": "a"}, exclude_patterns="*.nfo, sample/"))
+
+    def test_excluded_remote_file_is_compared_when_it_was_downloaded(self):
+        """lftp excludes less than the model filter (case, folders without a trailing slash),
+        so a file matching a pattern can still have been downloaded."""
+        for pattern, path in (("*.nfo", "X.NFO"), ("Sample", "Sample/s.mkv"), ("*sample*", "Movie-Sample.mkv")):
+            with self.subTest(pattern=pattern, path=path):
+                remote = {"a.mkv": "a", path: "remote"}
+                self.assertIsNone(self._validate_trees(remote, remote, pattern))
+                self.assertIsNone(self._validate_trees(remote, {"a.mkv": "a"}, pattern))
+                error = self._validate_trees(remote, {"a.mkv": "a", path: "broken"}, pattern)
+                self.assertIn(f"Checksum mismatch for mydir/{path}:", error or "")
+
+    def test_empty_remote_listing_fails_when_there_are_local_files(self):
+        error = self._validate_trees({}, {"a.mkv": "a"})
+        self.assertEqual("Directory validation failed for mydir: No remote files to compare", error)
+
+    def test_folder_passes_when_every_remote_file_is_excluded(self):
+        self.assertIsNone(self._validate_trees({"a.nfo": "a"}, {"extra.txt": "x"}, "*.nfo"))
 
     def test_remote_only_file_not_excluded_still_fails(self):
         error = self._validate_trees({"a.mkv": "a", "b.mkv": "b", "c.nfo": "c"}, {"a.mkv": "a"}, "*.nfo")

@@ -216,9 +216,10 @@ class ValidateProcess(AppProcess):
     def _validate_directory(self, req: ValidateRequest, local_dir: str, sshcp: Sshcp) -> None:
         """Check that every remote file in a directory exists locally with the same checksum.
 
-        Remote files matching the exclude patterns were never meant to be
-        downloaded, so they are left out. Local-only files (e.g. extracted
-        archive contents) say nothing about the download and don't fail it.
+        A remote file that is missing locally is fine if it matches the exclude
+        patterns; one that was downloaded anyway is compared like any other.
+        Local-only files (e.g. extracted archive contents) say nothing about the
+        download and don't fail it.
         """
         # Both sets hold paths relative to the validated directory
         local_paths: set[str] = set()
@@ -236,10 +237,17 @@ class ValidateProcess(AppProcess):
         except Exception as e:
             raise ValueError(f"Failed to list remote directory {remote_dir}: {e!s}") from e
         remote_paths = {path.removeprefix("./") for path in listing.split("\0") if path}
-        remote_paths = {path for path in remote_paths if not is_excluded_file(path, req.exclude_patterns)}
+        if local_paths and not remote_paths:
+            raise ChecksumMismatchError(f"Directory validation failed for {req.name}: No remote files to compare")
+
+        # lftp excludes less than is_excluded_file does (it is case-sensitive, and "Sample"
+        # doesn't match a folder), so skip only what really wasn't downloaded
+        remote_paths = {
+            path for path in remote_paths if path in local_paths or not is_excluded_file(path, req.exclude_patterns)
+        }
 
         for path in sorted(local_paths - remote_paths):
-            self.logger.debug(f"Not validated, local-only or excluded: {os.path.join(req.name, path)}")
+            self.logger.debug(f"Not validated, local-only: {os.path.join(req.name, path)}")
 
         mismatches: list[str] = []
         for path in sorted(remote_paths):
@@ -322,7 +330,8 @@ class ValidateProcess(AppProcess):
         parts = decoded.split()
         if not parts:
             raise ValueError(f"Empty or unexpected output from remote hash command for {rel_path}: {decoded!r}")
-        return parts[0]
+        # GNU tools start the line with a backslash when they escape the filename
+        return parts[0].removeprefix("\\")
 
     @override
     def close_queues(self):
