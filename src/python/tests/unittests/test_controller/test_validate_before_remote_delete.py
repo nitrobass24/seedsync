@@ -455,6 +455,40 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.pipeline.cleanup()
         self.assertEqual((S.CORRUPT, False, False), self._cycle(local=[_folder(ep1=10)]))
 
+    def test_local_delete_of_what_no_check_covered_keeps_the_folder_validated(self):
+        """Read as Downloaded again, the old folder would be announced as a new download"""
+        with_extra = [_folder(ep1=10, extra=5)]
+        # The remote copy is gone, or lacks the deleted file
+        for remote, deleted, left in (
+            ([SystemFile("Other", 1)], "Show/ep1", _folder(extra=5)),
+            ([_folder(ep1=10)], "Show/extra", _folder(ep1=10)),
+        ):
+            with self.subTest(deleted=deleted):
+                self._build()
+                self._cycle(remote=[_folder(ep1=10)], local=with_extra)
+                self._cycle(passed=True)
+                self.assertEqual(S.VALIDATED, self._cycle(remote=remote, local=with_extra)[0])
+                listener = MagicMock()
+                self.registry.add_listener(listener)
+                process = self._start_local_delete(deleted)
+                self._cycle()
+                process.is_alive.return_value = False
+                self.pipeline.cleanup()
+                self.assertEqual((S.VALIDATED, False), self._cycle(local=[left])[:2])
+                states = {call.args[1].state for call in listener.file_updated.call_args_list}
+                self.assertLessEqual(states, {S.VALIDATED})  # notifications go by the change of state
+
+    def test_local_delete_before_the_first_remote_scan_drops_an_earlier_pass(self):
+        """What it deletes may have a remote copy"""
+        self.persist.validated_file_names.add("Show")
+        self.updater.sync_persist_to_all_builders()
+        self._cycle(local=[_folder(ep1=10)])
+        process = self._start_local_delete("Show")
+        process.is_alive.return_value = False
+        self.pipeline.cleanup()
+        self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10)])
+        self.assertEqual(set(), self.persist.validated_file_names)
+
     def test_first_of_two_local_deletes_to_end_does_not_release_the_remote_copy(self):
         """A second click is accepted while the first delete runs"""
         for first_dir in ("/staging", "/local"):

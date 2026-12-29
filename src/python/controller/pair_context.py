@@ -61,8 +61,9 @@ class PairContext:
     nested_moving_with_root: set[str] = field(default_factory=set[str])
     # When each job stopped running, until an active scan begun after that is in
     jobs_ended_since_scan: dict[str, datetime] = field(default_factory=dict[str, datetime])
-    # Each Delete Local, until the model shows its effect: when it ended (datetime.max
-    # while it runs), and whether it touched staging, which only the active scan covers
+    # Each Delete Local of something with a remote copy, until the model shows its
+    # effect: when it ended (datetime.max while it runs), and whether it touched
+    # staging, which only the active scan covers
     deleted_since_scan: dict[str, tuple[datetime, bool]] = field(default_factory=dict[str, tuple[datetime, bool]])
     # When the scans in the model began
     local_scan_began: datetime = datetime.min

@@ -78,7 +78,7 @@ def dir_to_validate(name: str, pc: PairContext) -> str:
 
 def is_local_copy_deleted(root: str, pc: PairContext) -> bool:
     """True from the start of a Delete Local of `root`, or of something in it, until the
-    model shows what is left."""
+    model shows what is left. Not if what it deletes has no remote copy."""
     return any(name.split("/", 1)[0] == root for name in pc.deleted_since_scan)
 
 
@@ -581,10 +581,13 @@ class CommandPipeline:
         process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
 
         touched_staging = delete_path != pc.local_path or staged_nested_path is not None
+        # A check covers only what has a remote copy, which isn't known before the first remote scan
+        checked = file.remote_size is not None or not pc.remote_scan_in_model
 
         def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
-            # Noted first, so the forced scans count as begun after it
-            _pc.deleted_since_scan[command.filename] = (datetime.now(), _pc.deleted_since_scan[command.filename][1])
+            if checked:
+                # Noted first, so the forced scans count as begun after it
+                _pc.deleted_since_scan[command.filename] = (datetime.now(), _pc.deleted_since_scan[command.filename][1])
             _pc.local_scan_process.force_scan()
             if touched_staging:
                 _pc.active_scan_process.force_scan()
@@ -593,9 +596,10 @@ class CommandPipeline:
         command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=command.filename)
         self.active_command_processes.append(command_wrapper)
         command_wrapper.process.start()
-        # A second click can start another one meanwhile, for the copy the first leaves
-        any_touched_staging = touched_staging or pc.deleted_since_scan.get(command.filename, (None, False))[1]
-        pc.deleted_since_scan[command.filename] = (datetime.max, any_touched_staging)
+        if checked:
+            # A second click can start another one meanwhile, for the copy the first leaves
+            any_touched_staging = touched_staging or pc.deleted_since_scan.get(command.filename, (None, False))[1]
+            pc.deleted_since_scan[command.filename] = (datetime.max, any_touched_staging)
         self._deleted_this_step.add((pc.pair_id, command.filename))
         return True
 
