@@ -339,11 +339,11 @@ class TestCleanupLocalProcess(unittest.TestCase):
     def test_stopped_download_that_is_only_a_temp_file_is_deleted(self):
         """The scanner lists f.bin.lftp as f.bin, so that is the path given."""
         for name in ("f.bin.lftp", "f.bin.lftp.lftp-pget-status", "f.bin2"):
-            self._write(os.path.join(self.staged_folder, name))
+            self._write(os.path.join(self.folder, name))
 
-        self._run_split(["f.bin"])
+        self._run(["f.bin"])
 
-        self.assertEqual(["f.bin2"], os.listdir(self.staged_folder))
+        self.assertEqual(["f.bin2"], os.listdir(self.folder))
 
 
 class TestDeleteRemoteProcess(unittest.TestCase):
