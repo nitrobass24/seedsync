@@ -2,7 +2,7 @@
 
 import unittest
 from datetime import datetime
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from common import Status
 from controller.controller_persist import ControllerPersist
@@ -1365,6 +1365,45 @@ class TestRestoredDownloadIsMoved(unittest.TestCase):
 
         self.assertEqual(set(), self.pc.pending_completion)
         self.pipeline.spawn_move_process.assert_not_called()
+
+    def _restart_with_nested(self, staged_size):
+        """Show/ in staging with f.bin (a tracked nested download, complete) and
+        g.bin, `staged_size` of its 20 bytes there."""
+
+        def show(g_size):
+            show = SystemFile("Show", 10 + g_size, True)
+            show.add_child(SystemFile("f.bin", 10, False))
+            show.add_child(SystemFile("g.bin", g_size, False))
+            return show
+
+        self.pc.staged_nested = {"Show/f.bin"}
+        self.pc.pending_nested_moves = {"Show/f.bin"}
+        self.pc.remote_scan_in_model = False
+        self._cycle(self.pc.active_scan_process, [show(staged_size), SystemFile("Show/f.bin", 10, False)])
+        self._cycle(self.pc.remote_scan_process, [show(20)])
+
+    def test_finished_download_holding_a_nested_one_is_moved_whole(self):
+        """Moving the nested one first would leave the root's staging copy
+        incomplete, so the root would drop back to Default and never move."""
+        self._restart_with_nested(staged_size=20)
+
+        self.assertEqual(ModelFile.State.DOWNLOADED, self._state())
+        self.pipeline.spawn_move_process.assert_called_once_with("Show", self.pc)
+
+    def test_stopped_partial_holding_a_nested_download_shows_its_sizes_and_only_the_nested_one_moves(self):
+        self._restart_with_nested(staged_size=5)
+
+        show = self.updater._registry.get_file("Show", pair_id="pair-1")
+        self.assertEqual(ModelFile.State.DEFAULT, show.state)
+        self.assertEqual({"f.bin": 10, "g.bin": 5}, {c.name: c.local_size for c in show.get_children()})
+        self.pipeline.spawn_move_process.assert_called_once_with("Show/f.bin", self.pc)
+        self.assertEqual({"Show"}, self.pc.pending_completion)
+
+    def test_nested_download_moves_on_its_own_once_its_root_was_moved(self):
+        self.pipeline.moved_file_keys.add(persist_key("pair-1", "Show"))
+        self._restart_with_nested(staged_size=20)
+
+        self.assertIn(call("Show/f.bin", self.pc), self.pipeline.spawn_move_process.mock_calls)
 
 
 def _bare_updater(pc, context, persist=None, pipeline=None, registry=None):
