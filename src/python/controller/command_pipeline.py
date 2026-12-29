@@ -596,6 +596,10 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the DELETE_REMOTE action. Returns True on success, False on failure/deferred."""
+        if command.auto and pc.lftp_job_names is None:
+            # The file may be downloading again; the model can't show it until lftp answers
+            deferred.append(command)
+            return False
         if len(self.active_command_processes) >= MAX_CONCURRENT_COMMAND_PROCESSES:
             self._logger.debug(
                 "Deferring %s for '%s': %d active processes at cap",

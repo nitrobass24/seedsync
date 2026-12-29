@@ -372,6 +372,18 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             self.pipeline.step()
         delete_process.assert_not_called()
 
+    def test_auto_delete_waits_for_an_lftp_status(self):
+        """The model can't show a job that is downloading the folder again until lftp answers"""
+        for running in (True, False):
+            with self.subTest(running=running):
+                self._defer_auto_delete(auto_validate=False)
+                self.pc.lftp.status.side_effect = LftpError("timed out")
+                self.assertEqual((S.DOWNLOADED, False, False), self._cycle())
+                self.assertFalse(self._run_auto_commands())
+                self.pc.lftp.status.side_effect = None
+                self._cycle(job=LftpJobStatus.State.RUNNING if running else None)
+                self.assertEqual(not running, self._run_auto_commands())
+
     def test_lost_check_holds_the_delete_while_the_lftp_status_is_unknown(self):
         """The validate worker died, but its files aren't released before lftp answers"""
         self._build(auto_validate=False)
