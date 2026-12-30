@@ -543,15 +543,96 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                     self.persist.validated_file_names.add("Show")
                     self.persist.downloaded_file_names.add(persist_key("other", "Show"))
                     self.updater.sync_persist_to_all_builders()
-                    for process, files in (
-                        (self.other_pc.remote_scan_process, other_remote),
-                        (self.other_pc.local_scan_process, folder),
-                    ):
-                        process.pop_latest_result.return_value = ScannerResult(datetime.now(), files)
+                    self._other(other_remote, folder)
                     self.assertEqual((S.VALIDATED, True), self._cycle(remote=folder, local=folder)[::2])
                     process = self._start_local_delete("Show", "other")
                     self._assert_no_delete_until_scanned(process)
                     self.assertEqual(set(), self.persist.validated_file_names)
+
+    def _other(self, remote, local):
+        """What the other pair's scans return, in every cycle from now on"""
+        for process, files in (
+            (self.other_pc.remote_scan_process, remote),
+            (self.other_pc.local_scan_process, local),
+        ):
+            process.pop_latest_result.return_value = files and ScannerResult(datetime.now(), files)
+
+    def _set_local_paths(self, path: str, other_path: str):
+        self.pc.local_path = self.pc.effective_local_path = path
+        self.other_pc.local_path = self.other_pc.effective_local_path = other_path
+
+    def _symlinked_folder(self) -> tuple[str, str]:
+        """A new directory, and a symlink to it"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        real, link = os.path.join(tmp.name, "real"), os.path.join(tmp.name, "link")
+        os.mkdir(real)
+        os.symlink(real, link)
+        return real, link
+
+    def _assert_other_pairs_local_delete_holds(self, path: str, other_path: str, *, auto_validate: bool):
+        """A Delete Local in the pair at `other_path` holds the remote delete of the one at `path`"""
+        self._build(auto_validate=auto_validate)
+        self._set_local_paths(path, other_path)
+        folder = [_folder(ep1=10)]
+        self._other([_folder(ep1=10, ep2=20)], folder)  # incomplete: no auto-delete of its own
+        result = self._cycle(remote=folder, local=folder)
+        if auto_validate:
+            result = self._cycle(passed=True)
+        self.assertTrue(result[2])
+        self._assert_no_delete_until_scanned(self._start_local_delete("Show", "other"))
+
+    def test_local_delete_holds_a_pair_that_reaches_the_folder_through_a_symlink(self):
+        real, link = self._symlinked_folder()
+        for auto_validate in (True, False):
+            with self.subTest(auto_validate=auto_validate):
+                self._assert_other_pairs_local_delete_holds(link, real, auto_validate=auto_validate)
+
+    def test_local_delete_through_a_symlink_holds_the_pair_at_the_real_path(self):
+        real, link = self._symlinked_folder()
+        for auto_validate in (True, False):
+            with self.subTest(auto_validate=auto_validate):
+                self._assert_other_pairs_local_delete_holds(real, link, auto_validate=auto_validate)
+
+    def test_symlinked_parent_directory_is_matched(self):
+        real, link = self._symlinked_folder()
+        os.mkdir(os.path.join(real, "tv"))
+        self._assert_other_pairs_local_delete_holds(
+            os.path.join(real, "tv"), os.path.join(link, "tv"), auto_validate=False
+        )
+
+    def test_local_delete_drops_the_pass_of_a_symlinked_pair(self):
+        real, link = self._symlinked_folder()
+        self._set_local_paths(real, link)
+        folder = [_folder(ep1=10)]
+        self._other(folder, folder)
+        self._cycle(remote=folder, local=folder)
+        self._cycle(passed=True)
+        self.assertEqual({"Show"}, self.persist.validated_file_names)
+        self._assert_no_delete_until_scanned(self._start_local_delete("Show", "other"))
+        self.assertEqual(set(), self.persist.validated_file_names)
+
+    def _count_stray_rows(self, path: str, other_path: str) -> int:
+        """Rows for a file both pairs see locally and neither has remotely"""
+        self._build()
+        self._set_local_paths(path, other_path)
+        local = [SystemFile("Show", 3), SystemFile("stray", 3)]
+        self._other([SystemFile("X", 1)], local)
+        self._cycle(remote=[SystemFile("Y", 1)], local=local)
+        return sum(file.name == "stray" for file in self.registry.get_files())
+
+    def test_local_only_file_appears_once_for_symlinked_pairs(self):
+        self.assertEqual(1, self._count_stray_rows(*self._symlinked_folder()))
+
+    def test_missing_local_paths_do_not_raise(self):
+        missing = os.path.join(self._symlinked_folder()[0], "missing")
+        for other_path, shared in ((missing, True), (missing + "2", False)):
+            with self.subTest(shared=shared):
+                self.assertEqual(1 if shared else 2, self._count_stray_rows(missing, other_path))
+                self._other([_folder(ep1=10)], [_folder(ep1=10)])
+                self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10)])
+                self._start_local_delete("Show", "other")
+                self.assertEqual(shared, "Show" in self.pc.deleted_since_scan)
 
     def test_restart_after_a_local_delete_does_not_bring_the_pass_back(self):
         """What is left may be another copy, and only the scans would have dropped the pass"""

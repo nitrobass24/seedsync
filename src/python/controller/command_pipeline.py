@@ -654,11 +654,11 @@ class CommandPipeline:
             except ModelError:
                 return False
 
-        deleted_from = os.path.abspath(delete_path)
+        deleted_from = os.path.realpath(delete_path)
         return [
             pair
             for pair in self._pair_contexts
-            if (pair is pc or os.path.abspath(pair.local_path) == deleted_from) and is_checked(pair)
+            if (pair is pc or os.path.realpath(pair.local_path) == deleted_from) and is_checked(pair)
         ]
 
     def _handle_delete_remote(
