@@ -14,6 +14,7 @@ class _Owed:
     failures: int = 0
     not_before: float = 0.0
     worker_died: bool = False
+    seen_downloaded: bool = False
 
 
 class ValidationRetries:
@@ -39,12 +40,16 @@ class ValidationRetries:
         only if it was owed before: files extracted in an earlier session are left alone.
         """
         if downloaded:
-            self._owed.setdefault(key, _Owed())
+            self._owed.setdefault(key, _Owed()).seen_downloaded = True
         owed = self._owed.get(key)
         return owed is not None and self._clock() >= owed.not_before
 
     def is_owed(self, key: str) -> bool:
         return key in self._owed
+
+    def has_waited(self, key: str) -> bool:
+        """True for an owed root that was Downloaded while waiting, not queued since."""
+        return key in self._owed and self._owed[key].seen_downloaded
 
     def not_before(self, key: str) -> float:
         """When an owed root is due; 0 if it was never tried."""

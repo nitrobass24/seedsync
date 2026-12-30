@@ -278,7 +278,13 @@ class ModelUpdater:
         self._start_post_download(diff.new_file, pc)
 
     def _will_auto_extract(self, file: ModelFile) -> bool:
-        return bool(self._context.config.autoqueue.auto_extract) and file.is_extractable
+        """Not one that is still Downloaded after waiting for a validation: AutoQueue asks
+        for the extraction at once, or not at all (patterns_only with no match)."""
+        return (
+            bool(self._context.config.autoqueue.auto_extract)
+            and file.is_extractable
+            and not self._pipeline.validation_retries.has_waited(persist_key(file.pair_id, file.name))
+        )
 
     def _start_post_download(self, file: ModelFile, pc: PairContext) -> None:
         """With staging on, move a Downloaded root to local_path, unless validation
