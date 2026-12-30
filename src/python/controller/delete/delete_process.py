@@ -7,7 +7,7 @@ from common import AppOneShotProcess, Constants, escape_remote_path_double, esca
 from ssh import Sshcp
 
 
-def _is_contained(base_path: str, target_path: str) -> bool:
+def is_contained(base_path: str, target_path: str) -> bool:
     """Return True if the resolved target_path is strictly inside resolved base_path."""
     real_base = os.path.realpath(base_path)
     real_target = os.path.realpath(target_path)
@@ -74,7 +74,7 @@ class DeleteLocalProcess(AppOneShotProcess):
 
     def __delete_under(self, local_path: str) -> None:
         file_path = os.path.join(local_path, self.__file_name)
-        if not _is_contained(local_path, file_path):
+        if not is_contained(local_path, file_path):
             self.logger.error(f"Path traversal blocked: {file_path} escapes {local_path}")
             return
         self.logger.debug(f"Deleting local file {self.__file_name}")
@@ -86,7 +86,7 @@ class DeleteLocalProcess(AppOneShotProcess):
             shutil.rmtree(file_path)
             deleted = True
         for path in _lftp_partial_files(file_path):
-            if _is_contained(local_path, path):
+            if is_contained(local_path, path):
                 os.remove(path)
                 deleted = True
         if not deleted:
@@ -98,27 +98,33 @@ class CleanupLocalProcess(AppOneShotProcess):
     Deletes each of ``relative_paths`` beneath ``<local_path>/<file_name>``, and
     beneath ``<second_local_path>/<file_name>`` when given: the folder can be
     split between the final dir and staging. An unfinished download's lftp temp
-    and status files go with it. Each path is containment-checked against the
-    base it is under and skipped there (with an error log) if it escapes.
+    and status files go with it. Nothing is removed if either folder resolves
+    outside its root. Each path is containment-checked against the folder it is
+    under and skipped there (with an error log) if it escapes.
     Symlinks are unlinked, never followed, so a link is removed without touching
     whatever it points at. The folder itself is never removed. The caller is
     responsible for choosing only local-only paths; ``local_path`` may be a
     staging dir.
 
-    Raises RuntimeError if any path fails to delete or is in no base, so the
-    caller never treats a partial cleanup as a full success.
+    Raises RuntimeError if a folder is outside its root, or if any path fails to
+    delete or is in no base, so the caller never treats a partial cleanup as a
+    full success.
     """
 
     def __init__(
         self, local_path: str, file_name: str, relative_paths: list[str], second_local_path: str | None = None
     ):
         super().__init__(name=self.__class__.__name__)
-        local_paths = [local_path] if second_local_path is None else [local_path, second_local_path]
-        self.__base_paths = [os.path.join(path, file_name) for path in local_paths]
+        self.__local_paths = [local_path] if second_local_path is None else [local_path, second_local_path]
+        self.__base_paths = [os.path.join(path, file_name) for path in self.__local_paths]
         self.__file_name = file_name
         self.__relative_paths = relative_paths
 
     def run_once(self):
+        for local_path, base_path in zip(self.__local_paths, self.__base_paths, strict=True):
+            if not is_contained(local_path, base_path):
+                self.logger.error(f"Path traversal blocked: {base_path} escapes {local_path}")
+                raise RuntimeError(f"Failed to clean up {self.__file_name}: escapes {local_path}")
         self.logger.debug(f"Cleaning up local-only contents of {self.__file_name}")
         failures: list[str] = []
         for relative_path in self.__relative_paths:

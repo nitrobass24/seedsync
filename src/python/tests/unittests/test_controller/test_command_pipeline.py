@@ -1335,6 +1335,30 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         pc.active_scan_process.force_scan.assert_called_once()
 
     @patch("controller.command_pipeline.CleanupLocalProcess")
+    def test_handle_cleanup_local_rejects_folder_symlinked_outside_either_dir(self, mock_cleanup_cls):
+        """Refused before the process starts, so the user gets the error (#895)."""
+        for linked_in in ("local_path", "staging"):
+            with self.subTest(linked_in=linked_in):
+                pipeline, pc, top, local_path, staging = (
+                    self._pipeline_with_top_at_local_path_and_a_nested_partial_in_staging()
+                )
+                stray = ModelFile("stray.txt", False)
+                stray.local_size = 5
+                top.add_child(stray)
+                root = local_path if linked_in == "local_path" else staging
+                outside = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, outside, True)
+                shutil.rmtree(os.path.join(root, "Top"))
+                os.symlink(outside, os.path.join(root, "Top"))
+                command = Command(Command.Action.CLEANUP_LOCAL, "Top", pair_id="pair-1")
+                calls, notify = self._make_notify()
+
+                self.assertFalse(pipeline._handle_cleanup_local(command, top, pc, [], notify))
+
+                self.assertEqual(["Cannot clean up 'Top': it is outside the download folder"], calls)
+                mock_cleanup_cls.assert_not_called()
+
+    @patch("controller.command_pipeline.CleanupLocalProcess")
     def test_handle_cleanup_local_rejects_folder_with_an_overlapping_staging_move(self, mock_cleanup_cls):
         pipeline, pc, top, _local_path, _staging = (
             self._pipeline_with_top_at_local_path_and_a_nested_partial_in_staging()

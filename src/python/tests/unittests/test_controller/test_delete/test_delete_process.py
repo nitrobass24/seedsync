@@ -336,6 +336,75 @@ class TestCleanupLocalProcess(unittest.TestCase):
         self.assertTrue(os.path.exists(victim))
         self.assertFalse(os.path.exists(local))
 
+    def _assert_folder_blocked(self, file_name: str, second_local_path: str | None = None) -> None:
+        """Cleaning victim.txt out of file_name, which is outside/, is refused."""
+        victim = self._write(os.path.join(self.outside, "victim.txt"))
+
+        with self.assertLogs(level="ERROR") as log_ctx, self.assertRaises(RuntimeError):
+            CleanupLocalProcess(self.base, file_name, ["victim.txt"], second_local_path).run_once()
+
+        self.assertTrue(any("Path traversal blocked" in msg for msg in log_ctx.output))
+        self.assertTrue(os.path.exists(victim))
+
+    def test_symlinked_folder_outside_root_is_blocked(self):
+        """The folder being cleaned must be inside the root itself (#895)."""
+        os.symlink(self.outside, os.path.join(self.base, "linked"))
+
+        self._assert_folder_blocked("linked")
+
+    def test_nested_symlinked_folder_outside_root_is_blocked(self):
+        os.makedirs(os.path.join(self.base, "Top"))
+        os.symlink(self.outside, os.path.join(self.base, "Top", "Extras"))
+
+        self._assert_folder_blocked(os.path.join("Top", "Extras"))
+
+    def test_folder_below_symlink_outside_root_is_blocked(self):
+        os.symlink(os.path.dirname(self.outside), os.path.join(self.base, "linked"))
+
+        self._assert_folder_blocked(os.path.join("linked", "outside"))
+
+    def test_dotdot_file_name_is_blocked(self):
+        self._assert_folder_blocked(os.path.join("..", "outside"))
+
+    def test_absolute_file_name_is_blocked(self):
+        self._assert_folder_blocked(self.outside)
+
+    def test_escaping_second_base_removes_nothing_from_either(self):
+        local = self._write(os.path.join(self.folder, "victim.txt"))
+        os.makedirs(self.staging)
+        os.symlink(self.outside, self.staged_folder)
+
+        self._assert_folder_blocked("myfolder", self.staging)
+
+        self.assertTrue(os.path.exists(local))
+
+    def test_folder_missing_from_one_base_still_cleans(self):
+        for present, missing in ((self.base, self.staging), (self.staging, self.base)):
+            with self.subTest(present=os.path.basename(present)):
+                shutil.rmtree(os.path.join(missing, "myfolder"), ignore_errors=True)
+                stray = self._write(os.path.join(present, "myfolder", "stray.txt"))
+
+                self._run_split(["stray.txt"])
+
+                self.assertFalse(os.path.exists(stray))
+
+    def test_symlinked_root_still_cleans(self):
+        stray = self._write(os.path.join(self.folder, "stray.txt"))
+        root_link = os.path.join(self.outside, "root_link")
+        os.symlink(self.base, root_link)
+
+        CleanupLocalProcess(root_link, "myfolder", ["stray.txt"]).run_once()
+
+        self.assertFalse(os.path.exists(stray))
+
+    def test_folder_symlinked_inside_root_still_cleans(self):
+        stray = self._write(os.path.join(self.folder, "stray.txt"))
+        os.symlink(self.folder, os.path.join(self.base, "linked"))
+
+        CleanupLocalProcess(self.base, "linked", ["stray.txt"]).run_once()
+
+        self.assertFalse(os.path.exists(stray))
+
     def test_stopped_download_that_is_only_a_temp_file_is_deleted(self):
         """The scanner lists f.bin.lftp as f.bin, so that is the path given."""
         for name in ("f.bin.lftp", "f.bin.lftp.lftp-pget-status", "f.bin2"):
