@@ -4,6 +4,7 @@ import logging
 import math
 import os
 from collections import deque
+from collections.abc import Iterator
 
 from lftp import LftpJobStatus
 from model import Model, ModelError, ModelFile, is_nested_name
@@ -13,6 +14,20 @@ from system import SystemFile
 
 from .extract import Extract, ExtractStatus
 from .validate import ValidateStatus
+
+
+def _complete_files(path: str, local: SystemFile, remote: SystemFile) -> Iterator[tuple[str, int]]:
+    """Path and size of the files of `remote`, itself at `path`, that `local` has at
+    exactly that size. A larger one isn't known to be complete: it can be part of a
+    version the remote has since replaced."""
+    if not remote.is_dir:
+        if not local.is_dir and local.size == remote.size:
+            yield path, local.size
+        return
+    remote_children = {child.name: child for child in remote.children}
+    for child in local.children:
+        if child.name in remote_children:
+            yield from _complete_files(f"{path}/{child.name}", child, remote_children[child.name])
 
 
 class ModelBuilder:
@@ -73,6 +88,17 @@ class ModelBuilder:
         """True if the last active scan found top-level `name`, so with staging on
         its row's local side is the staging copy."""
         return name in self.__active_files
+
+    def complete_active_files(self) -> Iterator[tuple[str, int]]:
+        """Full path and size of the files the last active scan has at the size the
+        remote listing gives. A file that isn't listed remotely is never one of them."""
+        for name, local in {**self.__active_files, **self.__staged_nested_files}.items():
+            root, *parts = name.split("/")
+            remote = self.__remote_files.get(root)
+            for part in parts:
+                remote = next((child for child in remote.children if child.name == part), None) if remote else None
+            if remote is not None:
+                yield from _complete_files(name, local, remote)
 
     def set_local_files(self, local_files: list[SystemFile]):
         prev_local_files = self.__local_files

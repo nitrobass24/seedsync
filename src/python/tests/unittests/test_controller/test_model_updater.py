@@ -347,6 +347,7 @@ class TestSpawnNestedMoves(unittest.TestCase):
         pipeline.in_staging.return_value = in_staging
         pipeline.find_overlapping_move.return_value = overlapping_move
         pipeline.local_delete_overlaps.return_value = False
+        pipeline.would_overwrite_with_partial.return_value = False
         pipeline.staged_nested_complete.return_value = complete
         return updater, pipeline, pc
 
@@ -574,6 +575,7 @@ class TestRetryFailedMoves(unittest.TestCase):
         # moved_file_keys is a real set so the "already moving" check is realistic
         pipeline.moved_file_keys = set()
         pipeline.local_delete_overlaps.return_value = False
+        pipeline.would_overwrite_with_partial.return_value = False
         registry = MagicMock()
         extract_process = MagicMock()
         validate_process = MagicMock()
@@ -1363,6 +1365,7 @@ class TestRestoredDownloadIsMoved(unittest.TestCase):
         self.pipeline.pending_validation_keys = set()
         self.pipeline.find_overlapping_move.return_value = None
         self.pipeline.local_delete_overlaps.return_value = False
+        self.pipeline.would_overwrite_with_partial.return_value = False
         self.pipeline.get_pair_context_for_file.return_value = self.pc
 
         context = MagicMock()
