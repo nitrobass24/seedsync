@@ -334,6 +334,9 @@ class ModelUpdater:
                 # Otherwise its state moved on; a later Downloaded diff starts it afresh
                 if file.state in self._finished_states():
                     self._start_post_download(file, pc)
+                elif file.state in _MOVED_SETTLED_STATES:
+                    # Its move was refused until a scan had the staging copy complete
+                    self._pipeline.spawn_move_process(name, pc)
 
     def _resume_held_moves(self) -> None:
         """Start each move held behind a local delete or cleanup that is done.
@@ -718,6 +721,7 @@ class ModelUpdater:
             for name, ended in list(pc.jobs_ended_since_scan.items()):
                 if ended <= latest_active_scan.timestamp:
                     del pc.jobs_ended_since_scan[name]
+            self._note_complete_staged_files(pc)
             if not latest_active_scan.failed:
                 pc.active_scan_received = True
         if lftp_statuses is not None:
@@ -728,6 +732,17 @@ class ModelUpdater:
         if latest_validate_statuses is not None:
             pair_validate_statuses = [s for s in latest_validate_statuses.statuses if s.pair_id == pc.pair_id]
             pc.model_builder.set_validate_statuses(pair_validate_statuses)
+
+    @staticmethod
+    def _note_complete_staged_files(pc: PairContext) -> None:
+        """Remember which files staging has complete, except where a job runs or ended
+        since the scan: it may show what was there before that job."""
+        if pc.effective_local_path == pc.local_path or pc.lftp_job_names is None:
+            return
+        busy = tuple(job + "/" for job in pc.lftp_job_names | pc.jobs_ended_since_scan.keys())
+        pc.complete_in_staging.update(
+            file for file in pc.model_builder.complete_active_files() if not (file + "/").startswith(busy)
+        )
 
     def _forget_scanned_deletes(self) -> None:
         """Forget each Delete Local whose effect is in this cycle's scans. A pass from
@@ -781,6 +796,8 @@ class ModelUpdater:
                     if is_nested_name(name):
                         self._apply_umask_modes_async(name, pc)
                 pc.local_scan_process.force_scan()
+                # Before an auto-delete can take away the listing it is checked against
+                pc.active_scan_process.force_scan()
 
             # The active scanner is a top-level-only fast path (it stats a name
             # directly under the local root), so nested (path-containing) names
@@ -863,7 +880,8 @@ class ModelUpdater:
         if key in self._pipeline.pending_validation_keys:
             return was_staged
         if key in self._persist.move_failed_file_names:
-            return self._move_retry_counts.get(key, 0) < self.MAX_MOVE_RETRIES
+            has_retries = self._move_retry_counts.get(key, 0) < self.MAX_MOVE_RETRIES
+            return has_retries and not self._pipeline.would_overwrite_with_partial(root, pc)
         if self._pipeline.find_overlapping_move(root, pc) is not None:
             return False
         # Otherwise its copy is in local_path, or split: validating staging would miss part of it

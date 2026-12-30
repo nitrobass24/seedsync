@@ -61,6 +61,12 @@ class PairContext:
     nested_moving_with_root: set[str] = field(default_factory=set[str])
     # When each job stopped running, until an active scan begun after that is in
     jobs_ended_since_scan: dict[str, datetime] = field(default_factory=dict[str, datetime])
+    # Files (full paths) a staging scan had at full size after their last job. Kept
+    # once the remote copy is gone, until they are queued again or moved. In memory only
+    complete_in_staging: set[str] = field(default_factory=set[str])
+    # Each move refused for a partial file, with when the scans in the model began then
+    # (see CommandPipeline.would_overwrite_with_partial)
+    refused_moves: dict[str, tuple[datetime, datetime]] = field(default_factory=dict[str, tuple[datetime, datetime]])
     # Each Delete Local of something with a remote copy, until the model shows its
     # effect: when it ended (datetime.max while it runs), and whether it touched
     # staging, which only the active scan covers

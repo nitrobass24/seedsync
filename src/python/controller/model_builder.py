@@ -4,6 +4,7 @@ import logging
 import math
 import os
 from collections import deque
+from collections.abc import Iterator
 
 from lftp import LftpJobStatus
 from model import Model, ModelError, ModelFile, is_nested_name
@@ -15,14 +16,16 @@ from .extract import Extract, ExtractStatus
 from .validate import ValidateStatus
 
 
-def _has_all_of(local: SystemFile | None, remote: SystemFile) -> bool:
-    """True if every file of `remote` is in `local` at full size."""
-    if local is None:
-        return False
+def _complete_files(path: str, local: SystemFile, remote: SystemFile) -> Iterator[str]:
+    """Paths of the files of `remote`, itself at `path`, that `local` has at full size."""
     if not remote.is_dir:
-        return local.size >= remote.size
-    children = {child.name: child for child in local.children}
-    return all(_has_all_of(children.get(child.name), child) for child in remote.children)
+        if not local.is_dir and local.size >= remote.size:
+            yield path
+        return
+    remote_children = {child.name: child for child in remote.children}
+    for child in local.children:
+        if child.name in remote_children:
+            yield from _complete_files(f"{path}/{child.name}", child, remote_children[child.name])
 
 
 class ModelBuilder:
@@ -84,11 +87,16 @@ class ModelBuilder:
         its row's local side is the staging copy."""
         return name in self.__active_files
 
-    def is_active_root_complete(self, name: str) -> bool:
-        """True if the last active scan has every remote file of top-level `name` at
-        full size. False while its remote copy isn't listed."""
-        remote = self.__remote_files.get(name)
-        return remote is not None and _has_all_of(self.__active_files.get(name), remote)
+    def complete_active_files(self) -> Iterator[str]:
+        """Full paths of the files the last active scan has at the size the remote
+        listing gives. A file that isn't listed remotely is never one of them."""
+        for name, local in {**self.__active_files, **self.__staged_nested_files}.items():
+            root, *parts = name.split("/")
+            remote = self.__remote_files.get(root)
+            for part in parts:
+                remote = next((child for child in remote.children if child.name == part), None) if remote else None
+            if remote is not None:
+                yield from _complete_files(name, local, remote)
 
     def set_local_files(self, local_files: list[SystemFile]):
         prev_local_files = self.__local_files

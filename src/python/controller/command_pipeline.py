@@ -33,6 +33,8 @@ from .validate import ValidateProcess, ValidateRequest
 from .validation_retries import ValidationRetries
 from .worker_supervisor import WorkerSupervisor
 
+_PGET_STATUS_SUFFIX = Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status"
+
 
 def _find_local_only_paths(file: ModelFile) -> list[str]:
     """
@@ -72,27 +74,13 @@ def _is_empty_leftover(staging_path: str, local_path: str) -> bool:
     )
 
 
-def _has_partial_file(staging_path: str, local_path: str, ignored: list[str]) -> bool:
-    """True if a file under staging_path is unfinished, or smaller than its namesake
-    under local_path, which it would overwrite. A file local_path lacks doesn't count,
-    nor do the `ignored` paths, relative to staging_path."""
-    temp = Constants.LFTP_TEMP_FILE_SUFFIX
-    status = temp + "-pget-status"
-    paths = [os.path.join(folder, name) for folder, _, names in os.walk(staging_path) for name in names]
-    if not os.path.isdir(staging_path):
-        paths = [path for path in (staging_path, staging_path + status) if os.path.exists(path)]
-    for path in paths:
-        final_path = path.removesuffix(status).removesuffix(temp)
-        relative = os.path.relpath(final_path, staging_path)
-        namesake = os.path.normpath(os.path.join(local_path, relative))
-        if not os.path.exists(namesake) or any((relative + "/").startswith(name + "/") for name in ignored):
-            continue
-        try:
-            if path != final_path or os.path.getsize(path) < os.path.getsize(namesake):
-                return True
-        except OSError:  # changed meanwhile: look again next time
-            return True
-    return False
+def is_partial_copy(staged: str, local: str) -> bool:
+    """True if the file `staged` is unfinished or smaller than the file `local`, or
+    either can't be examined. An lftp temp file counts: `staged` doesn't exist then."""
+    try:
+        return os.path.exists(staged + _PGET_STATUS_SUFFIX) or os.path.getsize(staged) < os.path.getsize(local)
+    except OSError:
+        return True
 
 
 def dir_to_validate(name: str, pc: PairContext) -> str:
@@ -338,6 +326,7 @@ class CommandPipeline:
                 names.discard(root_key)
             self.sync_persist_callback()
         self.validation_retries.queued(root_key)
+        self._forget_staged_files(command.filename, pc)
         # The new job may change them, so they are no longer known to be complete
         queued = command.filename + "/"
         pc.nested_moving_with_root = {
@@ -978,6 +967,8 @@ class CommandPipeline:
         owner = next((pc for pc in self._pair_contexts if pc.pair_id == move_process.pair_id), None)
         if owner is not None:
             staging = self._pair_staging_dir(owner)
+            if not failed:
+                self._forget_staged_files(move_process.file_name, owner)
             if not failed and staging is not None and is_nested_name(move_process.file_name):
                 prune_empty_staging_parents(staging, move_process.file_name, owner.pending_nested_moves)
             self.sweep_staged_nested(owner)
@@ -1144,7 +1135,6 @@ class CommandPipeline:
             return False
 
         if self.would_overwrite_with_partial(file_name, pc):
-            self._logger.debug(f"Skipping move for {file_name} - staging has only part of what local_path has")
             return False
 
         if self.local_delete_overlaps(file_name, pc):
@@ -1171,23 +1161,52 @@ class CommandPipeline:
         self._logger.info(f"Spawned move process for {file_name} (staging -> local)")
         return True
 
-    def would_overwrite_with_partial(self, root: str, pc: PairContext) -> bool:
-        """True if moving `root` would put an unfinished or smaller file over one in
-        local_path, and no scan of staging shows `root` complete.
+    def would_overwrite_with_partial(self, name: str, pc: PairContext) -> bool:
+        """True if moving `name` would put a partial file over a better one in local_path.
 
-        Its state can't tell: until a scan of staging lists the root, its row shows
-        the local_path copy, and once the remote copy is gone a partial download reads
-        Downloaded too (#892). Never True for a nested name: its move starts only once
-        a scan of staging has it complete."""
+        Its state can't tell: until a scan of staging lists a root, its row shows the
+        local_path copy, and once the remote copy is gone a partial download reads
+        Downloaded too (#892). A refusal stands until the next scan, so a big tree
+        isn't walked every cycle."""
         staging = self._pair_staging_dir(pc)
-        if staging is None or is_nested_name(root):
+        if staging is None or (is_nested_name(name) and self.staged_nested_complete(name, pc)):
             return False
-        # Without a scan since its last job ended, the listing may be of an earlier copy
-        if root not in pc.jobs_ended_since_scan and pc.model_builder.is_active_root_complete(root):
+        scans = (pc.local_scan_began, pc.active_scan_began)
+        if pc.refused_moves.get(name) == scans:
+            return True
+        partial = self._find_partial_file(name, staging, pc)
+        if partial is None:
+            pc.refused_moves.pop(name, None)
             return False
-        return _has_partial_file(
-            os.path.join(staging, root), os.path.join(pc.local_path, root), self._unfinished_staged_nested(root, pc)
-        )
+        if name not in pc.refused_moves:
+            self._logger.warning(f"Not moving '{name}' out of staging: '{partial}' is not known to be complete there")
+        pc.refused_moves[name] = scans
+        return True
+
+    def _find_partial_file(self, name: str, staging: str, pc: PairContext) -> str | None:
+        """A file of `name` in staging that is unfinished, or smaller than the one in
+        local_path it would replace, or None. Not one a scan had complete, nor one of
+        the nested downloads the move leaves behind."""
+        top = os.path.join(staging, name)
+        paths = [os.path.join(folder, file) for folder, _, files in os.walk(top) for file in files]
+        if not os.path.isdir(top):
+            paths = [path for path in (top, top + _PGET_STATUS_SUFFIX) if os.path.isfile(path)]
+        left_behind = [f"{name}/{nested}" for nested in self._unfinished_staged_nested(name, pc)]
+        for path in paths:
+            staged = path.removesuffix(_PGET_STATUS_SUFFIX).removesuffix(Constants.LFTP_TEMP_FILE_SUFFIX)
+            file = os.path.relpath(staged, staging)
+            if file in pc.complete_in_staging or any(_overlaps(file, nested) for nested in left_behind):
+                continue
+            local = os.path.join(pc.local_path, file)
+            if path.endswith(_PGET_STATUS_SUFFIX) or (os.path.exists(local) and is_partial_copy(staged, local)):
+                return file
+        return None
+
+    @staticmethod
+    def _forget_staged_files(name: str, pc: PairContext) -> None:
+        """What staging has of `name` is about to change, or has moved."""
+        pc.complete_in_staging = {file for file in pc.complete_in_staging if not _overlaps(file, name)}
+        pc.refused_moves = {other: scans for other, scans in pc.refused_moves.items() if not _overlaps(other, name)}
 
     def staged_nested_complete(self, name: str, pc: PairContext) -> bool:
         """True if the model has every remote file of nested download `name`

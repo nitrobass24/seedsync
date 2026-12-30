@@ -10,7 +10,7 @@ from common import AppProcess, Constants, Context, MultiprocessingLogger
 from lftp import Lftp
 from model import IModelListener, Model, ModelFile
 
-from .command_pipeline import CommandPipeline
+from .command_pipeline import CommandPipeline, is_partial_copy
 from .commands import MAX_CONCURRENT_COMMAND_PROCESSES, Command, CommandProcessWrapper
 from .controller_persist import ControllerPersist
 
@@ -93,11 +93,7 @@ def hides_local_files(staged_root: str, local_root: str) -> bool:
         for filename in filenames:
             path = os.path.join(dirpath, filename)
             staged = os.path.join(staged_root, os.path.relpath(path, local_root))
-            status = staged + Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status"
-            try:
-                if os.path.exists(status) or os.path.getsize(staged) < os.path.getsize(path):
-                    return True
-            except OSError:  # not in staging, or can't be examined
+            if is_partial_copy(staged, path):  # also if it isn't in staging
                 return True
     # A missing dir, such as local_root itself, has nothing to hide
     return any(not isinstance(error, FileNotFoundError) for error in errors)

@@ -1257,23 +1257,63 @@ class TestPartialStagedCopy(_StagingHarness):
         self.assertEqual(S.DOWNLOADED, self.state())  # the local_path copy
         self.assert_partial_copy_stays()
 
+    def extraction_ends(self):
+        self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Top", True, PAIR)]
+        self.cycle()
+        self.extract.pop_completed.return_value = []
+
+    def failing_moves(self):
+        return patch.object(_InlineMoveProcess, "run_once", lambda process: process._report_failure("disk full"))
+
+    def download_smaller_version(self):
+        """Top's local_path files are larger than the new ones now in staging,
+        waiting for a validation; no staging scan was taken since the job ended. Returns the last one before."""
+        for name in self.remote:
+            self.write(name, SIZE * 2, root=self.local)
+        self.cycle()
+        self.auto_validate()
+        self.queue("Top")
+        for name in self.remote:
+            self.write(name)
+        self.cycle()
+        before = self.scan_staging()
+        self.jobs = []
+        self.cycle(staging_scan=before)
+        self.assertEqual({self.F: SIZE * 2, self.G: SIZE * 2}, self.sizes(self.local))
+        return before
+
     def test_restart_before_the_first_staging_scan(self):
         self.restart_with_partial()
         self.cycle(3)
         self.assertEqual(S.DEFAULT, self.state())
         self.assert_partial_copy_stays()
 
-    def test_restart_with_the_remote_copy_auto_deleted(self):
-        """The partial copy then reads Downloaded, in this session and the next ones"""
-        self.restart_with_partial()
+    def test_restart_with_the_remote_copy_deleted(self):
+        """The partial copy then reads Downloaded, though a staging scan lists it"""
+        self.persist.downloaded_file_names.add(persist_key(PAIR, "Top"))
         self.remote.clear()
-        self.cycle(3)
-        self.assertEqual(S.DOWNLOADED, self.state())
-        self.assert_partial_copy_stays()
-        self.start()
-        self.cycle_before_the_staging_scan()
-        self.cycle(3)
-        self.assert_partial_copy_stays()
+        self.write(self.F, SIZE // 2)
+        for _ in range(2):
+            self.start()
+            self.cycle(3)
+            self.assertEqual(S.DOWNLOADED, self.state())
+            self.assert_partial_copy_stays()
+
+    def test_remote_listing_that_lacks_the_partial_file(self):
+        """Its remote delete is under way, or it was excluded. Top then looks complete"""
+        for excluded in (False, True):
+            with self.subTest(excluded=excluded):
+                self.setUp()
+                self.write(self.F)
+                self.write(self.G, SIZE // 2)
+                self.start()
+                if excluded:
+                    self.context.config.general.exclude_patterns = "g"
+                else:
+                    self.remote.remove(self.G)
+                self.cycle(3)
+                self.assertEqual({self.F: SIZE, self.G: SIZE}, self.sizes(self.local))
+                self.assertEqual({self.F: SIZE, self.G: SIZE // 2}, self.sizes(self.staging))
 
     def test_restart_with_auto_validate_on(self):
         self.auto_validate()
@@ -1283,11 +1323,13 @@ class TestPartialStagedCopy(_StagingHarness):
         self.cycle(3)
         self.assert_partial_copy_stays()
 
-    def test_extraction_requested_before_the_first_staging_scan(self):
-        self.restart_with_partial()
-        self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Top", True, PAIR)]
-        self.cycle()
-        self.extract.pop_completed.return_value = []
+    def test_extraction_of_a_partial_copy(self):
+        """Such as one requested while the row showed the local_path copy"""
+        self.write(self.F, SIZE // 2)
+        self.start()
+        self.cycle(2)
+        self.assertEqual(S.DEFAULT, self.state())
+        self.extraction_ends()
         self.cycle(2)
         self.assert_partial_copy_stays()
 
@@ -1376,6 +1418,141 @@ class TestPartialStagedCopy(_StagingHarness):
         self.cycle(3)
         self.assert_all_moved()
         self.assert_local_copy_is_complete()
+
+    def test_smaller_version_validated_before_a_staging_scan_moves_after_it(self):
+        before = self.download_smaller_version()
+        self.validate.finish()
+        self.cycle(staging_scan=before)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assertEqual({self.F: SIZE * 2, self.G: SIZE * 2}, self.sizes(self.local))
+        self.cycle(3)
+        self.assert_all_moved()
+        self.assert_local_copy_is_complete()
+
+    def test_staging_is_scanned_as_soon_as_a_job_ends(self):
+        self.cycle()
+        self.queue("Top")
+        self.pc.active_scan_process.force_scan.reset_mock()
+        self.jobs = []
+        self.cycle()
+        self.pc.active_scan_process.force_scan.assert_called_once_with()
+
+    def test_smaller_version_extracted_while_it_is_validated_moves(self):
+        self.download_smaller_version()
+        self.cycle()
+        self.extraction_ends()
+        self.cycle(2)
+        self.validate.finish()
+        self.cycle(3)
+        self.assert_all_moved()
+        self.assert_local_copy_is_complete()
+        self.assertEqual(set(), self.pc.complete_in_staging)
+
+    def test_failed_move_of_a_smaller_version_is_retried(self):
+        """Also once its remote copy is gone, which staging scans can't confirm it by"""
+        self.download_smaller_version()
+        self.cycle()
+        self.validate.finish()
+        with self.failing_moves():
+            self.cycle(2)
+        self.assertEqual(S.MOVE_FAILED, self.state())
+        self.remote.clear()
+        self.cycle(3)
+        self.assertEqual({self.F: SIZE, self.G: SIZE}, self.sizes(self.local))
+        self.assertEqual([], os.listdir(self.staging))
+        self.assertEqual(set(), self.persist.move_failed_file_names)
+
+    def test_held_move_of_a_smaller_version_starts_though_a_staged_file_was_deleted(self):
+        self.download_smaller_version()
+        self.cycle()
+        with patch.object(self.pipeline, "local_delete_overlaps", return_value=True):
+            self.validate.finish()
+            self.cycle()
+            self.assertEqual({"Top"}, self.pc.held_moves)
+            os.remove(os.path.join(self.staging, self.G))
+        self.cycle(3)
+        self.assertEqual({self.F: SIZE, self.G: SIZE * 2}, self.sizes(self.local))
+        self.assertEqual([], os.listdir(self.staging))
+
+    def test_queueing_again_forgets_what_was_complete(self):
+        self.download_smaller_version()
+        self.cycle()
+        self.assertEqual({self.F, self.G}, self.pc.complete_in_staging)
+        self.queue_during_check("Top/Sub")
+        self.assertEqual({self.G}, self.pc.complete_in_staging)
+
+    def test_retry_of_a_failed_nested_move(self):
+        """The nested download was fetched again since; a restart gives it new retries"""
+        self.write(self.F, SIZE // 2)
+        for names in (self.persist.move_failed_file_names, self.persist.staged_nested_file_names):
+            names.add(persist_key(PAIR, self.F))
+        self.start()
+        self.cycle_before_the_staging_scan()
+        self.cycle(3)
+        self.assertEqual({self.F: SIZE, self.G: SIZE}, self.sizes(self.local))
+        self.assertEqual({self.F: SIZE // 2}, self.sizes(self.staging))
+        self.write(self.F)
+        self.cycle(3)
+        self.assert_all_moved()
+
+    def test_nested_download_does_not_wait_for_a_refused_root(self):
+        self.write(self.F)
+        self.write(self.G, SIZE // 2)
+        self.persist.staged_nested_file_names.add(persist_key(PAIR, self.F))
+        self.persist.move_failed_file_names.add(persist_key(PAIR, "Top"))
+        self.start()
+        self.cycle(4)
+        self.assertEqual({self.G: SIZE // 2}, self.sizes(self.staging))
+        self.assertEqual({self.F: SIZE, self.G: SIZE}, self.sizes(self.local))
+
+    def test_unfinished_file_does_not_fill_in_for_a_removed_local_copy(self):
+        os.remove(os.path.join(self.local, self.F))
+        self.persist.downloaded_file_names.add(persist_key(PAIR, "Top"))
+        self.remote.clear()
+        self.write(self.F, SIZE // 2)
+        self.write(self.F + ".lftp-pget-status", 1)
+        self.start()
+        self.cycle(3)
+        self.assertEqual({self.G: SIZE}, self.sizes(self.local))
+
+    def test_single_file(self):
+        self.remote[:] = ["m"]
+        self.write("m", root=self.local)
+        for unscanned in ("restart", "stop"):
+            with self.subTest(unscanned=unscanned):
+                if unscanned == "restart":
+                    self.write("m", SIZE // 2)
+                    self.start()
+                    self.cycle_before_the_staging_scan()
+                else:
+                    os.remove(os.path.join(self.staging, "m"))
+                    self.start()
+                    self.cycle()
+                    before = self.scan_staging()
+                    self.queue("m")
+                    self.write("m", SIZE // 2)
+                    self.jobs = []
+                    self.cycle(staging_scan=before)
+                self.assertEqual(S.DOWNLOADED, self.state("m"))  # the local_path copy
+                self.cycle(3)
+                self.assertEqual(SIZE, self.sizes(self.local)["m"])
+                self.assertEqual({"m": SIZE // 2}, self.sizes(self.staging))
+
+    def test_refusal_is_logged_once_and_checked_once_per_scan(self):
+        self.persist.downloaded_file_names.add(persist_key(PAIR, "Top"))
+        self.remote.clear()
+        self.write(self.F, SIZE // 2)
+        self.start()
+        self.pipeline._logger = MagicMock()
+        self.cycle(3)
+        self.pipeline._logger.warning.assert_called_once_with(
+            "Not moving 'Top' out of staging: 'Top/Sub/f' is not known to be complete there"
+        )
+        for process in (self.pc.active_scan_process, self.pc.local_scan_process, self.pc.remote_scan_process):
+            process.pop_latest_result.return_value = None
+        with patch.object(self.pipeline, "_find_partial_file") as find:
+            self.updater.update()
+        find.assert_not_called()
 
 
 # The harness itself has no tests to run
