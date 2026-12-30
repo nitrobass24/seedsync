@@ -124,6 +124,8 @@ SeedSync can verify that downloaded files match their remote originals. There ar
 
 ### Post-download validation
 
+Validation checks that every remote file is present locally with a matching checksum. Files that exist only locally (such as extracted archive contents) and files that were not downloaded because they match the [exclude patterns](#exclude-patterns) are ignored.
+
 - **Enable post-download validation**: Enables a separate validation step after download completes, comparing local and remote checksums via SSH. Disabled by default.
 - **Auto-validate after download**: Automatically queue files for validation when their download finishes. Requires post-download validation to be enabled.
 - **Hash Algorithm**: Algorithm used for both inline verification and post-download validation. Options: `md5`, `sha1`, `sha256`.
@@ -133,7 +135,7 @@ Once post-download validation is enabled, a **Validate** button appears next to 
 With **Auto-validate after download** on, files that are already **Downloaded** and still have a remote copy are also checked in the background, one at a time, after a restart or when the setting is switched on. New downloads are checked first. If **Delete from remote after download** is on too, their remote copies are deleted once they pass.
 
 :::note
-With **Delete from remote after download** on, the remote copy is never deleted automatically while a check is pending or while the file is **Corrupt**, and a check that passes, automatic or manual, allows the delete. With **Auto-validate after download** also on, only a passed check allows it: if the check fails or can't complete, the remote copy is kept. A folder can also read **Corrupt**, and keep its remote copy, when it contains files matched by the exclude patterns or when auto-extract adds files to it before the check runs. Once the remote copy is gone, the file can't be validated again.
+With **Delete from remote after download** on, the remote copy is never deleted automatically while a check is pending or while the file is **Corrupt**, and a check that passes, automatic or manual, allows the delete. With **Auto-validate after download** also on, only a passed check allows it: if the check fails or can't complete, the remote copy is kept. Once the remote copy is gone, the file can't be validated again.
 
 With auto-validate off, queueing a **Corrupt** file again doesn't clear the status by itself. Either run **Validate** and have it pass, or use **Delete Local** and then queue it for a full new download. A manual pass allows the remote copy to be deleted, but doesn't start auto-extract; extract the archives by hand.
 

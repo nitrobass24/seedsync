@@ -237,7 +237,8 @@ class Sshcp:
             opts += ["-o", "PubkeyAuthentication=no"]
         return opts
 
-    def __run_command(self, command: str, flags: str, args: str) -> bytes:
+    def __run_command(self, command: str, flags: str, args: str, extra_timeout: float = 0) -> bytes:
+        timeout: float = self.__TIMEOUT_SECS
         command_args = [
             command,
             flags,
@@ -278,14 +279,15 @@ class Sshcp:
                         "Could not resolve hostname",
                         "Connection refused",
                     ],
-                    timeout=self.__TIMEOUT_SECS,
+                    timeout=timeout,
                 )
                 self._classify_expect_result(sp, i, eof_error="Unknown error", password_error=None)
                 sp.sendline(self.__password)
 
+            timeout += extra_timeout
             i = sp.expect(
                 [pexpect.EOF, "password: ", "lost connection", "Could not resolve hostname", "Connection refused"],
-                timeout=self.__TIMEOUT_SECS,
+                timeout=timeout,
             )
             self._classify_expect_result(sp, i, eof_error=None, password_error="Incorrect password")
 
@@ -298,7 +300,7 @@ class Sshcp:
 
         except pexpect.exceptions.TIMEOUT:
             elapsed = time.time() - start_time
-            self.logger.error(f"Timed out after {elapsed:.0f}s (limit: {self.__TIMEOUT_SECS}s). Command: {command}")
+            self.logger.error(f"Timed out after {elapsed:.0f}s (limit: {timeout:.0f}s). Command: {command}")
             self.logger.error(f"Command output before timeout: {sp.before if sp.before else b'(none)'}")
             raise SshcpError(f"Timed out after {elapsed:.0f}s") from None
         finally:
@@ -370,10 +372,12 @@ class Sshcp:
                     f"sudo chsh -s /bin/sh {self.__user}"
                 )
 
-    def shell(self, command: str) -> bytes:
+    def shell(self, command: str, extra_timeout: float = 0) -> bytes:
         """
         Run a shell command on remote service and return output
         :param command:
+        :param extra_timeout: seconds to allow on top of the standard timeout, for a
+                              command known to run long without printing anything
         :return:
         """
         if not command:
@@ -399,7 +403,9 @@ class Sshcp:
             str(self.__port),  # port
         ]
         args = [self._remote_address(), command]
-        return self.__run_command(command="ssh", flags=" ".join(flags), args=" ".join(args))
+        return self.__run_command(
+            command="ssh", flags=" ".join(flags), args=" ".join(args), extra_timeout=extra_timeout
+        )
 
     def copy(self, local_path: str, remote_path: str):
         """

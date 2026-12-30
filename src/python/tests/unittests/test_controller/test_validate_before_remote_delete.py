@@ -1,6 +1,8 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import logging
+import os
+import tempfile
 import unittest
 from datetime import datetime
 from unittest.mock import MagicMock, patch
@@ -20,6 +22,7 @@ from controller.scan.scanner_process import ScannerResult
 from controller.validate.validate_process import (
     ValidateCompletedResult,
     ValidateFailedResult,
+    ValidateProcess,
     ValidateStatus,
     ValidateStatusResult,
 )
@@ -1029,6 +1032,26 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 with patch("controller.command_pipeline.os.path.exists", side_effect=in_staging.__contains__):
                     self._start()
                 self.assertEqual(expected, self.validate.validate.call_args[0][0].local_path)
+
+    def test_excluded_remote_only_file_does_not_fail_an_automatic_validation(self):
+        """The automatic request, run by the real worker code: 'x.nfo' was never downloaded."""
+        self.config.general.exclude_patterns = "*.nfo"
+        worker = ValidateProcess()
+        self.addCleanup(worker.close_queues)
+        ssh = MagicMock()
+        ssh.shell.side_effect = lambda cmd, **_: (
+            b"./ep1\0./x.nfo\0" if "find" in cmd else b"b026324c6904b2a9cb4b88d6d61c81d1  ep1"
+        )
+        with tempfile.TemporaryDirectory() as local:
+            self.pc.local_path = self.pc.effective_local_path = local
+            os.mkdir(os.path.join(local, "Show"))
+            with open(os.path.join(local, "Show", "ep1"), "w") as f:
+                f.write("1\n")
+            self.config.validate.algorithm = "md5"
+            self._cycle(remote=[_folder(**{"ep1": 2, "x.nfo": 5})], local=[_folder(ep1=2)])
+            self.validate.validate.assert_called_once()
+            with patch.object(worker, "_create_ssh", return_value=ssh):
+                worker._validate_file(self.validate.validate.call_args[0][0])  # raises on a mismatch
 
     def test_root_that_will_not_be_validated_any_more_leaves_staging(self):
         for reason in ("turned off", "remote copy gone"):
