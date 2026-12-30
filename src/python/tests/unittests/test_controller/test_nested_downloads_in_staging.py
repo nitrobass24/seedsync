@@ -17,7 +17,7 @@ from controller.commands import Command
 from controller.controller import Controller
 from controller.controller_persist import ControllerPersist
 from controller.delete import DeleteLocalProcess
-from controller.extract import ExtractCompletedResult
+from controller.extract import ExtractCompletedResult, ExtractFailedResult
 from controller.model_registry import ModelRegistry
 from controller.model_updater import ModelUpdater
 from controller.move import MoveProcess
@@ -76,7 +76,11 @@ class _FakeValidateWorker:
 
     def finish(self, error=None):
         for request in self.requests:
-            missing = [f for f in self.remote if not os.path.exists(os.path.join(request.local_path, f))]
+            missing = [
+                f
+                for f in self.remote
+                if f.split("/", 1)[0] == request.name and not os.path.exists(os.path.join(request.local_path, f))
+            ]
             if error or missing:
                 self.failed.append(
                     ValidateFailedResult(
@@ -509,6 +513,149 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
         self.cycle(4)
         self.assert_all_moved()
 
+    def test_lost_validation_is_requested_once_more_after_the_move(self):
+        """Released as after an error, which moves the root, but owed another check."""
+        self._validating_root()
+        for status_known in (False, True):
+            if not status_known:
+                self.jobs = None
+                self.validate.die()
+            else:
+                self.jobs = []
+            self.cycle(3)
+            self.assertEqual([self.local] * status_known, [request.local_path for request in self.validate.requests])
+        self.validate.finish()
+        self.cycle(2)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assertEqual([], self.validate.requests)
+        self.assert_all_moved()
+
+    def _root_waiting_behind_another_check(self):
+        """Top finishes in staging, with f queued on its own, while Other is being checked"""
+        self.auto_validate()
+        self.remote.append("Other")
+        self.write("Other", root=self.local)
+        self.cycle()
+        self.stopped_root_with_running_nested()
+        self.finish_nested()
+        self.cycle(4)
+        self.assertEqual(["Other"], [request.name for request in self.validate.requests])
+        self.assertEqual(set(self.remote) - {"Other"}, self.files(self.staging))
+
+    def test_root_waiting_behind_another_check_is_validated_and_moved_whole(self):
+        self._root_waiting_behind_another_check()
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(
+            [("Top", self.staging)], [(request.name, request.local_path) for request in self.validate.requests]
+        )
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assert_all_moved()
+
+    def test_root_waiting_behind_another_check_moves_whole_when_auto_validate_is_turned_off(self):
+        self._root_waiting_behind_another_check()
+        self.context.config.validate.auto_validate = False
+        self.cycle(3)
+        self.assert_all_moved()
+
+    def test_root_that_gains_a_file_while_waiting_keeps_its_nested_download(self):
+        """Moved out alone, f would leave the rest incomplete in staging for good"""
+        for auto_validate in (True, False):
+            with self.subTest(auto_validate=auto_validate):
+                self.setUp()
+                self._root_waiting_behind_another_check()
+                self.remote.append("Top/n")
+                self.cycle(2)
+                self.context.config.validate.auto_validate = auto_validate
+                self.validate.finish()
+                self.cycle(3)
+                self.assertEqual(S.DEFAULT, self.state())
+                self.assertEqual({self.F, self.G}, self.files(self.staging))
+
+                self.queue("Top/n")
+                self.write("Top/n")
+                self.jobs = []
+                self.cycle(4)
+                self.validate.finish()
+                self.cycle(3)
+                self.assertEqual(S.VALIDATED if auto_validate else S.DOWNLOADED, self.state())
+                self.assert_all_moved()
+
+    def test_nested_download_does_not_wait_for_a_root_stopped_partway(self):
+        """Queueing the root again ends the wait: it may never be finished"""
+        self._root_waiting_behind_another_check()
+        self.queue("Top")
+        self.stop(self.G)
+        self.cycle(2)
+        self.assertEqual({self.F, "Other"}, self.files(self.local))
+        self.assertEqual({self.G}, self.files(self.staging))
+
+    def test_waiting_root_is_not_moved_while_a_job_inside_it_runs(self):
+        """Its files are complete, so it reads Downloaded with the job still listed"""
+        for status_known in (True, False):
+            with self.subTest(status_known=status_known):
+                self.setUp()
+                self._root_waiting_behind_another_check()
+                self.queue("Top/Sub")
+                self.context.config.validate.auto_validate = False
+                self.jobs = ["Top/Sub"] if status_known else None
+                self.cycle(3)
+                self.assertEqual(S.DOWNLOADED, self.state())
+                self.assertEqual({self.F, self.G}, self.files(self.staging))
+                self.jobs = []
+                self.cycle(3)
+                self.assert_all_moved()
+
+    def test_root_waiting_behind_another_check_moves_whole_whatever_its_extraction_does(self):
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                self.setUp()
+                self.context.config.autoqueue.auto_extract = True
+                self.remote.append("Top/a.rar")
+                self.write("Top/a.rar")
+                self._root_waiting_behind_another_check()
+                result = (ExtractFailedResult if failed else ExtractCompletedResult)(datetime.now(), "Top", True, PAIR)
+                results = self.extract.pop_failed if failed else self.extract.pop_completed
+                results.return_value = [result]
+                self.cycle()
+                results.return_value = []
+                self.cycle(2)
+                self.validate.finish()
+                self.cycle(3)
+                self.assertEqual(["Top"], [request.name for request in self.validate.requests])
+                self.validate.finish()
+                self.cycle(3)
+                self.assertEqual(S.VALIDATED, self.state())
+                self.assert_all_moved()
+
+    def test_waiting_root_that_is_not_extracted_moves_when_auto_validate_is_turned_off(self):
+        """AutoQueue asked for no extraction while it waited: patterns_only with no match"""
+        self.context.config.autoqueue.auto_extract = True
+        self.remote.append("Top/a.rar")
+        self.write("Top/a.rar")
+        self._root_waiting_behind_another_check()
+        self.context.config.validate.auto_validate = False
+        self.cycle(3)
+        self.assert_all_moved()
+
+    def test_root_finished_after_auto_validate_is_turned_off_waits_for_its_extraction(self):
+        """It waited for a check before it gained n, but n makes a new extraction due"""
+        self.context.config.autoqueue.auto_extract = True
+        self.remote.append("Top/a.rar")
+        self.write("Top/a.rar")
+        self._root_waiting_behind_another_check()
+        self.remote.append("Top/n")
+        self.cycle(2)
+        self.context.config.validate.auto_validate = False
+        self.queue("Top/n")
+        self.write("Top/n")
+        self.jobs = []
+        self.cycle(4)
+        # The nested downloads move alone, as for any root left to an extraction
+        self.assertEqual({self.G, "Top/a.rar"}, self.files(self.staging))
+
     def test_root_waiting_for_an_extraction_does_not_hold_its_nested_download(self):
         """AutoQueue may never request it: patterns_only with no match."""
         self.remote = [self.F, self.G, "Top/a.rar"]
@@ -722,14 +869,17 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
             self.jobs = []
             self.validate.die()
 
-        for request in (by_command, by_a_new_file):
+        # A lost check moves the root like a failed one; asked for again first, it isn't lost
+        for request, checked_in in ((by_command, "staging"), (by_a_new_file, "local")):
             with self.subTest(request=request.__name__):
                 self.setUp()
                 self._validating_root()
                 request()
                 self.cycle(3)
                 self.assertEqual(1, len(self.validate.requests))
-                self.assertEqual(set(), self.files(self.local))
+                directory = getattr(self, checked_in)
+                self.assertEqual(directory, self.validate.requests[0].local_path)
+                self.assertEqual(set(self.remote), self.files(directory))
                 self.validate.finish()
                 self.cycle(3)
                 self.assertEqual(S.VALIDATED, self.state())

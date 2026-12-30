@@ -2,6 +2,7 @@ import logging
 import threading
 import time
 import unittest
+from itertools import pairwise
 from unittest.mock import MagicMock, patch
 
 from controller.notifier import WebhookNotifier
@@ -258,6 +259,40 @@ class TestWebhookNotifierDispatch(unittest.TestCase):
             self._trigger(notifier)
             notifier.shutdown(timeout=1)
             mock.assert_not_called()
+
+
+class TestWebhookNotifierValidationErrors(unittest.TestCase):
+    """A check that ends in an error puts the file back in the state it had, on every retry"""
+
+    def _events(self, *states: ModelFile.State) -> list[str]:
+        config = MagicMock()
+        config.notifications.discord_webhook_url = config.notifications.telegram_bot_token = ""
+        notifier = WebhookNotifier(config, logging.getLogger("test_notifier"))
+        files = [ModelFile("a.rar", False) for _ in states]
+        for file, state in zip(files, states, strict=True):
+            file.state = state
+        with patch.object(notifier, "_fire_webhook") as fire:
+            for old, new in pairwise(files):
+                notifier.file_updated(old, new)
+        notifier.shutdown(timeout=1)
+        return [call[0][0] for call in fire.call_args_list]
+
+    def test_errors_do_not_repeat_the_download_event(self):
+        S = ModelFile.State
+        errors = [S.VALIDATING, S.DOWNLOADED] * 3
+        self.assertEqual([], self._events(S.DOWNLOADED, *errors))
+        self.assertEqual(["download_complete"], self._events(S.QUEUED, S.DOWNLOADED, *errors))
+
+    def test_extraction_that_ended_during_the_check_is_reported_once(self):
+        S = ModelFile.State
+        for state, event in ((S.EXTRACTED, "extraction_complete"), (S.EXTRACT_FAILED, "extraction_failed")):
+            with self.subTest(state=state):
+                errors = [S.VALIDATING, state] * 3
+                self.assertEqual([event], self._events(S.EXTRACTING, *errors))
+                self.assertEqual([event], self._events(S.EXTRACTING, state, *errors))
+                # Extracted too fast for Extracting to show
+                self.assertEqual(["download_complete", event], self._events(S.QUEUED, S.DOWNLOADED, *errors))
+                self.assertEqual([], self._events(state, *errors))
 
 
 class TestWebhookNotifierDownloadStart(unittest.TestCase):

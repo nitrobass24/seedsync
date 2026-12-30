@@ -932,6 +932,7 @@ class TestDeferredPostDownload(unittest.TestCase):
         pc.local_path = "/local"
         pc.effective_local_path = "/staging"
         pc.deferred_post_download = set()
+        pc.pending_completion = set()
         context = MagicMock()
         context.args.umask = None
         context.config.validate.enabled = validate
@@ -942,7 +943,9 @@ class TestDeferredPostDownload(unittest.TestCase):
         pipeline = MagicMock()
         pipeline.find_overlapping_move.return_value = overlapping_move
         pipeline.pending_validation_keys = set()
+        pipeline.moved_file_keys = set()
         registry = MagicMock()
+        registry.get_all_files.return_value = [self._downloaded()]
         validate_process = MagicMock()
         updater = ModelUpdater(
             pair_contexts=[pc],
@@ -961,7 +964,8 @@ class TestDeferredPostDownload(unittest.TestCase):
     def _downloaded(name="Show"):
         f = ModelFile(name, True)
         f.state = ModelFile.State.DOWNLOADED
-        f.remote_size = 30
+        f.remote_size = f.local_size = 30
+        f.pair_id = "pair-1"
         return f
 
     def _diff(self, f):
@@ -971,6 +975,7 @@ class TestDeferredPostDownload(unittest.TestCase):
         updater, pc, pipeline, _registry, validate_process = self._make("Show/Season 1", validate=True)
 
         updater._handle_downloaded_file(self._diff(self._downloaded()), pc)
+        updater._auto_validator.request_due()
 
         validate_process.validate.assert_not_called()
         pipeline.spawn_move_process.assert_not_called()
@@ -1009,24 +1014,6 @@ class TestDeferredPostDownload(unittest.TestCase):
 
         pipeline.spawn_move_process.assert_not_called()
         self.assertEqual(set(), pc.deferred_post_download)
-
-    def test_auto_validate_checks_staging_when_the_root_is_there(self):
-        updater, pc, _pipeline, _registry, validate_process = self._make(None, validate=True)
-
-        with patch("controller.model_updater.os.path.exists", side_effect=lambda p: p == "/staging/Show"):
-            updater._handle_downloaded_file(self._diff(self._downloaded()), pc)
-
-        self.assertEqual("/staging", validate_process.validate.call_args[0][0].local_path)
-
-    def test_auto_validate_checks_local_path_once_the_root_left_staging(self):
-        """A root completed by nested downloads that were already moved is all
-        in local_path; staging no longer holds it."""
-        updater, pc, _pipeline, _registry, validate_process = self._make(None, validate=True)
-
-        with patch("controller.model_updater.os.path.exists", return_value=False):
-            updater._handle_downloaded_file(self._diff(self._downloaded()), pc)
-
-        self.assertEqual("/local", validate_process.validate.call_args[0][0].local_path)
 
 
 class TestFinishedValidationIsNotRepeated(unittest.TestCase):

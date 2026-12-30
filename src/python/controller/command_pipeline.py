@@ -29,6 +29,7 @@ from .move import MoveProcess, prune_empty_staging_parents
 from .pair_context import PairContext
 from .persist_keys import persist_key, strip_persist_key
 from .validate import ValidateProcess, ValidateRequest
+from .validation_retries import ValidationRetries
 from .worker_supervisor import WorkerSupervisor
 
 
@@ -144,6 +145,7 @@ class CommandPipeline:
         self.pending_validation_keys: set[str] = set()
         # Of those, the ones a dead validate worker took with it
         self._lost_validation_keys: set[str] = set()
+        self.validation_retries = ValidationRetries()
 
         # Worker ids already reported as dead, so a permanently-dead extract/
         # validate worker is surfaced once at ERROR rather than every cycle.
@@ -289,6 +291,7 @@ class CommandPipeline:
             for names in outdated:
                 names.discard(root_key)
             self.sync_persist_callback()
+        self.validation_retries.queued(root_key)
         # The new job may change them, so they are no longer known to be complete
         queued = command.filename + "/"
         pc.nested_moving_with_root = {
@@ -733,6 +736,7 @@ class CommandPipeline:
         self._persist.validated_file_names.discard(pkey)
         self._persist.corrupt_file_names.discard(pkey)
         self.sync_persist_callback()
+        self.validation_retries.reset(pkey)
         req = ValidateRequest(
             name=file.name,
             is_dir=file.is_dir,
@@ -875,6 +879,10 @@ class CommandPipeline:
         self._extract_process.recreate_if_dead()
         if self._validate_process.recreate_if_dead():
             self._lost_validation_keys.update(self.pending_validation_keys)
+            # The new worker reports nothing until it gets a request, so the row the
+            # dead one was checking would stay Validating
+            for pc in self._pair_contexts:
+                pc.model_builder.set_validate_statuses([])
 
     def __report_if_worker_dead(
         self, worker: WorkerSupervisor[ExtractProcess] | WorkerSupervisor[ValidateProcess], feature: str
@@ -913,9 +921,9 @@ class CommandPipeline:
     def release_lost_validations(self) -> None:
         """Stop waiting for results that died with the validate worker, and move
         those files as after any other validation error. Called once the results
-        it did deliver are applied. One being downloaded again stays: its next
-        Downloaded diff starts it afresh. While lftp's status is unknown, so is
-        that: the file is kept for the next cycle."""
+        it did deliver are applied. One being downloaded again stays in staging.
+        While lftp's status is unknown, so is that: the file is kept for the next
+        cycle. AutoValidator requests the released ones again, after their move."""
         undecided: set[str] = set()
         for key in self._lost_validation_keys & self.pending_validation_keys:
             for pc in self._pair_contexts:
@@ -926,7 +934,9 @@ class CommandPipeline:
                     elif name not in pc.lftp_job_names:
                         self.spawn_deferred_move(pc.pair_id, name)
                     break
-        self.pending_validation_keys -= self._lost_validation_keys - undecided
+            if key not in undecided:
+                self.pending_validation_keys.discard(key)
+                self.validation_retries.worker_died(key)
         self._lost_validation_keys = undecided
 
     def spawn_deferred_move(self, pair_id: str | None, file_name: str):
