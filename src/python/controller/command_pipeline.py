@@ -24,6 +24,7 @@ from model import ModelError, ModelFile, is_nested_name
 from .commands import MAX_CONCURRENT_COMMAND_PROCESSES, Command, CommandProcessWrapper
 from .controller_persist import ControllerPersist
 from .delete import CleanupLocalProcess, DeleteLocalProcess, DeleteRemoteProcess
+from .delete.delete_process import is_contained
 from .exclude_patterns import parse_exclude_patterns
 from .extract import ExtractProcess, ExtractRequest
 from .model_registry import ModelRegistry
@@ -779,6 +780,11 @@ class CommandPipeline:
             _notify_failure(command, f"No local-only content found in '{command.filename}'")
             return False
         cleanup_path, staged_nested_path = self._local_copy_dirs(command.filename, pc)
+        # CleanupLocalProcess refuses this too, but only once the user was told it started
+        for root in (cleanup_path, staged_nested_path):
+            if root is not None and not is_contained(root, os.path.join(root, command.filename)):
+                _notify_failure(command, f"Cannot clean up '{command.filename}': it is outside the download folder")
+                return False
         process = CleanupLocalProcess(
             local_path=cleanup_path,
             file_name=command.filename,

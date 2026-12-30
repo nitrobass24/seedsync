@@ -65,7 +65,7 @@ Cleanup Local decides what is "local-only" by comparing against the seedbox list
 
 In those cases the button is disabled. Deletions are double-click confirmed, like the delete buttons.
 
-A folder that is a symlink to somewhere outside the download folder is refused, as it already is for Delete Local: nothing is removed and an error is logged.
+Cleanup Local refuses a folder that is, or sits below, a symlink to somewhere outside the download folder: nothing is removed and an error message is shown.
 
 ### Nested folder navigation
 

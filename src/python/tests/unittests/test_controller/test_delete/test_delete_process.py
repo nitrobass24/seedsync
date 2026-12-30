@@ -352,11 +352,16 @@ class TestCleanupLocalProcess(unittest.TestCase):
 
         self._assert_folder_blocked("linked")
 
-    def test_nested_folder_below_symlink_outside_root_is_blocked(self):
+    def test_nested_symlinked_folder_outside_root_is_blocked(self):
         os.makedirs(os.path.join(self.base, "Top"))
         os.symlink(self.outside, os.path.join(self.base, "Top", "Extras"))
 
         self._assert_folder_blocked(os.path.join("Top", "Extras"))
+
+    def test_folder_below_symlink_outside_root_is_blocked(self):
+        os.symlink(os.path.dirname(self.outside), os.path.join(self.base, "linked"))
+
+        self._assert_folder_blocked(os.path.join("linked", "outside"))
 
     def test_dotdot_file_name_is_blocked(self):
         self._assert_folder_blocked(os.path.join("..", "outside"))
@@ -372,6 +377,16 @@ class TestCleanupLocalProcess(unittest.TestCase):
         self._assert_folder_blocked("myfolder", self.staging)
 
         self.assertTrue(os.path.exists(local))
+
+    def test_folder_missing_from_one_base_still_cleans(self):
+        for present, missing in ((self.base, self.staging), (self.staging, self.base)):
+            with self.subTest(present=os.path.basename(present)):
+                shutil.rmtree(os.path.join(missing, "myfolder"), ignore_errors=True)
+                stray = self._write(os.path.join(present, "myfolder", "stray.txt"))
+
+                self._run_split(["stray.txt"])
+
+                self.assertFalse(os.path.exists(stray))
 
     def test_symlinked_root_still_cleans(self):
         stray = self._write(os.path.join(self.folder, "stray.txt"))

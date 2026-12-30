@@ -7,7 +7,7 @@ from common import AppOneShotProcess, Constants, escape_remote_path_double, esca
 from ssh import Sshcp
 
 
-def _is_contained(base_path: str, target_path: str) -> bool:
+def is_contained(base_path: str, target_path: str) -> bool:
     """Return True if the resolved target_path is strictly inside resolved base_path."""
     real_base = os.path.realpath(base_path)
     real_target = os.path.realpath(target_path)
@@ -74,7 +74,7 @@ class DeleteLocalProcess(AppOneShotProcess):
 
     def __delete_under(self, local_path: str) -> None:
         file_path = os.path.join(local_path, self.__file_name)
-        if not _is_contained(local_path, file_path):
+        if not is_contained(local_path, file_path):
             self.logger.error(f"Path traversal blocked: {file_path} escapes {local_path}")
             return
         self.logger.debug(f"Deleting local file {self.__file_name}")
@@ -86,7 +86,7 @@ class DeleteLocalProcess(AppOneShotProcess):
             shutil.rmtree(file_path)
             deleted = True
         for path in _lftp_partial_files(file_path):
-            if _is_contained(local_path, path):
+            if is_contained(local_path, path):
                 os.remove(path)
                 deleted = True
         if not deleted:
@@ -122,7 +122,7 @@ class CleanupLocalProcess(AppOneShotProcess):
 
     def run_once(self):
         for local_path, base_path in zip(self.__local_paths, self.__base_paths, strict=True):
-            if not _is_contained(local_path, base_path):
+            if not is_contained(local_path, base_path):
                 self.logger.error(f"Path traversal blocked: {base_path} escapes {local_path}")
                 raise RuntimeError(f"Failed to clean up {self.__file_name}: escapes {local_path}")
         self.logger.debug(f"Cleaning up local-only contents of {self.__file_name}")
