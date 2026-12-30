@@ -88,3 +88,7 @@ class ValidationRetries:
         """The check passed or found a mismatch: nothing is owed."""
         self._owed.pop(key, None)
         self._queued.discard(key)
+
+    def unsettled(self, key: str) -> None:
+        """The pass no longer counts: owed again, also if Extracted by now."""
+        self._owed.setdefault(key, _Owed())

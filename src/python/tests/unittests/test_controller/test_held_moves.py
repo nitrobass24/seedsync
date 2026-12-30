@@ -327,6 +327,67 @@ class TestHeldMoves(unittest.TestCase):
         self.assertEqual(2, self.validate_process.validate.call_count)
         self.assertEqual(self.local, self.validate_process.validate.call_args.args[0].local_path)
 
+    def _auto_delete_remote(self):
+        """What AutoQueue sends with auto-validate on"""
+        validated = ModelFile.State.VALIDATED
+        self.pipeline.queue(
+            Command(Command.Action.DELETE_REMOTE, "Show", "pair-1", auto=True, recheck=lambda f: f.state == validated)
+        )
+
+    @patch("controller.command_pipeline.DeleteRemoteProcess")
+    def test_root_held_by_a_local_delete_is_checked_again_after_its_move(self, delete_remote):
+        """The delete removes nothing, so the root stays complete. The pass that came
+        during it (or before, still unscanned) doesn't count, in staging or after the move."""
+        for recorded in (False, True):
+            with self.subTest(recorded=recorded):
+                self.setUp()
+                self._cycle()
+                with patch.object(_InlineDelete, "run_once"):
+                    self._command(Command.Action.DELETE_LOCAL, "Show/Sub")
+                    self._cycle(validating=True, scan=False)
+                self._cycle(validating=False, passed=True)
+                self.assertEqual({"Show"}, self.pc.held_moves)
+                if recorded:
+                    self.persist.validated_file_names.add(persist_key("pair-1", "Show"))
+                    self.updater.sync_persist_to_all_builders()
+                self._auto_delete_remote()
+                self._cycle(scan=False)
+                self._assert_still_staged()
+
+                self._finish()
+                self._cycle(scan=False)
+                self._assert_moved()
+                self._cycle()
+                self._finish()
+                self._cycle()
+                self._assert_state(ModelFile.State.DOWNLOADED)
+                self._cycle()
+                self.assertEqual(2, self.validate_process.validate.call_count)
+                self.assertEqual(self.local, self.validate_process.validate.call_args.args[0].local_path)
+                self.assertTrue(self.pipeline.command_queue.empty())
+                delete_remote.assert_not_called()
+
+                self._cycle(passed=True)
+                self._assert_state(ModelFile.State.VALIDATED)
+
+    @patch("controller.command_pipeline.DeleteRemoteProcess")
+    def test_remote_copy_of_a_partly_deleted_root_is_kept_after_its_held_move(self, delete_remote):
+        self._cycle()
+        self._command(Command.Action.DELETE_LOCAL, "Show/Sub")
+        self._cycle(validating=True, scan=False)
+        self._cycle(validating=False, passed=True, scan=False)
+        self._auto_delete_remote()
+        self._finish()
+        for _ in range(4):
+            self._cycle()
+            self._finish()
+
+        self._assert_moved()
+        self._assert_state(ModelFile.State.DEFAULT)
+        self.assertEqual(1, self.validate_process.validate.call_count)
+        self.assertTrue(self.pipeline.command_queue.empty())
+        delete_remote.assert_not_called()
+
     def test_holds_a_root_that_leaves_staging_because_its_validation_was_called_off(self):
         """That move has no diff or result behind it: it comes from pending_completion (#888)."""
         self.pc.lftp.status.return_value = None  # nothing is requested in such a cycle

@@ -21,7 +21,7 @@ from model import Model, ModelDiff, ModelError, ModelFile, is_nested_name
 from system import apply_umask_modes
 
 from .auto_validator import AutoValidator
-from .command_pipeline import CommandPipeline
+from .command_pipeline import CommandPipeline, is_local_copy_deleted
 from .controller_persist import ControllerPersist
 from .exclude_patterns import filter_excluded_files
 from .extract import ExtractCompletedResult, ExtractFailedResult, ExtractProcess, ExtractStatus, ExtractStatusResult
@@ -122,6 +122,7 @@ class ModelUpdater:
         # validation, so without its result the root would read Downloaded again and be
         # validated a second time, racing the remote delete a pass allows (#881).
         self._process_validation_results(latest_validated_results, latest_failed_validations)
+        self._forget_scanned_deletes()
 
         new_model = self._build_aggregate_model()
         model_diff = None if new_model is None else self._registry.apply_diff(new_model)
@@ -227,7 +228,10 @@ class ModelUpdater:
             self._handle_pending_completion(diff.new_file, pc)
 
     def _handle_requeued_file(self, diff: ModelDiff, pc: PairContext | None) -> None:
-        """Clear persist state when a file goes back to QUEUED/DOWNLOADING."""
+        """Clear persist state when a file goes back to QUEUED/DOWNLOADING.
+
+        Corrupt stays when no automatic check will replace it: the file would end
+        up Downloaded, and its remote copy be deleted, with nothing re-checked."""
         if diff.new_file is not None and diff.new_file.state in (
             ModelFile.State.QUEUED,
             ModelFile.State.DOWNLOADING,
@@ -237,17 +241,25 @@ class ModelUpdater:
             if pc is not None:
                 pc.held_moves.discard(diff.new_file.name)
             for names in self._persist.all_sets().values():
-                names.discard(pkey)
+                if names is not self._persist.corrupt_file_names or self._pipeline.auto_validate_enabled:
+                    names.discard(pkey)
             self._move_retry_counts.pop(pkey, None)
             self.sync_persist_to_all_builders()
 
-    @staticmethod
-    def _is_newly_downloaded(diff: ModelDiff) -> bool:
+    def _finished_states(self) -> set[ModelFile.State]:
+        """The states a download that ended shows. Corrupt is where a re-queued Corrupt
+        file ends up with auto-validate off (see _handle_requeued_file)."""
+        if self._pipeline.auto_validate_enabled:
+            return {ModelFile.State.DOWNLOADED}
+        return {ModelFile.State.DOWNLOADED, ModelFile.State.CORRUPT}
+
+    def _is_newly_downloaded(self, diff: ModelDiff) -> bool:
         """True if the diff's row turned Downloaded, or was added as Downloaded."""
+        finished = self._finished_states()
         return (
             diff.new_file is not None
-            and diff.new_file.state == ModelFile.State.DOWNLOADED
-            and (diff.old_file is None or diff.old_file.state != ModelFile.State.DOWNLOADED)
+            and diff.new_file.state in finished
+            and (diff.old_file is None or diff.old_file.state not in finished)
         )
 
     def _handle_downloaded_file(self, diff: ModelDiff, pc: PairContext | None) -> None:
@@ -286,6 +298,7 @@ class ModelUpdater:
         return (
             bool(self._context.config.autoqueue.auto_extract)
             and file.is_extractable
+            and file.state != ModelFile.State.CORRUPT
             and not self._pipeline.validation_retries.has_waited(persist_key(file.pair_id, file.name))
         )
 
@@ -319,7 +332,7 @@ class ModelUpdater:
                 if pkey in self._pipeline.moved_file_keys or pkey in self._pipeline.pending_validation_keys:
                     continue
                 # Otherwise its state moved on; a later Downloaded diff starts it afresh
-                if file.state == ModelFile.State.DOWNLOADED:
+                if file.state in self._finished_states():
                     self._start_post_download(file, pc)
 
     def _resume_held_moves(self) -> None:
@@ -389,6 +402,8 @@ class ModelUpdater:
         """Track pending_completion state for a file's new model row."""
         if file is None or pc is None or file.name not in pc.pending_completion:
             return
+        if file.name in pc.deferred_post_download:
+            return  # held for a nested move; _resume_deferred_post_downloads moves it
         if not pc.active_scan_received:
             # A download left in staging by a previous session has no local
             # size until the active scanner's first scan, which the first
@@ -512,9 +527,14 @@ class ModelUpdater:
         """Process validation completions and failures."""
         # Process validation completions -- mark as validated
         for result in latest_validated_results:
-            self._logger.info(f"Validation passed for '{result.name}'")
             pkey = persist_key(result.pair_id, result.name)
             self._pipeline.pending_validation_keys.discard(pkey)
+            pc = self._pipeline.find_pair_by_id(result.pair_id)
+            if pc is not None and is_local_copy_deleted(result.name, pc):
+                # What is left may be another copy, even one known to be Corrupt
+                self._logger.info(f"Ignoring the passed validation of '{result.name}': its local copy was deleted")
+                continue
+            self._logger.info(f"Validation passed for '{result.name}'")
             self._pipeline.validation_retries.settled(pkey)
             self._persist.validated_file_names.add(pkey)
             self._persist.corrupt_file_names.discard(pkey)
@@ -687,8 +707,10 @@ class ModelUpdater:
             pc.model_builder.set_remote_files(remote_files)
         if latest_local_scan is not None and not latest_local_scan.failed:
             pc.model_builder.set_local_files(latest_local_scan.files)
+            pc.local_scan_began = latest_local_scan.timestamp
         if latest_active_scan is not None:
             pc.model_builder.set_active_files(latest_active_scan.files)
+            pc.active_scan_began = latest_active_scan.timestamp
             for name, ended in list(pc.jobs_ended_since_scan.items()):
                 if ended <= latest_active_scan.timestamp:
                     del pc.jobs_ended_since_scan[name]
@@ -702,6 +724,28 @@ class ModelUpdater:
         if latest_validate_statuses is not None:
             pair_validate_statuses = [s for s in latest_validate_statuses.statuses if s.pair_id == pc.pair_id]
             pc.model_builder.set_validate_statuses(pair_validate_statuses)
+
+    def _forget_scanned_deletes(self) -> None:
+        """Forget each Delete Local whose effect is in this cycle's scans. A pass from
+        before it doesn't vouch for what is left, such as an older copy in local_path
+        after a delete from staging. Not while a check of the root runs: its pass
+        wouldn't either (see _process_validation_results)."""
+        for pc in self._pair_contexts:
+            for name, (ended, touched_staging) in list(pc.deleted_since_scan.items()):
+                root = name.split("/", 1)[0]
+                key = persist_key(pc.pair_id, root)
+                if (
+                    ended <= pc.local_scan_began
+                    and (ended <= pc.active_scan_began or not touched_staging)
+                    and key not in self._pipeline.pending_validation_keys
+                    and not self._pipeline.has_active_command(root)  # another Delete Local of it
+                ):
+                    del pc.deleted_since_scan[name]
+                    self._persist.validated_until_restart.discard(key)
+                    if key in self._persist.validated_file_names:
+                        self._persist.validated_file_names.discard(key)
+                        self._pipeline.validation_retries.unsettled(key)
+                        self.sync_persist_to_all_builders()
 
     def _detect_lftp_completions(self, pc: PairContext, lftp_statuses: list[LftpJobStatus] | None) -> None:
         """Detect LFTP download completions and update persist/pending state."""
@@ -824,9 +868,12 @@ class ModelUpdater:
         return was_staged and self._is_waiting_for_validation(root, pc) and self._will_leave_staging(root, pc)
 
     def _is_waiting_for_validation(self, root: str, pc: PairContext) -> bool:
-        """True if AutoValidator owes `root` a request it hasn't sent."""
+        """True if AutoValidator owes `root` a request it hasn't sent. It sends none for
+        a Corrupt root, also when a manual check of one ended in an error."""
+        key = persist_key(pc.pair_id, root)
         return (
-            self._pipeline.validation_retries.is_owed(persist_key(pc.pair_id, root))
+            self._pipeline.validation_retries.is_owed(key)
+            and key not in self._persist.corrupt_file_names
             and root not in pc.deferred_post_download
         )
 
@@ -837,7 +884,7 @@ class ModelUpdater:
         except ModelError:
             return False
         will_validate = self._auto_validator.will_validate(file)
-        if file.state == ModelFile.State.DOWNLOADED:
+        if file.state in self._finished_states():
             return will_validate or not self._will_auto_extract(file)
         # The remote gained a file while the root waited: it moves once that is downloaded.
         # Not a root queued again and stopped, which may stay partial: that empties the set.
