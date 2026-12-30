@@ -776,6 +776,54 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
                 self.assertEqual({self.F}, self.files(self.staging))
                 self.assertEqual({self.G}, self.files(self.local))
 
+    def test_nested_download_goes_with_a_root_whose_move_waits_for_a_local_delete(self):
+        """Neither moved on its own while the root is held nor left behind by the
+        root's move, whether the delete is beside it or inside it, and runs since
+        the root turned Downloaded or since its check."""
+        for deleted in (self.G, "Top/Sub/h"):
+            for validate in (False, True):
+                with self.subTest(deleted=deleted, validate=validate):
+                    self._delete_while_the_root_leaves_staging(deleted, validate)
+
+    def _delete_while_the_root_leaves_staging(self, deleted, validate):
+        self.setUp()
+        self.remote.append("Top/Sub/h")
+        if validate:
+            self.auto_validate()
+        self.stopped_root_with_running_nested("Top/Sub")
+        self.write("Top/Sub/h")
+        before = self.scan_staging()
+        self.finish_nested()
+        self.cycle(staging_scan=before)
+        if validate:
+            self.cycle()
+            self.assertEqual(1, len(self.validate.requests))
+
+        moves = []
+
+        def start(process):
+            moves.append(process.file_name)
+            process.run_once()
+
+        delete_running = [True]
+        with (
+            patch.object(_InlineMoveProcess, "start", start),
+            patch.object(_InlineDeleteLocalProcess, "is_alive", lambda _process: bool(delete_running)),
+        ):
+            self.command(Action.DELETE_LOCAL, deleted)
+            self.validate.finish("ssh error")
+            self.cycle(4)
+            self.assertEqual([], moves)
+            self.assertEqual({"Top"}, self.pc.held_moves)
+            self.assertEqual({"Top/Sub"}, self.pc.nested_moving_with_root)
+
+            delete_running.clear()
+            self.cycle(4)
+            self.assertEqual(["Top"], moves)
+            self.remote.remove(deleted)
+            self.assert_all_moved()
+            self.assertEqual(set(), self.pc.held_moves)
+
     def test_validation_wins_over_extraction(self):
         """With both on, the check's result moves the root whatever the extraction does."""
         self.remote = [self.F, self.G, "Top/a.rar"]
@@ -1087,10 +1135,10 @@ class TestEmptyStagingDirs(_StagingHarness):
             self.write(name)
         self.stop()
         self.assertEqual([self.staging], [request.local_path for request in self.validate.requests])
+        # Keeps the root's move from taking the copy in staging along
+        self.pipeline.moved_file_keys.add(persist_key(PAIR, "Top"))
         self.validate.finish()
-        move_running = {"start": MagicMock(), "is_alive": MagicMock(return_value=True)}
-        with patch.multiple(_InlineMoveProcess, **move_running):
-            self.cycle()
+        self.cycle()
         self.assertEqual(S.VALIDATED, self.state())
         self.pipeline.queue(Command(Action.DELETE_LOCAL, "Top", PAIR))
         self.pipeline.step()

@@ -154,6 +154,7 @@ class ModelUpdater:
         self._pipeline.release_lost_validations()
         self._retry_failed_moves()
         self._resume_deferred_post_downloads()
+        self._resume_held_moves()
         # Last: roots held above are known, and rows are this cycle's
         self._auto_validator.request_due()
         self._update_controller_status()
@@ -222,11 +223,11 @@ class ModelUpdater:
             assert diff_file is not None
             pc = self._pipeline.get_pair_context_for_file(diff_file)
 
-            self._handle_requeued_file(diff)
+            self._handle_requeued_file(diff, pc)
             self._handle_downloaded_file(diff, pc)
             self._handle_pending_completion(diff.new_file, pc)
 
-    def _handle_requeued_file(self, diff: ModelDiff) -> None:
+    def _handle_requeued_file(self, diff: ModelDiff, pc: PairContext | None) -> None:
         """Clear persist state when a file goes back to QUEUED/DOWNLOADING.
 
         Corrupt stays when no automatic check will replace it: the file would end
@@ -237,6 +238,8 @@ class ModelUpdater:
         ):
             pkey = persist_key(diff.new_file.pair_id, diff.new_file.name)
             self._pipeline.moved_file_keys.discard(pkey)
+            if pc is not None:
+                pc.held_moves.discard(diff.new_file.name)
             for names in self._persist.all_sets().values():
                 if names is not self._persist.corrupt_file_names or self._pipeline.auto_validate_enabled:
                     names.discard(pkey)
@@ -313,6 +316,8 @@ class ModelUpdater:
         no longer come (auto-validate turned off, or the remote copy gone)."""
         for pc in self._pair_contexts:
             for name in pc.deferred_post_download | pc.pending_completion:
+                if name in pc.held_moves:
+                    continue  # past that step: _resume_held_moves starts its move
                 if self._pipeline.find_overlapping_move(name, pc) is not None:
                     continue
                 # A job inside the root still writes there, though the root can read Downloaded
@@ -329,6 +334,32 @@ class ModelUpdater:
                 # Otherwise its state moved on; a later Downloaded diff starts it afresh
                 if file.state in self._finished_states():
                     self._start_post_download(file, pc)
+
+    def _resume_held_moves(self) -> None:
+        """Start each move held behind a local delete or cleanup that is done.
+
+        The move was already due when it was held, so the row's state doesn't
+        matter: a partial delete can leave the root incomplete."""
+        for pc in self._pair_contexts:
+            for name in list(pc.held_moves):
+                if (
+                    # Queued again, or a job inside it still writes there
+                    pc.lftp_job_names is None
+                    or any((job + "/").startswith(name + "/") for job in pc.lftp_job_names)
+                    or self._pipeline.local_delete_overlaps(name, pc)
+                    or self._pipeline.find_overlapping_move(name, pc) is not None
+                    or name in pc.active_extracting_file_names
+                    # Validation ending starts the move
+                    or persist_key(pc.pair_id, name) in self._pipeline.pending_validation_keys
+                ):
+                    continue
+                self._pipeline.spawn_move_process(name, pc)
+                try:
+                    file = self._registry.get_file(name, pair_id=pc.pair_id)
+                except ModelError:
+                    continue
+                # The move may bring no diff to drop the pending name on
+                self._handle_pending_completion(file, pc)
 
     def _recheck_pending_completion(self, pc: PairContext) -> None:
         """Re-check each pending name once the first active scan is in the model,
@@ -394,6 +425,9 @@ class ModelUpdater:
                 # Done with extract/validate but never moved: a restart cut its
                 # move short. In-session, that move is already spawned by now.
                 self._pipeline.spawn_move_process(file.name, pc)
+            if file.name in pc.held_moves:
+                # The active scan must keep seeing it in staging
+                return
             # One whose extraction failed still moves if it is waiting for a validation;
             # dropped, it would no longer be scanned and never get either
             if move_key in self._pipeline.moved_file_keys or (
@@ -564,6 +598,8 @@ class ModelUpdater:
             # this pair (changed) or this is the default pair.
             if bare_name == fail_key and pc.pair_id is not None:
                 continue
+            if self._pipeline.local_delete_overlaps(bare_name, pc):
+                return  # still failed, so tried again next cycle
             if self._pipeline.spawn_move_process(bare_name, pc):
                 self._move_retry_counts[fail_key] = self._move_retry_counts.get(fail_key, 0) + 1
                 self._logger.info(
@@ -762,9 +798,10 @@ class ModelUpdater:
         The job ending doesn't mean it finished (a Stop ends it too), and the
         scan showing its last bytes can trail the job, so a name stays pending
         until the model has it complete: a stopped partial until it is queued
-        again or deleted. It also waits out a move that overlaps it. Runs after
-        this cycle's scans are in the registry: a row from the cycle before can
-        look complete against a remote size that has since grown.
+        again or deleted. It also waits out a move, local delete or cleanup that
+        overlaps it. Runs after this cycle's scans are in the registry: a row
+        from the cycle before can look complete against a remote size that has
+        since grown.
 
         One whose root is about to move whole is left for that move instead:
         taken out first, it would leave the root incomplete in staging, never to
@@ -793,9 +830,12 @@ class ModelUpdater:
             if self._root_move_due(name.split("/", 1)[0], pc, turned_downloaded):
                 pc.nested_moving_with_root.add(name)
                 self._persist.staged_nested_file_names.discard(persist_key(pc.pair_id, name))
-            elif not any(name.startswith(job + "/") for job in pc.jobs_ended_since_scan):
-                # (else the folder's job just ended: wait for the scan that shows
-                # whether it finished, and so whether its own move is due)
+            elif not self._pipeline.local_delete_overlaps(name, pc) and not any(
+                name.startswith(job + "/") for job in pc.jobs_ended_since_scan
+            ):
+                # (else a delete or cleanup is running on it, or the folder's job
+                # just ended: wait for the scan that shows whether it finished,
+                # and so whether its own move is due)
                 pc.pending_nested_moves.discard(name)
                 pc.nested_moving_with_root.discard(name)
                 self._pipeline.spawn_move_process(name, pc)
@@ -803,12 +843,15 @@ class ModelUpdater:
     def _root_move_due(self, root: str, pc: PairContext, turned_downloaded: Collection[str]) -> bool:
         """True only if a move of `root` out of staging is certain to be spawned:
         when its validation ends (however it ends), requested already or still
-        waiting for its turn, by the failed-move retry, or by this cycle's
-        Downloaded diff. Not when that diff leaves the move to an extraction,
-        which may never be requested or may fail."""
+        waiting for its turn, when the local delete or cleanup holding it ends, by
+        the failed-move retry, or by this cycle's Downloaded diff. Not when that
+        diff leaves the move to an extraction, which may never be requested or may
+        fail."""
         key = persist_key(pc.pair_id, root)
         if key in self._pipeline.moved_file_keys:
             return False
+        if root in pc.held_moves:
+            return True
         # Not when the check is of a copy already in local_path. A root extracted
         # meanwhile is no longer scanned; what already waits for it shows it was staged
         is_staged = pc.model_builder.has_active_root(root)

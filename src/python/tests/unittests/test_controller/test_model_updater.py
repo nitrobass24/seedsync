@@ -1,10 +1,16 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
+import os
+import shutil
+import tempfile
 import unittest
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from common import Config, Status
+from controller.command_pipeline import CommandPipeline
+from controller.commands import Command
 from controller.controller_persist import ControllerPersist
 from controller.model_builder import ModelBuilder
 from controller.model_registry import ModelRegistry
@@ -340,6 +346,7 @@ class TestSpawnNestedMoves(unittest.TestCase):
         updater, pipeline, _registry = self._make_updater([pc], self._make_persist())
         pipeline.in_staging.return_value = in_staging
         pipeline.find_overlapping_move.return_value = overlapping_move
+        pipeline.local_delete_overlaps.return_value = False
         pipeline.staged_nested_complete.return_value = complete
         return updater, pipeline, pc
 
@@ -566,6 +573,7 @@ class TestRetryFailedMoves(unittest.TestCase):
         pipeline = MagicMock()
         # moved_file_keys is a real set so the "already moving" check is realistic
         pipeline.moved_file_keys = set()
+        pipeline.local_delete_overlaps.return_value = False
         registry = MagicMock()
         extract_process = MagicMock()
         validate_process = MagicMock()
@@ -942,6 +950,7 @@ class TestDeferredPostDownload(unittest.TestCase):
         context.config.autoqueue.auto_extract = False
         pipeline = MagicMock()
         pipeline.find_overlapping_move.return_value = overlapping_move
+        pipeline.local_delete_overlaps.return_value = False
         pipeline.pending_validation_keys = set()
         pipeline.moved_file_keys = set()
         registry = MagicMock()
@@ -1353,6 +1362,7 @@ class TestRestoredDownloadIsMoved(unittest.TestCase):
         self.pipeline.moved_file_keys = set()
         self.pipeline.pending_validation_keys = set()
         self.pipeline.find_overlapping_move.return_value = None
+        self.pipeline.local_delete_overlaps.return_value = False
         self.pipeline.get_pair_context_for_file.return_value = self.pc
 
         context = MagicMock()
@@ -1450,6 +1460,236 @@ class TestRestoredDownloadIsMoved(unittest.TestCase):
         self.assertEqual({"f.bin": 10, "g.bin": 5}, {c.name: c.local_size for c in row.get_children()})
         self.pipeline.spawn_move_process.assert_called_once_with("Show/f.bin", self.pc)
         self.assertEqual({"Show"}, self.pc.pending_completion)
+
+
+class TestMovesWaitForLocalDeletes(unittest.TestCase):
+    """A staging move must not start while a Delete Local or Cleanup Local runs
+    on an overlapping name, and must start once that is done. Real pipeline,
+    updater, persist and staging dir; only the child processes are fakes."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        for name in ("MoveProcess", "DeleteLocalProcess", "CleanupLocalProcess", "DeleteRemoteProcess"):
+            patcher = patch(f"controller.command_pipeline.{name}")
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+        self.pc = self._pair("pair-1")
+        self.other_pc = self._pair("pair-2")
+        for pc in (self.pc, self.other_pc):
+            os.makedirs(os.path.join(pc.effective_local_path, "Show", "Sub"))
+
+        context = MagicMock()
+        context.args.umask = None
+        context.config.validate.enabled = False
+        context.config.controller.use_staging = True
+        context.config.controller.staging_path = os.path.join(self.root, "staging")
+        context.config.autoqueue.auto_extract = False
+        self.persist = ControllerPersist()
+        self.registry = MagicMock()
+        self.pipeline = CommandPipeline(
+            pair_contexts=[self.pc, self.other_pc],
+            registry=self.registry,
+            persist=self.persist,
+            context=context,
+            password=None,
+            mp_logger=MagicMock(),
+            extract_process=MagicMock(),
+            validate_process=MagicMock(),
+            logger=MagicMock(),
+            sync_persist_callback=MagicMock(),
+        )
+        self.updater = ModelUpdater(
+            pair_contexts=[self.pc, self.other_pc],
+            persist=self.persist,
+            pipeline=self.pipeline,
+            registry=self.registry,
+            extract_process=MagicMock(),
+            validate_process=MagicMock(),
+            context=context,
+            password=None,
+            logger=MagicMock(),
+            persist_sync=MagicMock(),
+        )
+
+    def _pair(self, pair_id):
+        pc = MagicMock()
+        pc.pair_id = pair_id
+        pc.local_path = os.path.join(self.root, "local", pair_id)
+        pc.effective_local_path = os.path.join(self.root, "staging", pair_id)
+        pc.pending_completion = {"Show"}
+        pc.held_moves = set()
+        pc.pending_nested_moves = set()
+        pc.staged_nested = set()
+        pc.lftp_job_names = set()
+        pc.remote_scan_in_model = True
+        pc.latest_remote_scan = None
+        return pc
+
+    def _show(self, state=ModelFile.State.DOWNLOADED):
+        """The model's row for Show, with a local-only child for cleanup to act on."""
+        file = ModelFile("Show", True, pair_id="pair-1")
+        file.state = state
+        file.local_size = file.remote_size = 30
+        stray = ModelFile("stray.txt", False)
+        stray.local_size = 5
+        file.add_child(stray)
+        self.registry.get_file.return_value = file
+        return file
+
+    def _run_command(self, action, name="Show", pc=None):
+        """Dispatch a command whose process then stays running until _finish_commands."""
+        command = Command(action, name, pair_id=(pc or self.pc).pair_id)
+        failures = []
+        started = self.pipeline._dispatch_command(
+            command, self._show(), pc or self.pc, [], lambda _command, message: failures.append(message)
+        )
+        self.assertEqual((True, []), (started, failures))
+
+    def _finish_commands(self):
+        for wrapper in self.pipeline.active_command_processes:
+            wrapper.process.is_alive.return_value = False
+        self.pipeline.cleanup()
+
+    def _root_spawn_sites(self):
+        """(name, state the row has by the next cycle, call) of every site that moves a root."""
+        S = ModelFile.State
+        result = SimpleNamespace(name="Show", pair_id="pair-1")
+        u = self.updater
+
+        def validation_ends():
+            self.pipeline.spawn_deferred_move("pair-1", "Show")
+
+        return [
+            ("downloaded", S.DOWNLOADED, lambda: u._start_post_download(self._show(), self.pc)),
+            ("extracted", S.EXTRACTED, lambda: u._process_extraction_completions([result])),
+            ("validated", S.VALIDATED, validation_ends),
+            ("corrupt", S.CORRUPT, validation_ends),
+            ("validation error", S.DOWNLOADED, validation_ends),
+            ("validation error, not extracted", S.EXTRACT_FAILED, validation_ends),
+            ("restored", S.VALIDATED, lambda: u._handle_pending_completion(self._show(S.VALIDATED), self.pc)),
+        ]
+
+    def _reset(self):
+        self.MoveProcess.reset_mock()
+        self.pipeline.moved_file_keys.clear()
+        self.pipeline.active_move_processes.clear()
+        self.pc.pending_completion = {"Show"}
+
+    def test_root_move_waits_for_a_local_delete_or_cleanup_then_starts(self):
+        for action, target in (
+            (Command.Action.DELETE_LOCAL, "Show"),
+            (Command.Action.DELETE_LOCAL, "Show/Sub"),
+            (Command.Action.CLEANUP_LOCAL, "Show"),
+        ):
+            for site, state, spawn in self._root_spawn_sites():
+                with self.subTest(action=action, target=target, site=site):
+                    self._reset()
+                    self._run_command(action, target)
+
+                    spawn()
+                    self.updater._resume_held_moves()
+                    self.MoveProcess.assert_not_called()
+
+                    self._finish_commands()
+                    self._show(state)
+                    self.updater._resume_held_moves()
+                    self.MoveProcess.assert_called_once()
+                    self.assertEqual("Show", self.MoveProcess.call_args.kwargs["file_name"])
+                    self.assertEqual(set(), self.pc.held_moves)
+                    self.assertEqual(set(), self.pc.pending_completion)
+
+    def test_held_root_stays_in_the_active_scan(self):
+        """Dropped from pending_completion it would vanish from the model while in staging."""
+        self._run_command(Command.Action.CLEANUP_LOCAL)
+
+        self.updater._handle_pending_completion(self._show(ModelFile.State.EXTRACTED), self.pc)
+
+        self.MoveProcess.assert_not_called()
+        self.assertEqual({"Show"}, self.pc.pending_completion)
+
+    def test_nested_move_waits_for_a_local_delete_or_cleanup_then_starts(self):
+        for action, target in (
+            (Command.Action.DELETE_LOCAL, "Show/Sub"),
+            (Command.Action.DELETE_LOCAL, "Show/Sub/other.bin"),
+            (Command.Action.CLEANUP_LOCAL, "Show"),
+        ):
+            with (
+                self.subTest(action=action, target=target),
+                patch.object(self.pipeline, "staged_nested_complete", return_value=True),
+            ):
+                self._reset()
+                self.pc.pending_nested_moves = {"Show/Sub"}
+                self._run_command(action, target)
+
+                self.updater._spawn_nested_moves(self.pc)
+                self.MoveProcess.assert_not_called()
+                self.assertEqual({"Show/Sub"}, self.pc.pending_nested_moves)
+
+                self._finish_commands()
+                self.updater._spawn_nested_moves(self.pc)
+                self.MoveProcess.assert_called_once()
+                self.assertEqual(set(), self.pc.pending_nested_moves)
+
+    def test_failed_move_retry_waits_for_a_local_delete_without_using_its_budget(self):
+        for name in ("Show", "Show/Sub"):
+            with self.subTest(name=name):
+                self._reset()
+                key = persist_key("pair-1", name)
+                self.persist.move_failed_file_names.add(key)
+                self._run_command(Command.Action.DELETE_LOCAL, "Show/Sub")
+
+                self.updater._retry_failed_moves()
+                self.MoveProcess.assert_not_called()
+                self.assertIn(key, self.persist.move_failed_file_names)
+                self.assertEqual({}, self.updater._move_retry_counts)
+
+                self._finish_commands()
+                self.updater._retry_failed_moves()
+                self.MoveProcess.assert_called_once()
+                self.persist.move_failed_file_names.discard(key)
+                self.updater._move_retry_counts.clear()
+
+    def test_move_not_held_by_a_remote_delete_or_another_pairs_local_delete(self):
+        for action, pc in ((Command.Action.DELETE_REMOTE, self.pc), (Command.Action.DELETE_LOCAL, self.other_pc)):
+            with (
+                self.subTest(action=action),
+                patch.object(self.pipeline, "staged_nested_complete", return_value=True),
+            ):
+                self._reset()
+                self._run_command(action, "Show", pc)
+
+                self.updater._start_post_download(self._show(), self.pc)
+                self.MoveProcess.assert_called_once()
+
+                self._reset()
+                self.pc.pending_nested_moves = {"Show/Sub"}
+                self.updater._spawn_nested_moves(self.pc)
+                self.MoveProcess.assert_called_once()
+                self._finish_commands()
+
+    def test_item_deleted_while_its_move_was_held_is_not_a_failed_move(self):
+        """Root, nested and already-failed names: nothing is left to move, so
+        each is forgotten rather than moved, failed and retried."""
+        self.pc.pending_nested_moves = {"Show/Sub"}
+        self._run_command(Command.Action.DELETE_LOCAL)
+        self.persist.move_failed_file_names.add(persist_key("pair-1", "Show/Sub"))
+        with patch.object(self.pipeline, "staged_nested_complete", return_value=True):
+            self.updater._start_post_download(self._show(), self.pc)
+            self.updater._spawn_nested_moves(self.pc)
+            self.assertEqual({"Show/Sub"}, self.pc.pending_nested_moves)
+
+            shutil.rmtree(os.path.join(self.pc.effective_local_path, "Show"))
+            self._finish_commands()
+            self._show()  # the model hasn't seen the delete yet
+            self.updater._spawn_nested_moves(self.pc)
+            self.updater._retry_failed_moves()
+            self.updater._resume_held_moves()
+
+        self.MoveProcess.assert_not_called()
+        self.assertEqual(set(), self.persist.move_failed_file_names)
+        self.assertEqual(set(), self.pc.pending_nested_moves)
+        self.assertEqual(set(), self.pc.held_moves)
 
 
 def _bare_updater(pc, context, persist=None, pipeline=None, registry=None):

@@ -54,6 +54,11 @@ def _find_local_only_paths(file: ModelFile) -> list[str]:
     return local_only_paths
 
 
+def _overlaps(name: str, other: str) -> bool:
+    """True if one path is the other, or lies inside it."""
+    return name == other or name.startswith(other + "/") or other.startswith(name + "/")
+
+
 def _is_empty_leftover(staging_path: str, local_path: str) -> bool:
     """True if staging_path is a dir with no file anywhere under it, such as one a
     nested download left behind, and local_path has the actual copy. False if part
@@ -364,9 +369,17 @@ class CommandPipeline:
             if move_process.pair_id != pc.pair_id:
                 continue
             moving = move_process.file_name
-            if name == moving or name.startswith(moving + "/") or moving.startswith(name + "/"):
+            if _overlaps(name, moving):
                 return moving
         return None
+
+    def local_delete_overlaps(self, name: str, pc: PairContext) -> bool:
+        """True while a Delete Local or Cleanup Local of this pair runs on
+        something `name` is, lies inside, or contains. A move must wait for it."""
+        return any(
+            wrapper.deletes_local_of is pc and _overlaps(name, wrapper.filename)
+            for wrapper in self.active_command_processes
+        )
 
     def _job_conflict(self, file: ModelFile, pc: PairContext) -> str | None:
         """`_find_active_job_conflict`, plus Queues accepted earlier in this
@@ -571,6 +584,10 @@ class CommandPipeline:
         if conflict is not None:
             _notify_failure(command, conflict)
             return False
+        moving = self.find_overlapping_move(command.filename, pc)
+        if moving is not None:
+            _notify_failure(command, f"A staging move is in progress for '{moving}'")
+            return False
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
@@ -593,7 +610,9 @@ class CommandPipeline:
                 _pc.active_scan_process.force_scan()
                 self.sweep_staged_nested(_pc)
 
-        command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=command.filename)
+        command_wrapper = CommandProcessWrapper(
+            process=process, post_callback=post_callback, filename=command.filename, deletes_local_of=pc
+        )
         self.active_command_processes.append(command_wrapper)
         command_wrapper.process.start()
         for checked in checked_pairs:
@@ -761,7 +780,9 @@ class CommandPipeline:
                 _pc.active_scan_process.force_scan()
                 self.sweep_staged_nested(_pc)
 
-        command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=command.filename)
+        command_wrapper = CommandProcessWrapper(
+            process=process, post_callback=post_callback, filename=command.filename, deletes_local_of=pc
+        )
         try:
             command_wrapper.process.start()
         except OSError as exc:
@@ -1066,11 +1087,17 @@ class CommandPipeline:
 
         Returns True if a move process was actually spawned, False if the call was
         a no-op (already moved / in flight, staging disabled, or nothing left in
-        staging). A retry of a failed move uses this to tell a real retry from a
-        resolved no-op so it can clear a stale MOVE_FAILED state (#536 follow-up).
+        staging) or the move was held. A retry of a failed move uses this to tell
+        a real retry from a resolved no-op so it can clear a stale MOVE_FAILED state (#536 follow-up).
 
         Unfinished nested downloads under file_name stay in staging.
+
+        Held while a local delete or cleanup overlaps file_name, and started by
+        ModelUpdater._resume_held_moves after it. Callers moving a nested name or
+        retrying a failed move keep their own record, and check
+        local_delete_overlaps first.
         """
+        pc.held_moves.discard(file_name)  # added back below if it must still wait
         pair_id = pc.pair_id
         move_key = persist_key(pair_id, file_name)
         if move_key in self.moved_file_keys:
@@ -1088,6 +1115,11 @@ class CommandPipeline:
         if not os.path.exists(staging_file):
             self._logger.debug(f"Skipping move for {file_name} - not found in staging")
             self.moved_file_keys.add(move_key)
+            return False
+
+        if self.local_delete_overlaps(file_name, pc):
+            self._logger.info(f"Holding move for {file_name}: a local delete or cleanup is running on it")
+            pc.held_moves.add(file_name)
             return False
 
         process = MoveProcess(
