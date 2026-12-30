@@ -17,6 +17,7 @@ from collections.abc import Callable
 from enum import Enum
 
 from common import AppOneShotProcess
+from model import ModelFile
 
 
 class Command:
@@ -49,10 +50,21 @@ class Command:
             """Called on action failure"""
             pass
 
-    def __init__(self, action: Action, filename: str, pair_id: str | None = None):
+    def __init__(
+        self,
+        action: Action,
+        filename: str,
+        pair_id: str | None = None,
+        auto: bool = False,
+        recheck: Callable[[ModelFile], bool] | None = None,
+    ):
         self.action = action
         self.filename = filename
         self.pair_id = pair_id
+        # Sent by AutoQueue: nobody waits for the answer, and it isn't sent again
+        self.auto = auto
+        # Must still hold for the file when the command runs, which can be cycles later
+        self.recheck = recheck
         self.callbacks: list[Command.ICallback] = []
 
     def add_callback(self, callback: ICallback):

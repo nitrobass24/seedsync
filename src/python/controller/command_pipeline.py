@@ -13,6 +13,7 @@ import logging
 import os
 from collections import deque
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from queue import Queue
 
 from common import Constants, Context, MultiprocessingLogger, UnrecoverableError
@@ -75,6 +76,12 @@ def dir_to_validate(name: str, pc: PairContext) -> str:
     return pc.local_path
 
 
+def is_local_copy_deleted(root: str, pc: PairContext) -> bool:
+    """True from the start of a Delete Local of `root`, or of something in it, until the
+    model shows what is left. Not if what it deletes has no remote copy."""
+    return any(name.split("/", 1)[0] == root for name in pc.deleted_since_scan)
+
+
 def _is_fully_local(file: ModelFile) -> bool:
     """True if `file`, or every remote file under it, is at full size locally."""
     if file.remote_size is None:
@@ -131,6 +138,8 @@ class CommandPipeline:
 
         # The command queue
         self.command_queue: Queue[Command] = Queue()
+        # Those the last step() put back to retry, already logged
+        self._deferred: list[Command] = []
 
         # Keep track of active command processes (shared)
         self.active_command_processes: list[CommandProcessWrapper] = []
@@ -155,6 +164,8 @@ class CommandPipeline:
         # The model only shows a new job after the next update, so commands
         # drained in the same step can't see it there.
         self._queued_this_step: list[tuple[str | None, str]] = []
+        # (pair_id, name) of every Delete Local accepted in the current step()
+        self._deleted_this_step: set[tuple[str | None, str]] = set()
 
     def queue(self, command: Command) -> None:
         """Put a command on the queue for processing."""
@@ -170,10 +181,12 @@ class CommandPipeline:
 
         deferred: list[Command] = []
         self._queued_this_step.clear()
+        self._deleted_this_step.clear()
 
         while not self.command_queue.empty():
             command = self.command_queue.get()
-            self._logger.info(f"Received command {command.action!s} for file {command.filename}")
+            if command not in self._deferred:
+                self._logger.info(f"Received command {command.action!s} for file {command.filename}")
 
             pc = self._get_pair_context_for_command(command)
             if pc is None:
@@ -194,7 +207,13 @@ class CommandPipeline:
             for callback in command.callbacks:
                 callback.on_success()
 
-        for cmd in deferred:
+        # A held AutoQueue Queue would download again what the user just deleted
+        self._deferred = [
+            cmd
+            for cmd in deferred
+            if cmd.action != Command.Action.QUEUE or (cmd.pair_id, cmd.filename) not in self._deleted_this_step
+        ]
+        for cmd in self._deferred:
             self.command_queue.put(cmd)
 
     def _resolve_command_file(self, filename: str, pair_id: str | None) -> ModelFile:
@@ -222,6 +241,8 @@ class CommandPipeline:
         Action = Command.Action
         if command.action in (Action.EXTRACT, Action.VALIDATE) and file.parent is not None:
             _notify_failure(command, f"Nested {command.action.name} is not supported")
+            return False
+        if command.auto and command.action == Action.QUEUE and self._hold_queue(command, pc, deferred):
             return False
         handlers = {
             Action.QUEUE: lambda: self._handle_queue(command, file, pc, _notify_failure),
@@ -252,16 +273,12 @@ class CommandPipeline:
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
-        moving = self.find_overlapping_move(command.filename, pc)
-        if moving is not None:
-            _notify_failure(command, f"A staging move is in progress for '{moving}'")
+        blocked = self._queue_blocked_reason(command.filename, pc)
+        if blocked is not None:
+            _notify_failure(command, blocked)
             return False
-        # The result would be recorded for the root, new files included (#881)
-        root = command.filename.split("/", 1)[0]
-        root_key = persist_key(pc.pair_id, root)
-        if root_key in self.pending_validation_keys:
-            _notify_failure(command, f"A validation is in progress for '{root}'")
-            return False
+        # Before the job can create it
+        starts_over = file.parent is None and file.local_size is None and not self._is_on_disk(command.filename, pc)
         try:
             exclude = parse_exclude_patterns(self._context.config.general.exclude_patterns)
             pc.lftp.queue(command.filename, file.is_dir, exclude_patterns=exclude)
@@ -282,10 +299,11 @@ class CommandPipeline:
                 self.sync_persist_callback()
         # What the root holds is about to change, so its last check no longer counts.
         # Nested jobs have no requeue diff, and a quick job may never show one.
-        # Corrupt stays unless a new check will replace it: as Downloaded, the root's
-        # remote copy could be deleted.
+        # Corrupt stays unless auto-validate or a full download will replace it: as
+        # Downloaded, the root's remote copy could be deleted.
+        root_key = persist_key(pc.pair_id, command.filename.split("/", 1)[0])
         outdated = [self._persist.validated_file_names]
-        if self._context.config.validate.enabled and self._context.config.validate.auto_validate:
+        if self.auto_validate_enabled or starts_over:
             outdated.append(self._persist.corrupt_file_names)
         if any(root_key in names for names in outdated):
             for names in outdated:
@@ -300,6 +318,43 @@ class CommandPipeline:
             if not (name + "/").startswith(queued) and not queued.startswith(name + "/")
         }
         self._queued_this_step.append((pc.pair_id, file.full_path))
+        return True
+
+    @property
+    def auto_validate_enabled(self) -> bool:
+        return bool(self._context.config.validate.enabled and self._context.config.validate.auto_validate)
+
+    @staticmethod
+    def _is_on_disk(name: str, pc: PairContext) -> bool:
+        """True if there is a local copy, partial or not. The model has none until the
+        first local scan, e.g. for what AutoQueue queues right after a restart."""
+        paths = [os.path.join(folder, name) for folder in (pc.effective_local_path, pc.local_path)]
+        return any(os.path.exists(path) or os.path.exists(path + Constants.LFTP_TEMP_FILE_SUFFIX) for path in paths)
+
+    def _queue_blocked_reason(self, name: str, pc: PairContext) -> str | None:
+        """Why `name` can't be queued until a staging move or a validation ends, or None."""
+        moving = self.find_overlapping_move(name, pc)
+        if moving is not None:
+            return f"A staging move is in progress for '{moving}'"
+        # The result would be recorded for the root, new files included (#881)
+        root = name.split("/", 1)[0]
+        if persist_key(pc.pair_id, root) in self.pending_validation_keys:
+            return f"A validation is in progress for '{root}'"
+        return None
+
+    def _hold_queue(self, command: Command, pc: PairContext, deferred: list[Command]) -> bool:
+        """Defer an AutoQueue Queue that is blocked for now. True if it was. A
+        validation can start the root's staging move, so both are waited out."""
+        blocked = self._queue_blocked_reason(command.filename, pc)
+        if blocked is None:
+            return False
+        # AutoQueue sends one each time the remote grows; one job covers them all
+        if not any(
+            (c.action, c.filename, c.pair_id) == (command.action, command.filename, command.pair_id) for c in deferred
+        ):
+            if command not in self._deferred:
+                self._logger.info(f"Holding queue of '{command.filename}': {blocked}")
+            deferred.append(command)
         return True
 
     def find_overlapping_move(self, name: str, pc: PairContext) -> str | None:
@@ -321,7 +376,9 @@ class CommandPipeline:
             return conflict
         path = file.full_path
         for pair_id, queued in self._queued_this_step:
-            if pair_id == pc.pair_id and (path.startswith(queued + "/") or queued.startswith(path + "/")):
+            if pair_id == pc.pair_id and (
+                path == queued or path.startswith(queued + "/") or queued.startswith(path + "/")
+            ):
                 return f"'{queued}' was just queued, which overlaps '{path}'"
         return None
 
@@ -524,8 +581,13 @@ class CommandPipeline:
         process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
 
         touched_staging = delete_path != pc.local_path or staged_nested_path is not None
+        checked_pairs = self._pairs_with_checked_copy(command.filename, delete_path, pc)
 
         def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
+            # Noted first, so the forced scans count as begun after it
+            for checked in checked_pairs:
+                touched = checked.deleted_since_scan[command.filename][1]
+                checked.deleted_since_scan[command.filename] = (datetime.now(), touched)
             _pc.local_scan_process.force_scan()
             if touched_staging:
                 _pc.active_scan_process.force_scan()
@@ -534,7 +596,35 @@ class CommandPipeline:
         command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=command.filename)
         self.active_command_processes.append(command_wrapper)
         command_wrapper.process.start()
+        for checked in checked_pairs:
+            # A second click can start another one meanwhile, for the copy the first leaves
+            touched = checked.deleted_since_scan.get(command.filename, (None, False))[1]
+            touched = touched or (touched_staging and checked is pc)
+            checked.deleted_since_scan[command.filename] = (datetime.max, touched)
+            root_key = persist_key(checked.pair_id, command.filename.split("/", 1)[0])
+            self._persist.validated_until_restart.add(root_key)
+        self._deleted_this_step.add((pc.pair_id, command.filename))
         return True
+
+    def _pairs_with_checked_copy(self, name: str, delete_path: str, pc: PairContext) -> list[PairContext]:
+        """The pairs whose checks may have covered the copy of `name` in `delete_path`:
+        `pc`, and those with the same local_path. A check covers only what has a remote
+        copy, which isn't known before the first remote scan."""
+
+        def is_checked(pair: PairContext) -> bool:
+            if not pair.remote_scan_in_model:
+                return True
+            try:
+                return self._resolve_command_file(name, pair.pair_id).remote_size is not None
+            except ModelError:
+                return False
+
+        deleted_from = os.path.abspath(delete_path)
+        return [
+            pair
+            for pair in self._pair_contexts
+            if (pair is pc or os.path.abspath(pair.local_path) == deleted_from) and is_checked(pair)
+        ]
 
     def _handle_delete_remote(
         self,
@@ -545,6 +635,15 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the DELETE_REMOTE action. Returns True on success, False on failure/deferred."""
+        if command.auto and (
+            # The file may be downloading again; the model can't show it until lftp answers
+            pc.lftp_job_names is None
+            # Its local copy is being deleted, or was and the model doesn't show it yet
+            or self.has_active_command(command.filename)
+            or is_local_copy_deleted(command.filename, pc)
+        ):
+            deferred.append(command)
+            return False
         if len(self.active_command_processes) >= MAX_CONCURRENT_COMMAND_PROCESSES:
             self._logger.debug(
                 "Deferring %s for '%s': %d active processes at cap",
@@ -574,6 +673,9 @@ class CommandPipeline:
             return False
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
+            return False
+        if command.recheck is not None and not command.recheck(file):
+            _notify_failure(command, f"Remote file '{command.filename}' is no longer ready for auto-delete")
             return False
         process = DeleteRemoteProcess(
             remote_address=self._context.config.lftp.remote_address,  # type: ignore[arg-type]
@@ -733,8 +835,8 @@ class CommandPipeline:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
         pkey = persist_key(pc.pair_id, file.name)
+        # Corrupt stays until the check passes: if it errors, nothing vouches for the file
         self._persist.validated_file_names.discard(pkey)
-        self._persist.corrupt_file_names.discard(pkey)
         self.sync_persist_callback()
         self.validation_retries.reset(pkey)
         req = ValidateRequest(
@@ -754,6 +856,11 @@ class CommandPipeline:
             self._validate_process.validate(req)
             self.validation_requested(pkey)
         return True
+
+    def has_active_command(self, root: str) -> bool:
+        """True while a delete or cleanup of `root`, or of something in it, runs. They don't
+        record their pair: another pair's root of the same name counts too."""
+        return any(cp.filename.split("/", 1)[0] == root for cp in self.active_command_processes)
 
     def cleanup(self):
         """
