@@ -9,6 +9,7 @@ Extracted from controller.py as part of the controller decomposition
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 from collections import deque
@@ -327,6 +328,8 @@ class CommandPipeline:
             self.sync_persist_callback()
         self.validation_retries.queued(root_key)
         self._forget_staged_files(command.filename, pc)
+        # A scan begun before this shows the old files, and a quick job may never be listed
+        pc.jobs_ended_since_scan[command.filename] = datetime.now()
         # The new job may change them, so they are no longer known to be complete
         queued = command.filename + "/"
         pc.nested_moving_with_root = {
@@ -1169,7 +1172,7 @@ class CommandPipeline:
         Downloaded too (#892). A refusal stands until the next scan, so a big tree
         isn't walked every cycle."""
         staging = self._pair_staging_dir(pc)
-        if staging is None or (is_nested_name(name) and self.staged_nested_complete(name, pc)):
+        if staging is None:
             return False
         scans = (pc.local_scan_began, pc.active_scan_began)
         if pc.refused_moves.get(name) == scans:
@@ -1185,8 +1188,8 @@ class CommandPipeline:
 
     def _find_partial_file(self, name: str, staging: str, pc: PairContext) -> str | None:
         """A file of `name` in staging that is unfinished, or smaller than the one in
-        local_path it would replace, or None. Not one a scan had complete, nor one of
-        the nested downloads the move leaves behind."""
+        local_path it would replace, or None. Not one that is still as a scan had it
+        complete, nor one of the nested downloads the move leaves behind."""
         top = os.path.join(staging, name)
         paths = [os.path.join(folder, file) for folder, _, files in os.walk(top) for file in files]
         if not os.path.isdir(top):
@@ -1195,17 +1198,25 @@ class CommandPipeline:
         for path in paths:
             staged = path.removesuffix(_PGET_STATUS_SUFFIX).removesuffix(Constants.LFTP_TEMP_FILE_SUFFIX)
             file = os.path.relpath(staged, staging)
-            if file in pc.complete_in_staging or any(_overlaps(file, nested) for nested in left_behind):
+            if any(_overlaps(file, nested) for nested in left_behind):
                 continue
-            local = os.path.join(pc.local_path, file)
-            if path.endswith(_PGET_STATUS_SUFFIX) or (os.path.exists(local) and is_partial_copy(staged, local)):
+            if path.endswith(_PGET_STATUS_SUFFIX):
                 return file
+            local = os.path.join(pc.local_path, file)
+            if not os.path.exists(local) or not is_partial_copy(staged, local):
+                continue
+            with contextlib.suppress(OSError):  # gone meanwhile
+                if path == staged and os.path.getsize(path) == pc.complete_in_staging.get(file):
+                    continue
+            return file
         return None
 
     @staticmethod
     def _forget_staged_files(name: str, pc: PairContext) -> None:
         """What staging has of `name` is about to change, or has moved."""
-        pc.complete_in_staging = {file for file in pc.complete_in_staging if not _overlaps(file, name)}
+        pc.complete_in_staging = {
+            file: size for file, size in pc.complete_in_staging.items() if not _overlaps(file, name)
+        }
         pc.refused_moves = {other: scans for other, scans in pc.refused_moves.items() if not _overlaps(other, name)}
 
     def staged_nested_complete(self, name: str, pc: PairContext) -> bool:

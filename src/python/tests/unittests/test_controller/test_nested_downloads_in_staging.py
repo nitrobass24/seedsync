@@ -26,7 +26,7 @@ from controller.persist_sync import PersistSync
 from controller.scan import ActiveScanner, LocalScanner
 from controller.scan.scanner_process import ScannerResult
 from controller.validate.validate_process import ValidateCompletedResult, ValidateFailedResult
-from lftp import LftpJobStatus
+from lftp import LftpError, LftpJobStatus
 from model import Model, ModelError, ModelFile
 from system import SystemFile
 from tests.unittests.test_controller.test_controller_lftp_wiring import _make_context
@@ -1257,9 +1257,9 @@ class TestPartialStagedCopy(_StagingHarness):
         self.assertEqual(S.DOWNLOADED, self.state())  # the local_path copy
         self.assert_partial_copy_stays()
 
-    def extraction_ends(self):
+    def extraction_ends(self, staging_scan=None):
         self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Top", True, PAIR)]
-        self.cycle()
+        self.cycle(staging_scan=staging_scan)
         self.extract.pop_completed.return_value = []
 
     def failing_moves(self):
@@ -1429,6 +1429,18 @@ class TestPartialStagedCopy(_StagingHarness):
         self.assert_all_moved()
         self.assert_local_copy_is_complete()
 
+    def test_smaller_version_extracted_before_a_staging_scan_moves_after_it(self):
+        self.auto_validate = lambda: None
+        self.context.config.autoqueue.auto_extract = True
+        with patch.object(ModelFile, "is_extractable", True):
+            before = self.download_smaller_version()
+            self.extraction_ends(staging_scan=before)
+            self.assertEqual(S.EXTRACTED, self.state())
+            self.assertEqual({self.F: SIZE * 2, self.G: SIZE * 2}, self.sizes(self.local))
+            self.cycle(3)
+        self.assert_all_moved()
+        self.assert_local_copy_is_complete()
+
     def test_staging_is_scanned_as_soon_as_a_job_ends(self):
         self.cycle()
         self.queue("Top")
@@ -1446,7 +1458,7 @@ class TestPartialStagedCopy(_StagingHarness):
         self.cycle(3)
         self.assert_all_moved()
         self.assert_local_copy_is_complete()
-        self.assertEqual(set(), self.pc.complete_in_staging)
+        self.assertEqual({}, self.pc.complete_in_staging)
 
     def test_failed_move_of_a_smaller_version_is_retried(self):
         """Also once its remote copy is gone, which staging scans can't confirm it by"""
@@ -1474,12 +1486,81 @@ class TestPartialStagedCopy(_StagingHarness):
         self.assertEqual({self.F: SIZE, self.G: SIZE * 2}, self.sizes(self.local))
         self.assertEqual([], os.listdir(self.staging))
 
+    def test_partial_copy_larger_than_the_remote_one(self):
+        """The remote copy was replaced by a smaller version, or its listing is behind"""
+        for name in ("Top", self.F):
+            for listed in (SIZE, SIZE // 2):
+                with self.subTest(name=name, listed=listed):
+                    self.setUp()
+                    complete = {self.F: SIZE * 2, self.G: SIZE * 2}
+                    for path in self.remote:
+                        self.write(path, SIZE * 2, root=self.local)
+                    self.cycle()
+                    self.queue(name)
+                    partial = [path for path in self.remote if path.startswith(name)]
+                    for path in partial:
+                        self.write(path, SIZE + 5)
+                    self.cycle()
+                    self.jobs = []
+                    with patch(f"{__name__}.SIZE", listed):
+                        self.cycle(4)
+                    self.assertEqual(complete, self.sizes(self.local))
+                    self.assertEqual(dict.fromkeys(partial, 15), self.sizes(self.staging))
+                    self.assertEqual({}, self.pc.complete_in_staging)
+
+    def test_job_that_was_never_listed_spoils_a_copy_whose_move_failed(self):
+        for name in self.remote:
+            self.write(name)
+        self.start()
+        with self.failing_moves():
+            self.cycle(2)
+        self.assertEqual({self.F: SIZE, self.G: SIZE}, self.pc.complete_in_staging)
+        before = self.scan_staging()
+        self.pc.lftp.queue.side_effect = lambda *_, **__: self.write(self.F, SIZE // 2)
+        self.pipeline.queue(Command(Action.QUEUE, "Top", PAIR))
+        self.cycle(staging_scan=before)
+        self.assertEqual({}, self.pc.complete_in_staging)
+        self.cycle(4)
+        self.assertEqual({self.F: SIZE, self.G: SIZE}, self.sizes(self.local))
+        self.assertEqual(SIZE // 2, self.sizes(self.staging)[self.F])
+
+    def test_rejected_queue_keeps_what_was_complete(self):
+        self.download_smaller_version()
+        self.cycle()
+        self.validate.finish()
+        with self.failing_moves():
+            self.cycle()
+        self.pc.lftp.queue.side_effect = LftpError("no")
+        self.pipeline.queue(Command(Action.QUEUE, "Top", PAIR))
+        self.pipeline.step()
+        self.assertEqual({}, self.pc.jobs_ended_since_scan)
+        self.assertEqual({self.F: SIZE, self.G: SIZE}, self.pc.complete_in_staging)
+
+    def test_copy_that_shrank_since_it_was_complete(self):
+        """Nothing was queued: the size on disk no longer is the recorded one"""
+        self.download_smaller_version()
+        self.cycle()
+        self.write(self.F, SIZE // 2)
+        self.validate.requests = []
+        self.updater._process_validation_results([ValidateCompletedResult(datetime.now(), "Top", True, PAIR)], [])
+        self.cycle(3)
+        self.assertEqual({self.F: SIZE * 2, self.G: SIZE * 2}, self.sizes(self.local))
+
+    def test_nothing_is_taken_for_complete_while_the_lftp_status_is_unknown(self):
+        """A job may be writing there"""
+        for name in self.remote:
+            self.write(name)
+        self.start()
+        self.jobs = None
+        self.cycle(2)
+        self.assertEqual({}, self.pc.complete_in_staging)
+
     def test_queueing_again_forgets_what_was_complete(self):
         self.download_smaller_version()
         self.cycle()
-        self.assertEqual({self.F, self.G}, self.pc.complete_in_staging)
+        self.assertEqual({self.F: SIZE, self.G: SIZE}, self.pc.complete_in_staging)
         self.queue_during_check("Top/Sub")
-        self.assertEqual({self.G}, self.pc.complete_in_staging)
+        self.assertEqual({self.G: SIZE}, self.pc.complete_in_staging)
 
     def test_retry_of_a_failed_nested_move(self):
         """The nested download was fetched again since; a restart gives it new retries"""

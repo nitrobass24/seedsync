@@ -741,7 +741,7 @@ class ModelUpdater:
             return
         busy = tuple(job + "/" for job in pc.lftp_job_names | pc.jobs_ended_since_scan.keys())
         pc.complete_in_staging.update(
-            file for file in pc.model_builder.complete_active_files() if not (file + "/").startswith(busy)
+            (file, size) for file, size in pc.model_builder.complete_active_files() if not (file + "/").startswith(busy)
         )
 
     def _forget_scanned_deletes(self) -> None:
@@ -851,12 +851,14 @@ class ModelUpdater:
             if self._root_move_due(name.split("/", 1)[0], pc, turned_downloaded):
                 pc.nested_moving_with_root.add(name)
                 self._persist.staged_nested_file_names.discard(persist_key(pc.pair_id, name))
-            elif not self._pipeline.local_delete_overlaps(name, pc) and not any(
-                name.startswith(job + "/") for job in pc.jobs_ended_since_scan
+            elif (
+                not self._pipeline.local_delete_overlaps(name, pc)
+                and not any(name.startswith(job + "/") for job in pc.jobs_ended_since_scan)
+                and not self._pipeline.would_overwrite_with_partial(name, pc)
             ):
                 # (else a delete or cleanup is running on it, or the folder's job
                 # just ended: wait for the scan that shows whether it finished,
-                # and so whether its own move is due)
+                # and so whether its own move is due. Or the move would be refused)
                 pc.pending_nested_moves.discard(name)
                 pc.nested_moving_with_root.discard(name)
                 self._pipeline.spawn_move_process(name, pc)

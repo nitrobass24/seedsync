@@ -16,11 +16,13 @@ from .extract import Extract, ExtractStatus
 from .validate import ValidateStatus
 
 
-def _complete_files(path: str, local: SystemFile, remote: SystemFile) -> Iterator[str]:
-    """Paths of the files of `remote`, itself at `path`, that `local` has at full size."""
+def _complete_files(path: str, local: SystemFile, remote: SystemFile) -> Iterator[tuple[str, int]]:
+    """Path and size of the files of `remote`, itself at `path`, that `local` has at
+    exactly that size. A larger one isn't known to be complete: it can be part of a
+    version the remote has since replaced."""
     if not remote.is_dir:
-        if not local.is_dir and local.size >= remote.size:
-            yield path
+        if not local.is_dir and local.size == remote.size:
+            yield path, local.size
         return
     remote_children = {child.name: child for child in remote.children}
     for child in local.children:
@@ -87,9 +89,9 @@ class ModelBuilder:
         its row's local side is the staging copy."""
         return name in self.__active_files
 
-    def complete_active_files(self) -> Iterator[str]:
-        """Full paths of the files the last active scan has at the size the remote
-        listing gives. A file that isn't listed remotely is never one of them."""
+    def complete_active_files(self) -> Iterator[tuple[str, int]]:
+        """Full path and size of the files the last active scan has at the size the
+        remote listing gives. A file that isn't listed remotely is never one of them."""
         for name, local in {**self.__active_files, **self.__staged_nested_files}.items():
             root, *parts = name.split("/")
             remote = self.__remote_files.get(root)
