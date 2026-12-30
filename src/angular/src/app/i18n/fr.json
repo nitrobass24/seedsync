@@ -308,7 +308,7 @@
       },
       "enabled": {
         "label": "Activer la vérification après téléchargement",
-        "description": "Permet la vérification manuelle et automatique des fichiers téléchargés, en comparant les sommes de contrôle locales et distantes via SSH. Indisponible quand la suppression automatique sur le serveur est activée."
+        "description": "Permet la vérification manuelle et automatique des fichiers téléchargés, en comparant les sommes de contrôle locales et distantes via SSH. Si la vérification automatique et la suppression sur le serveur sont toutes deux activées, la copie distante n'est supprimée qu'après une vérification réussie."
       },
       "auto_validate": {
         "label": "Vérifier automatiquement après le téléchargement",

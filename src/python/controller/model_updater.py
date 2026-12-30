@@ -116,10 +116,18 @@ class ModelUpdater:
             self._update_pair_model_state(pc, latest_extract_statuses, latest_validate_statuses)
 
         self._process_extraction_completions(latest_extracted_results)
+        # Before the model is built: this cycle's statuses no longer list a finished
+        # validation, so without its result the root would read Downloaded again and be
+        # validated a second time, racing the remote delete a pass allows (#881).
+        self._process_validation_results(latest_validated_results, latest_failed_validations)
 
         new_model = self._build_aggregate_model()
         model_diff = None if new_model is None else self._registry.apply_diff(new_model)
         self._note_remote_scans_in_model()
+        # Not until the registry has this cycle's scans: the move leaves behind nested
+        # downloads that are incomplete there, and an old row can look complete.
+        for result in (*latest_validated_results, *latest_failed_validations):
+            self._pipeline.spawn_deferred_move(result.pair_id, result.name)
         # After the registry has this cycle's scans, before the diffs: a root
         # turning Downloaded is held while a nested move overlaps it.
         for pc in self._pair_contexts:
@@ -140,7 +148,6 @@ class ModelUpdater:
 
         self._prune_stale_persist()
         self._process_extraction_failures(latest_failed_extractions)
-        self._process_validation_results(latest_validated_results, latest_failed_validations)
         self._pipeline.release_lost_validations()
         self._retry_failed_moves()
         self._resume_deferred_post_downloads()
@@ -277,7 +284,8 @@ class ModelUpdater:
         """Auto-validate a Downloaded root, and with staging on move it to local_path
         (after validation or extraction when either will run)."""
         will_auto_validate = self._will_auto_validate(file)
-        if will_auto_validate:
+        pkey = persist_key(pc.pair_id, file.name)
+        if will_auto_validate and self._pipeline.needs_validation_request(pkey):
             req = ValidateRequest(
                 name=file.name,
                 is_dir=file.is_dir,
@@ -291,7 +299,7 @@ class ModelUpdater:
                 remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
             )
             self._validate_process.validate(req)
-            self._pipeline.validation_requested(persist_key(pc.pair_id, file.name))
+            self._pipeline.validation_requested(pkey)
             self._logger.info(f"Auto-queued validation for '{file.name}'")
 
         if self._context.config.controller.use_staging and self._context.config.controller.staging_path:
@@ -475,8 +483,6 @@ class ModelUpdater:
             self._persist.validated_file_names.add(pkey)
             self._persist.corrupt_file_names.discard(pkey)
             self.sync_persist_to_all_builders()
-            # If staging is active, spawn the move process now that validation finished
-            self._pipeline.spawn_deferred_move(result.pair_id, result.name)
 
         # Process validation failures
         for result in latest_failed_validations:
@@ -494,8 +500,6 @@ class ModelUpdater:
                 self._logger.warning(
                     f"Validation error for '{result.name}' (not marking corrupt): {result.error_message}"
                 )
-            # Spawn deferred move regardless of failure type -- validation is done
-            self._pipeline.spawn_deferred_move(result.pair_id, result.name)
 
     def _retry_failed_moves(self) -> None:
         """Re-spawn staging->final moves that previously failed, within the session.

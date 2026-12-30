@@ -4,13 +4,19 @@ import unittest
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
-from common import Status
+from common import Config, Status
 from controller.controller_persist import ControllerPersist
 from controller.model_builder import ModelBuilder
 from controller.model_registry import ModelRegistry
 from controller.model_updater import ModelUpdater
 from controller.persist_keys import KEY_SEP, persist_key
 from controller.scan.scanner_process import ScannerResult
+from controller.validate.validate_process import (
+    ValidateCompletedResult,
+    ValidateFailedResult,
+    ValidateStatus,
+    ValidateStatusResult,
+)
 from lftp import LftpJobStatus
 from model import Model, ModelDiff, ModelError, ModelFile
 from system import SystemFile
@@ -1021,6 +1027,78 @@ class TestDeferredPostDownload(unittest.TestCase):
             updater._handle_downloaded_file(self._diff(self._downloaded()), pc)
 
         self.assertEqual("/local", validate_process.validate.call_args[0][0].local_path)
+
+
+class TestFinishedValidationIsNotRepeated(unittest.TestCase):
+    """The cycle that delivers a validation result also stops listing the file as
+    validating. The file must go straight to its result's state: reading Downloaded
+    for a cycle queued a second validation, which raced the remote delete (#881)."""
+
+    def _run(self, *, passed: bool) -> tuple[list[ModelFile.State], int]:
+        now = datetime.now()
+        context = MagicMock()
+        context.config = Config()
+        context.config.validate.enabled = True
+        context.config.validate.auto_validate = True
+        context.config.controller.use_staging = False
+        context.config.autoqueue.auto_delete_remote = True
+        context.args.umask = None
+        context.status = Status()
+        pc = MagicMock()
+        pc.pair_id = None
+        pc.local_path = pc.effective_local_path = "/local"
+        pc.model_builder = ModelBuilder()
+        pc.lftp.status.return_value = []
+        pc.active_downloading_file_names = []
+        pc.active_extracting_file_names = []
+        pc.prev_downloading_file_names = set()
+        for name in ("pending_completion", "staged_nested", "pending_nested_moves", "deferred_post_download"):
+            setattr(pc, name, set())
+        scan = ScannerResult(timestamp=now, files=[SystemFile("a.mkv", 10)])
+        pc.local_scan_process.pop_latest_result.return_value = scan
+        pc.remote_scan_process.pop_latest_result.return_value = scan
+        pc.active_scan_process.pop_latest_result.return_value = None
+        pipeline = MagicMock()
+        pipeline.pending_validation_keys = set()
+        pipeline.moved_file_keys = set()
+        pipeline.get_pair_context_for_file.return_value = pc
+        registry = ModelRegistry(Model())
+        extract_process = MagicMock()
+        extract_process.worker.pop_latest_statuses.return_value = None
+        extract_process.pop_completed.return_value = []
+        extract_process.pop_failed.return_value = []
+        validate_process = MagicMock()
+        updater = ModelUpdater(
+            pair_contexts=[pc],
+            persist=ControllerPersist(),
+            pipeline=pipeline,
+            registry=registry,
+            extract_process=extract_process,
+            validate_process=validate_process,
+            context=context,
+            password=None,
+            logger=MagicMock(),
+        )
+        validating = ValidateStatus("a.mkv", False, ValidateStatus.State.VALIDATING)
+        completed = [ValidateCompletedResult(now, "a.mkv", False)] if passed else []
+        failed = [] if passed else [ValidateFailedResult(now, "a.mkv", False, is_checksum_mismatch=True)]
+
+        states: list[ModelFile.State] = []
+        for statuses, completed_now, failed_now in (([], [], []), ([validating], [], []), ([], completed, failed)):
+            validate_process.worker.pop_latest_statuses.return_value = ValidateStatusResult(now, statuses)
+            validate_process.pop_completed.return_value = completed_now
+            validate_process.pop_failed.return_value = failed_now
+            updater.update()
+            states.append(registry.get_file("a.mkv").state)
+        return states, validate_process.validate.call_count
+
+    def test_pass(self):
+        S = ModelFile.State
+        self.assertEqual(([S.DOWNLOADED, S.VALIDATING, S.VALIDATED], 1), self._run(passed=True))
+
+    def test_mismatch(self):
+        S = ModelFile.State
+        self.assertEqual(([S.DOWNLOADED, S.VALIDATING, S.CORRUPT], 1), self._run(passed=False))
 
 
 class TestHandlePendingCompletion(unittest.TestCase):

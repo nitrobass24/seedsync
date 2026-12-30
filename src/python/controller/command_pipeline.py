@@ -139,7 +139,8 @@ class CommandPipeline:
         # Use composite keys (pair_id:name) to avoid collisions across pairs
         self.moved_file_keys: set[str] = set()
 
-        # Track files with pending validation so extraction-completion doesn't race the move
+        # Roots with a validation requested and its result not applied yet. At most one
+        # request each, so a key leaving the set means no result is still to come.
         self.pending_validation_keys: set[str] = set()
         # Of those, the ones a dead validate worker took with it
         self._lost_validation_keys: set[str] = set()
@@ -253,6 +254,12 @@ class CommandPipeline:
         if moving is not None:
             _notify_failure(command, f"A staging move is in progress for '{moving}'")
             return False
+        # The result would be recorded for the root, new files included (#881)
+        root = command.filename.split("/", 1)[0]
+        root_key = persist_key(pc.pair_id, root)
+        if root_key in self.pending_validation_keys:
+            _notify_failure(command, f"A validation is in progress for '{root}'")
+            return False
         try:
             exclude = parse_exclude_patterns(self._context.config.general.exclude_patterns)
             pc.lftp.queue(command.filename, file.is_dir, exclude_patterns=exclude)
@@ -271,6 +278,17 @@ class CommandPipeline:
             if move_key in self._persist.move_failed_file_names:
                 self._persist.move_failed_file_names.discard(move_key)
                 self.sync_persist_callback()
+        # What the root holds is about to change, so its last check no longer counts.
+        # Nested jobs have no requeue diff, and a quick job may never show one.
+        # Corrupt stays unless a new check will replace it: as Downloaded, the root's
+        # remote copy could be deleted.
+        outdated = [self._persist.validated_file_names]
+        if self._context.config.validate.enabled and self._context.config.validate.auto_validate:
+            outdated.append(self._persist.corrupt_file_names)
+        if any(root_key in names for names in outdated):
+            for names in outdated:
+                names.discard(root_key)
+            self.sync_persist_callback()
         # The new job may change them, so they are no longer known to be complete
         queued = command.filename + "/"
         pc.nested_moving_with_root = {
@@ -727,8 +745,9 @@ class CommandPipeline:
             remote_password=self._password,
             remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
         )
-        self._validate_process.validate(req)
-        self.validation_requested(pkey)
+        if self.needs_validation_request(pkey):
+            self._validate_process.validate(req)
+            self.validation_requested(pkey)
         return True
 
     def cleanup(self):
@@ -880,6 +899,10 @@ class CommandPipeline:
                 worker.name,
                 feature.lower(),
             )
+
+    def needs_validation_request(self, key: str) -> bool:
+        """False while the live worker still owes a result for `key`."""
+        return key not in self.pending_validation_keys or key in self._lost_validation_keys
 
     def validation_requested(self, key: str) -> None:
         """Wait for the result of a request just sent. The live worker has it, so

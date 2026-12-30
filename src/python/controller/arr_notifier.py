@@ -45,7 +45,9 @@ class ArrNotifier(IModelListener):
     def file_updated(self, old_file: ModelFile, new_file: ModelFile):
         if old_file.state == new_file.state:
             return
-        if new_file.state != ModelFile.State.DOWNLOADED:
+        # Validated too: with staging on, the file only leaves staging after its check,
+        # so the scan sent on Downloaded finds nothing at the final path.
+        if new_file.state not in (ModelFile.State.DOWNLOADED, ModelFile.State.VALIDATED):
             return
         if not new_file.pair_id:
             return  # orphan file, no pair → no instance routing possible

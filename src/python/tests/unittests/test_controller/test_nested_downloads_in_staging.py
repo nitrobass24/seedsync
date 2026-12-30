@@ -268,6 +268,23 @@ class _StagingHarness(unittest.TestCase):
         self.jobs.append(name)
         self.command(Action.QUEUE, name)
 
+    def queue_during_check(self, name):
+        """A queue is refused while its root is being validated (#881), so this gets
+        one past that check: the staging bookkeeping must hold up without it too."""
+        refused = Command(Action.QUEUE, name, PAIR)
+        callback = MagicMock()
+        refused.add_callback(callback)
+        self.pipeline.queue(refused)
+        self.pipeline.step()
+        callback.on_failure.assert_called_once_with("A validation is in progress for 'Top'")
+        key = persist_key(PAIR, name.split("/", 1)[0])
+        self.pipeline.pending_validation_keys.remove(key)
+        self.pipeline.queue(Command(Action.QUEUE, name, PAIR))
+        self.pipeline.step()
+        self.pipeline.pending_validation_keys.add(key)
+        self.jobs.append(name)
+        self.cycle()
+
     def stop(self, *partial):
         """The jobs end with these files at half size."""
         for name in partial:
@@ -532,7 +549,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
                 self.finish_nested()
                 self.cycle(2)
                 self.assertEqual({self.F, self.G}, self.files(self.staging))
-                self.queue(requeued)
+                self.queue_during_check(requeued)
                 self.assertEqual(set(), self.pc.nested_moving_with_root)
                 self.stop(self.F)
                 self.validate.finish("ssh error")
@@ -630,7 +647,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
             self.write(name, root=self.local)
         self.cycle(2)
         self.assertEqual([self.local], [request.local_path for request in self.validate.requests])
-        self.queue(self.F)
+        self.queue_during_check(self.F)
         with patch.object(self.pipeline, "spawn_move_process"):  # cut short by the restart
             self.finish_nested()
             self.cycle()
@@ -650,7 +667,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
 
     def test_root_downloading_again_is_not_moved_when_the_validate_worker_dies(self):
         self._validating_root()
-        self.queue("Top")
+        self.queue_during_check("Top")
         self.write(self.G, 5)
         self.validate.die()
         self.cycle(3)
@@ -669,7 +686,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
                 self.setUp()
                 self._validating_root()
                 if downloading:
-                    self.queue("Top")
+                    self.queue_during_check("Top")
                 jobs, self.jobs = self.jobs, None  # lftp's status times out
                 self.validate.die()
                 self.cycle(2)
@@ -683,7 +700,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
 
     def test_download_finishing_again_during_the_check_waits_for_it(self):
         self._validating_root()
-        self.queue(self.F)
+        self.queue_during_check(self.F)
         self.finish_nested()
         self.cycle(3)
         self.assertEqual({self.F, self.G}, self.files(self.staging))
@@ -700,7 +717,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
         def by_a_new_file():
             self.remote.append("Top/n")
             self.cycle()
-            self.queue("Top/n")
+            self.queue_during_check("Top/n")
             self.write("Top/n")
             self.jobs = []
             self.validate.die()
@@ -845,11 +862,13 @@ class TestEmptyStagingDirs(_StagingHarness):
         os.makedirs(os.path.join(self.staging, "Top", "Sub"))
         self.start()
         self.cycle(2)
-        self.command(Action.VALIDATE, "Top")
-        self.assertEqual([self.local] * 2, [request.local_path for request in self.validate.requests])
-        self.validate.finish()
-        self.cycle(3)
-        self.assertEqual(S.VALIDATED, self.state())
+        for asked_for in (False, True):
+            if asked_for:
+                self.command(Action.VALIDATE, "Top")
+            self.assertEqual([self.local], [request.local_path for request in self.validate.requests])
+            self.validate.finish()
+            self.cycle(3)
+            self.assertEqual(S.VALIDATED, self.state())
         self.assertEqual(set(self.remote), self.files(self.local))
 
     def test_unreadable_staging_dir_is_not_taken_for_empty(self):

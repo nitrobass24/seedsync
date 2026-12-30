@@ -128,10 +128,10 @@ SeedSync can verify that downloaded files match their remote originals. There ar
 - **Auto-validate after download**: Automatically queue files for validation when their download finishes. Requires post-download validation to be enabled.
 - **Hash Algorithm**: Algorithm used for both inline verification and post-download validation. Options: `md5`, `sha1`, `sha256`.
 
-Once post-download validation is enabled, a **Validate** button appears next to downloaded files in the dashboard. Click it to manually verify a file at any time. Files show a status of **Validated** (checksum match) or **Corrupt** (mismatch).
+Once post-download validation is enabled, a **Validate** button appears next to downloaded files in the dashboard. Click it to manually verify a file at any time. Files show a status of **Validated** (checksum match) or **Corrupt** (mismatch). While a file or folder is being validated, it and anything inside it can't be queued.
 
 :::note
-Post-download validation is not available when **Delete from remote after download** is enabled, since the remote files are no longer available for comparison.
+With **Auto-validate after download** and **Delete from remote after download** both on, the remote copy is deleted only after validation passes. If the check fails or can't complete, the remote copy is kept. A folder can also read **Corrupt**, and keep its remote copy, when it contains files matched by the exclude patterns or when auto-extract adds files to it before the check runs. Once the remote copy is gone, the file can't be validated again.
 :::
 
 ## Logging
@@ -143,7 +143,7 @@ Post-download validation is not available when **Delete from remote after downlo
 - **Enabled**: Automatically queue new remote files
 - **Patterns only**: Only queue items that match patterns
 - **Auto extract**: Extract archives after download
-- **Delete from remote after download**: Automatically delete files from the remote server after a successful download. When used with auto-extract, extraction runs first.
+- **Delete from remote after download**: Automatically delete files from the remote server after a successful download. When used with auto-extract, extraction runs first. When used with auto-validate, deletion waits for [validation](#post-download-validation) to pass instead.
 
 ## Staging Directory
 
@@ -221,7 +221,7 @@ SeedSync can notify Sonarr and Radarr when a download completes, triggering an a
 
 ### How it works
 
-When a file transitions to the **Downloaded** state, SeedSync sends a `POST` to the Arr app's command API:
+When a file transitions to the **Downloaded** state, and again when it becomes **Validated**, SeedSync sends a `POST` to the Arr app's command API:
 
 | App | Endpoint | Command |
 | --- | --- | --- |

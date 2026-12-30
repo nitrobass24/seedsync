@@ -87,7 +87,7 @@ AutoQueue can automatically queue new files discovered on the remote server.
 
 - **Patterns only** lets you limit auto-queueing to specific matches.
 - **Auto extract** automatically extracts archives after download completes.
-- **Delete from remote after download** automatically removes files from the remote server after download, keeping your seedbox from filling up. When both auto-extract and delete-from-remote are enabled, extraction always runs before deletion.
+- **Delete from remote after download** automatically removes files from the remote server after download, keeping your seedbox from filling up. When both auto-extract and delete-from-remote are enabled, extraction runs before deletion. With auto-validate on, deletion waits for validation to pass instead.
 - Patterns are managed from the AutoQueue page.
 
 ## Staging Directory
@@ -125,7 +125,7 @@ SeedSync can verify downloaded files match their remote originals using checksum
 - **Inline verification** runs automatically during transfer (enabled by default via LFTP's `xfer:verify`).
 - **Post-download validation** is an optional second check that compares checksums via SSH after the file is on disk. Enable it in Settings under **Integrity Check**.
 
-When post-download validation is enabled, a **Validate** button appears next to downloaded files. Click it to verify a file on demand. Files are marked **Validated** or **Corrupt** based on the result.
+When post-download validation is enabled, a **Validate** button appears next to downloaded files. Click it to verify a file on demand. Files are marked **Validated** or **Corrupt** based on the result. With auto-validate and **Delete from remote after download** both on, the remote copy is deleted only once the file is **Validated**.
 
 See [Configuration](./configuration.md#integrity-check) for setup details.
 
