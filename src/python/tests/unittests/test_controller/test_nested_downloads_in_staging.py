@@ -702,6 +702,32 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
         self._mark_corrupt()
         self.assertFalse(self.updater._root_move_due("Top", self.pc, ()))
 
+    def test_waiting_root_that_is_not_extracted_moves_when_auto_validate_is_turned_off(self):
+        """AutoQueue asked for no extraction while it waited: patterns_only with no match"""
+        self.context.config.autoqueue.auto_extract = True
+        self.remote.append("Top/a.rar")
+        self.write("Top/a.rar")
+        self._root_waiting_behind_another_check()
+        self.context.config.validate.auto_validate = False
+        self.cycle(3)
+        self.assert_all_moved()
+
+    def test_root_finished_after_auto_validate_is_turned_off_waits_for_its_extraction(self):
+        """It waited for a check before it gained n, but n makes a new extraction due"""
+        self.context.config.autoqueue.auto_extract = True
+        self.remote.append("Top/a.rar")
+        self.write("Top/a.rar")
+        self._root_waiting_behind_another_check()
+        self.remote.append("Top/n")
+        self.cycle(2)
+        self.context.config.validate.auto_validate = False
+        self.queue("Top/n")
+        self.write("Top/n")
+        self.jobs = []
+        self.cycle(4)
+        # The nested downloads move alone, as for any root left to an extraction
+        self.assertEqual({self.G, "Top/a.rar"}, self.files(self.staging))
+
     def test_root_waiting_for_an_extraction_does_not_hold_its_nested_download(self):
         """AutoQueue may never request it: patterns_only with no match."""
         self.remote = [self.F, self.G, "Top/a.rar"]
