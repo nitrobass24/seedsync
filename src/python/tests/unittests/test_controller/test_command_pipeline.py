@@ -313,7 +313,7 @@ class TestCommandPipelineHelpers(unittest.TestCase):
         move_process = self._make_move_process("pair-1", "Top", failed_results=[])
         pipeline.active_move_processes.append(move_process)
 
-        with patch.object(pipeline, "_sweep_staged_nested") as mock_sweep:
+        with patch.object(pipeline, "sweep_staged_nested") as mock_sweep:
             pipeline.cleanup()
 
         mock_sweep.assert_called_once_with(owner)
@@ -382,7 +382,7 @@ class TestCommandPipelineHelpers(unittest.TestCase):
         move_process = self._make_move_process("pair-1", "Top/Sub/a.bin", failed_results=failed_results)
         pipeline.active_move_processes.append(move_process)
 
-        with patch.object(pipeline, "_sweep_staged_nested"):
+        with patch.object(pipeline, "sweep_staged_nested"):
             pipeline.cleanup()
         return sub_dir
 
@@ -406,9 +406,9 @@ class TestCommandPipelineHelpers(unittest.TestCase):
 
         self.assertTrue(os.path.isdir(sub_dir))
 
-    # --- _sweep_staged_nested ---
+    # --- sweep_staged_nested ---
 
-    def test_sweep_staged_nested_drops_entries_no_longer_in_staging(self):
+    def testsweep_staged_nested_drops_entries_no_longer_in_staging(self):
         pc = self._make_pair_context("pair-1")
         pc.pair_id = "pair-1"
         pc.staged_nested = {"Top/kept.bin", "Top/gone.bin"}
@@ -418,11 +418,11 @@ class TestCommandPipelineHelpers(unittest.TestCase):
         kept_path = os.path.join("/tmp/staging", "pair-1", "Top/kept.bin")
 
         with patch("controller.command_pipeline.os.path.exists", side_effect=lambda p: p == kept_path):
-            pipeline._sweep_staged_nested(pc)
+            pipeline.sweep_staged_nested(pc)
 
         self.assertEqual({"Top/kept.bin"}, pc.staged_nested)
 
-    def test_sweep_staged_nested_keeps_entries_only_in_staging_as_temp_files(self):
+    def testsweep_staged_nested_keeps_entries_only_in_staging_as_temp_files(self):
         """With lftp temp files on, an unfinished nested file is '<name>.lftp'."""
         pc = self._make_pair_context("pair-1")
         pc.pair_id = "pair-1"
@@ -433,11 +433,11 @@ class TestCommandPipelineHelpers(unittest.TestCase):
         temp_path = os.path.join("/tmp/staging", "pair-1", "Top/partial.bin.lftp")
 
         with patch("controller.command_pipeline.os.path.exists", side_effect=lambda p: p == temp_path):
-            pipeline._sweep_staged_nested(pc)
+            pipeline.sweep_staged_nested(pc)
 
         self.assertEqual({"Top/partial.bin"}, pc.staged_nested)
 
-    def test_sweep_staged_nested_clears_all_when_staging_disabled(self):
+    def testsweep_staged_nested_clears_all_when_staging_disabled(self):
         pc = self._make_pair_context("pair-1")
         pc.pair_id = "pair-1"
         pc.staged_nested = {"Top/a.bin", "Top/b.bin"}
@@ -445,11 +445,11 @@ class TestCommandPipelineHelpers(unittest.TestCase):
         pipeline._context.config.controller.use_staging = False
         pipeline._context.config.controller.staging_path = None
 
-        pipeline._sweep_staged_nested(pc)
+        pipeline.sweep_staged_nested(pc)
 
         self.assertEqual(set(), pc.staged_nested)
 
-    def test_sweep_staged_nested_drops_persisted_keys_too(self):
+    def testsweep_staged_nested_drops_persisted_keys_too(self):
         pc = self._make_pair_context("pair-1")
         pc.staged_nested = {"Top/kept.bin", "Top/gone.bin"}
         pipeline = self._make_pipeline([pc])
@@ -462,11 +462,11 @@ class TestCommandPipelineHelpers(unittest.TestCase):
         kept_path = os.path.join("/tmp/staging", "pair-1", "Top/kept.bin")
 
         with patch("controller.command_pipeline.os.path.exists", side_effect=lambda p: p == kept_path):
-            pipeline._sweep_staged_nested(pc)
+            pipeline.sweep_staged_nested(pc)
 
         self.assertEqual({persist_key("pair-1", "Top/kept.bin")}, pipeline._persist.staged_nested_file_names)
 
-    def test_sweep_staged_nested_keeps_a_pending_download_with_nothing_in_staging_yet(self):
+    def testsweep_staged_nested_keeps_a_pending_download_with_nothing_in_staging_yet(self):
         """A queued nested job has no file in staging until lftp starts it."""
         pc = self._make_pair_context("pair-1")
         pc.staged_nested = {"Top/queued.bin"}
@@ -477,7 +477,7 @@ class TestCommandPipelineHelpers(unittest.TestCase):
         pipeline._context.config.controller.staging_path = "/tmp/staging"
 
         with patch("controller.command_pipeline.os.path.exists", return_value=False):
-            pipeline._sweep_staged_nested(pc)
+            pipeline.sweep_staged_nested(pc)
 
         self.assertEqual({"Top/queued.bin"}, pc.staged_nested)
         self.assertEqual({persist_key("pair-1", "Top/queued.bin")}, pipeline._persist.staged_nested_file_names)
@@ -1255,7 +1255,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         self.assertTrue(result)
         staging = os.path.join("/tmp/staging", "pair-1")
         mock_delete_cls.assert_called_once_with(local_path=staging, file_name="Top/leaf.rar", second_local_path=None)
-        with patch.object(pipeline, "_sweep_staged_nested") as mock_sweep:
+        with patch.object(pipeline, "sweep_staged_nested") as mock_sweep:
             pipeline.active_command_processes[0].post_callback()
         mock_sweep.assert_called_once_with(pc)
 
@@ -1292,7 +1292,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         self.assertTrue(pipeline._handle_delete_local(command, top, pc, [], notify))
 
         mock_delete_cls.assert_called_once_with(local_path=local_path, file_name="Top", second_local_path=staging)
-        with patch.object(pipeline, "_sweep_staged_nested") as mock_sweep:
+        with patch.object(pipeline, "sweep_staged_nested") as mock_sweep:
             pipeline.active_command_processes[0].post_callback()
         mock_sweep.assert_called_once_with(pc)
 
@@ -1312,10 +1312,10 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         mock_delete_cls.assert_called_once_with(local_path=staging, file_name="Top/Sub/big.bin", second_local_path=None)
 
     @patch("controller.command_pipeline.CleanupLocalProcess")
-    def test_handle_cleanup_local_targets_local_path_when_staging_only_holds_nested_downloads(self, mock_cleanup_cls):
-        pipeline, pc, top, local_path, _staging = (
-            self._pipeline_with_top_at_local_path_and_a_nested_partial_in_staging()
-        )
+    def test_handle_cleanup_local_covers_local_path_and_the_nested_downloads_in_staging(self, mock_cleanup_cls):
+        """Only local_path was cleaned, so a local-only file in a staged nested
+        download was reported missing and stayed in staging (#878)."""
+        pipeline, pc, top, local_path, staging = self._pipeline_with_top_at_local_path_and_a_nested_partial_in_staging()
         stray = ModelFile("stray.txt", False)
         stray.local_size = 5
         top.add_child(stray)
@@ -1325,7 +1325,31 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         result = pipeline._handle_cleanup_local(command, top, pc, [], notify)
 
         self.assertEqual((True, []), (result, _calls))
-        self.assertEqual(local_path, mock_cleanup_cls.call_args.kwargs["local_path"])
+        mock_cleanup_cls.assert_called_once_with(
+            local_path=local_path, file_name="Top", relative_paths=["stray.txt"], second_local_path=staging
+        )
+        with patch.object(pipeline, "sweep_staged_nested") as mock_sweep:
+            pipeline.active_command_processes[0].post_callback()
+        mock_sweep.assert_called_once_with(pc)
+        pc.local_scan_process.force_scan.assert_called_once()
+        pc.active_scan_process.force_scan.assert_called_once()
+
+    @patch("controller.command_pipeline.CleanupLocalProcess")
+    def test_handle_cleanup_local_rejects_folder_with_an_overlapping_staging_move(self, mock_cleanup_cls):
+        pipeline, pc, top, _local_path, _staging = (
+            self._pipeline_with_top_at_local_path_and_a_nested_partial_in_staging()
+        )
+        stray = ModelFile("stray.txt", False)
+        stray.local_size = 5
+        top.add_child(stray)
+        pipeline.active_move_processes = [MagicMock(pair_id="pair-1", file_name="Top/Sub/big.bin")]
+        command = Command(Command.Action.CLEANUP_LOCAL, "Top", pair_id="pair-1")
+        calls, notify = self._make_notify()
+
+        self.assertFalse(pipeline._handle_cleanup_local(command, top, pc, [], notify))
+
+        self.assertEqual(["A staging move is in progress for 'Top/Sub/big.bin'"], calls)
+        mock_cleanup_cls.assert_not_called()
 
     @patch("controller.command_pipeline.DeleteRemoteProcess")
     def test_handle_delete_remote_nested_uses_full_path(self, mock_delete_cls):
@@ -1371,7 +1395,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
 
         self.assertTrue(result, calls)
         mock_cleanup_cls.assert_called_once_with(
-            local_path="/local", file_name="Top/Extras", relative_paths=["stray.nfo"]
+            local_path="/local", file_name="Top/Extras", relative_paths=["stray.nfo"], second_local_path=None
         )
 
     # --- delete/cleanup guards against in-flight jobs ---

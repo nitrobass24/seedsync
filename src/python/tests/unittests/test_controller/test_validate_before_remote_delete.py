@@ -1,0 +1,607 @@
+# Copyright 2017, Inderpreet Singh, All rights reserved.
+
+import logging
+import os
+import tempfile
+import unittest
+from datetime import datetime
+from unittest.mock import MagicMock, patch
+
+from common import Config, Status
+from controller import AutoQueue, AutoQueuePersist, Controller
+from controller.command_pipeline import CommandPipeline
+from controller.controller_persist import ControllerPersist
+from controller.extract import ExtractCompletedResult
+from controller.model_builder import ModelBuilder
+from controller.model_registry import ModelRegistry
+from controller.model_updater import ModelUpdater
+from controller.pair_context import PairContext
+from controller.persist_sync import PersistSync
+from controller.scan.scanner_process import ScannerResult
+from controller.validate.validate_process import (
+    ValidateCompletedResult,
+    ValidateFailedResult,
+    ValidateProcess,
+    ValidateStatus,
+    ValidateStatusResult,
+)
+from controller.validation_retries import ValidationRetries
+from lftp import LftpError, LftpJobStatus
+from model import Model, ModelFile
+from system import SystemFile
+
+S = ModelFile.State
+Action = Controller.Command.Action
+
+
+def _folder(**sizes: int) -> SystemFile:
+    folder = SystemFile("Show", sum(sizes.values()), True)
+    for name, size in sizes.items():
+        folder.add_child(SystemFile(name, size))
+    return folder
+
+
+class TestValidateBeforeRemoteDelete(unittest.TestCase):
+    """Auto-validate with auto-delete-remote (#881), through the real pipeline,
+    updater, model and AutoQueue; only the worker processes are faked."""
+
+    def setUp(self):
+        self._build()
+
+    def _build(self, *, auto_validate: bool = True, staging: bool = False):
+        self.config = Config()
+        self.config.general.exclude_patterns = ""
+        self.config.controller.use_staging = staging
+        self.config.controller.staging_path = "/staging"
+        self.config.controller.enable_nested_navigation = True
+        self.config.autoqueue.enabled = False
+        self.config.autoqueue.patterns_only = False
+        self.config.autoqueue.auto_extract = False
+        self.config.autoqueue.auto_delete_remote = True
+        self.config.validate.enabled = True
+        self.config.validate.auto_validate = auto_validate
+        context = MagicMock()
+        context.config = self.config
+        context.status = Status()
+        context.args.umask = None
+        context.path_pairs_config = None
+        context.logger = logging.getLogger(self.__class__.__name__)
+
+        self.pc = PairContext(
+            pair_id=None,
+            name="Default",
+            remote_path="/remote",
+            local_path="/local",
+            effective_local_path="/staging" if staging else "/local",
+            lftp=MagicMock(),
+            active_scanner=MagicMock(),
+            local_scanner=MagicMock(),
+            remote_scanner=MagicMock(),
+            active_scan_process=MagicMock(),
+            local_scan_process=MagicMock(),
+            remote_scan_process=MagicMock(),
+            model_builder=ModelBuilder(),
+        )
+        self.pc.active_scan_process.pop_latest_result.return_value = None
+        self.persist = ControllerPersist()
+        self.registry = ModelRegistry(Model())
+        extract = self.extract = MagicMock()
+        extract.worker.pop_latest_statuses.return_value = None
+        extract.pop_completed.return_value = []
+        extract.pop_failed.return_value = []
+        self.validate = MagicMock()
+        self.logger = MagicMock()
+        sync = PersistSync([self.pc], self.persist)
+        self.pipeline = CommandPipeline(
+            pair_contexts=[self.pc],
+            registry=self.registry,
+            persist=self.persist,
+            context=context,
+            password=None,
+            mp_logger=MagicMock(),
+            extract_process=extract,
+            validate_process=self.validate,
+            logger=self.logger,
+            sync_persist_callback=sync.sync,
+        )
+        self.now = 1000.0
+        self.pipeline.validation_retries = ValidationRetries(clock=lambda: self.now)
+        self.updater = ModelUpdater(
+            pair_contexts=[self.pc],
+            persist=self.persist,
+            pipeline=self.pipeline,
+            registry=self.registry,
+            extract_process=extract,
+            validate_process=self.validate,
+            context=context,
+            password=None,
+            logger=self.logger,
+            persist_sync=sync,
+        )
+        controller = MagicMock()
+        controller.get_model_files.side_effect = self.registry.get_files
+        controller.get_model_files_and_add_listener.side_effect = self.registry.get_files_and_add_listener
+        self.queue_command = controller.queue_command
+        self.auto_queue = AutoQueue(context, AutoQueuePersist(), controller)
+
+    def _cycle(self, *, remote=None, local=None, validating=False, passed=False, failed=None):
+        """One update + auto-queue cycle. Returns (root state, validation queued, remote delete sent)."""
+        now = datetime.now()
+        for process, files in ((self.pc.remote_scan_process, remote), (self.pc.local_scan_process, local)):
+            process.pop_latest_result.return_value = files and ScannerResult(timestamp=now, files=files)
+        self.pc.lftp.status.return_value = []
+        statuses = [ValidateStatus("Show", True, ValidateStatus.State.VALIDATING)] if validating else []
+        self.validate.worker.pop_latest_statuses.return_value = (
+            None if validating is None else ValidateStatusResult(now, statuses)
+        )
+        self.validate.pop_completed.return_value = (
+            [ValidateCompletedResult(now, passed if isinstance(passed, str) else "Show", True)] if passed else []
+        )
+        self.validate.pop_failed.return_value = [failed] if failed else []
+        self.validate.validate.reset_mock()
+        self.queue_command.reset_mock()
+        self.updater.update()
+        self.auto_queue.process()
+        deletes = [c for c in self.queue_command.call_args_list if c[0][0].action == Action.DELETE_REMOTE]
+        return self.registry.get_file("Show").state, self.validate.validate.called, bool(deletes)
+
+    def _command(self, action, filename):
+        command = Controller.Command(action, filename)
+        callback = MagicMock()
+        command.add_callback(callback)
+        self.pipeline.queue(command)
+        self.pipeline.step()
+        return callback
+
+    @staticmethod
+    def _error(mismatch=False):
+        return ValidateFailedResult(datetime.now(), "Show", True, error_message="x", is_checksum_mismatch=mismatch)
+
+    def test_queueing_drops_the_roots_previous_result(self):
+        """A validated folder gains a remote file; once that is downloaded the folder
+        must be validated again, not have its remote copy deleted on the old pass."""
+        for queued in ("Show/ep2", "Show"):
+            with self.subTest(queued=queued):
+                self._build()
+                both = _folder(ep1=10, ep2=20)
+                self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10)])
+                self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
+
+                self.assertEqual((S.DEFAULT, False, False), self._cycle(remote=[both]))
+                self._command(Action.QUEUE, queued)
+                self.pc.lftp.queue.assert_called_once()
+                # The job finishes between two status polls, so it is never seen running
+                self.assertEqual((S.DOWNLOADED, True, False), self._cycle(local=[both]))
+                self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
+
+    def test_queueing_drops_the_roots_corrupt_record(self):
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        self.assertEqual((S.CORRUPT, False, False), self._cycle(failed=self._error(mismatch=True)))
+        self._command(Action.QUEUE, "Show/ep1")
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+
+    def test_queueing_keeps_a_corrupt_record_nothing_will_recheck(self):
+        """With auto-validate off the folder would read Downloaded, and its remote copy be deleted"""
+        self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10)])
+        self.assertEqual((S.CORRUPT, False, False), self._cycle(failed=self._error(mismatch=True)))
+        self.config.validate.auto_validate = False
+
+        grown = _folder(ep1=10, ep3=30)
+        self.assertEqual((S.DEFAULT, False, False), self._cycle(remote=[grown]))
+        self._command(Action.QUEUE, "Show/ep3").on_success.assert_called_once_with()
+        self.assertEqual((S.CORRUPT, False, False), self._cycle(local=[grown]))
+
+    def test_queue_is_refused_while_the_root_is_being_validated(self):
+        """A check that started before a new file arrived must not vouch for it"""
+        both = _folder(ep1=10, ep2=20)
+        for queued in ("Show/ep2", "Show"):
+            for validating in (True, False):  # running, or requested and not reported yet
+                with self.subTest(queued=queued, validating=validating):
+                    self._build()
+                    self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10)])
+                    self._cycle(remote=[both], validating=validating)
+                    callback = self._command(Action.QUEUE, queued)
+                    callback.on_failure.assert_called_once_with("A validation is in progress for 'Show'")
+                    self.pc.lftp.queue.assert_not_called()
+
+                    self.assertEqual((S.DEFAULT, False, False), self._cycle(passed=True))
+                    self.assertEqual({"Show"}, self.persist.validated_file_names)
+
+                    self._command(Action.QUEUE, queued).on_success.assert_called_once_with()
+                    self.assertEqual((S.DOWNLOADED, True, False), self._cycle(local=[both]))
+
+    def test_only_one_validation_is_requested_at_a_time(self):
+        """A second request would still be running once the first result ends the wait"""
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        self._command(Action.VALIDATE, "Show")
+        self.validate.validate.assert_called_once()
+
+        # Validating by hand turns a Validated file Downloaded, which auto-validates
+        self._cycle(passed=True)
+        self._command(Action.VALIDATE, "Show")
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle())
+
+    def test_queue_is_accepted_after_the_validate_worker_died(self):
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        self.config.validate.auto_validate = False  # or the lost check is requested again
+        self.validate.recreate_if_dead.return_value = True
+        self.pipeline.propagate_exceptions()
+        # A result it did deliver is applied in the next update, so not before that
+        self._command(Action.QUEUE, "Show").on_failure.assert_called_once()
+        self._cycle()
+        self._command(Action.QUEUE, "Show").on_success.assert_called_once_with()
+
+    def test_validate_is_sent_to_the_worker_that_replaced_a_dead_one(self):
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        self.validate.validate.reset_mock()
+        self.validate.recreate_if_dead.return_value = True
+        self.pipeline.propagate_exceptions()
+        self._command(Action.VALIDATE, "Show").on_success.assert_called_once_with()
+        self.validate.validate.assert_called_once()
+        self._cycle()
+        # That request is still waited for
+        self._command(Action.QUEUE, "Show").on_failure.assert_called_once()
+
+    def test_turning_auto_validate_on_applies_without_a_restart(self):
+        self._build(auto_validate=False)
+        self.config.validate.auto_validate = True
+        folder = [_folder(ep1=10)]
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle(remote=folder, local=folder))
+
+    def test_turning_auto_validate_off_applies_without_a_restart(self):
+        self.config.validate.auto_validate = False
+        folder = [_folder(ep1=10)]
+        self.assertEqual((S.DOWNLOADED, False, True), self._cycle(remote=folder, local=folder))
+
+    def test_validation_errors_are_retried_until_a_pass(self):
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        for _ in range(5):
+            self.assertEqual((S.VALIDATING, False, False), self._cycle(validating=True))
+            self.assertEqual((S.DOWNLOADED, False, False), self._cycle(failed=self._error()))
+            self.now += 1800
+            self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+        self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
+
+    def test_deferred_move_sees_this_cycles_scan(self):
+        """The move leaves incomplete nested downloads in staging, judged by the model:
+        it must not run on last cycle's rows, where a since-grown file looks complete."""
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        for result in ({"passed": True}, {"failed": self._error()}):
+            with self.subTest(result=result):
+                sizes: list[int | None] = []
+                grown = 20 if "passed" in result else 30
+
+                def record(_pair_id: str | None, name: str, sizes: list[int | None] = sizes):
+                    sizes.append(self.registry.get_file(name).remote_size)
+
+                with patch.object(self.pipeline, "spawn_deferred_move", side_effect=record):
+                    self._cycle(remote=[_folder(ep1=grown)], **result)
+                self.assertEqual([grown], sizes)
+
+    def _start(self):
+        folder = [_folder(ep1=10)]
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle(remote=folder, local=folder))
+
+    def _assert_retried_after(self, delay: int):
+        """The check that is running now fails; the next one is requested `delay` seconds later"""
+        self._cycle(validating=True)
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(failed=self._error()))
+        self.now += delay - 1
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle())
+        self.now += 1
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+
+    def _kill_worker(self):
+        self.validate.recreate_if_dead.return_value = True
+        self.pipeline.propagate_exceptions()
+        self.validate.recreate_if_dead.return_value = False
+
+    def _requested(self) -> list[str]:
+        return sorted(call[0][0].name for call in self.validate.validate.call_args_list)
+
+    def test_retry_delay_doubles_up_to_half_an_hour(self):
+        self._start()
+        for delay in (60, 120, 240, 480, 960, 1800, 1800):
+            self._assert_retried_after(delay)
+
+    def test_retry_delay_starts_over_after_a_result(self):
+        for result in ({"passed": True}, {"failed": self._error(mismatch=True)}):
+            with self.subTest(result=result):
+                self._build()
+                self._start()
+                self._assert_retried_after(60)
+                self._assert_retried_after(120)
+                self._cycle(**result)
+                self.persist.validated_file_names.clear()
+                self.persist.corrupt_file_names.clear()
+                self.updater.sync_persist_to_all_builders()
+                self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+                self._assert_retried_after(60)
+
+    def test_queueing_or_validating_by_hand_ends_the_retry_delay(self):
+        for action, filename in ((Action.QUEUE, "Show"), (Action.QUEUE, "Show/ep1"), (Action.VALIDATE, "Show")):
+            with self.subTest(action=action, filename=filename):
+                self._build()
+                self._start()
+                self._assert_retried_after(60)
+                self._cycle(failed=self._error())
+                self.validate.validate.reset_mock()
+
+                self._command(action, filename).on_success.assert_called_once_with()
+                if action == Action.VALIDATE:
+                    self.validate.validate.assert_called_once()
+                    self.assertEqual((S.DOWNLOADED, False, False), self._cycle())
+                else:
+                    self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+                self._assert_retried_after(60)
+
+    def test_error_before_the_file_was_seen_validating_is_retried(self):
+        self._start()
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(failed=self._error()))
+        self.now += 60
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+
+    def test_error_during_extraction_is_retried_once_extracted(self):
+        for root in (SystemFile("Show", 10), _folder(ep1=10)):
+            with self.subTest(is_dir=root.is_dir):
+                self._build()
+                self._cycle(remote=[root], local=[root])
+                self._cycle(failed=self._error())
+                self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Show", root.is_dir)]
+                self.assertEqual((S.EXTRACTED, False, False), self._cycle())
+                self.extract.pop_completed.return_value = []
+                self.now += 60
+                self.assertEqual((S.EXTRACTED, True, False), self._cycle())
+
+    def test_folder_extracted_while_another_file_is_checked_is_validated(self):
+        movie, show = SystemFile("Movie", 5), _folder(ep1=10)
+        self._cycle(remote=[movie, show], local=[movie])
+        self.assertEqual(["Movie"], self._requested())
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(local=[movie, show]))
+        self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Show", True)]
+        self.assertEqual((S.EXTRACTED, False, False), self._cycle())
+        self.extract.pop_completed.return_value = []
+        self._cycle(passed="Movie")
+        self.assertEqual([Action.DELETE_REMOTE], [c[0][0].action for c in self.queue_command.call_args_list])
+        self.assertEqual("Movie", self.queue_command.call_args[0][0].filename)
+        self.assertEqual(["Show"], self._requested())
+        self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
+
+    def test_folder_extracted_in_an_earlier_session_is_not_validated(self):
+        self.persist.extracted_file_names.add("Show")
+        self.updater.sync_persist_to_all_builders()
+        folder = [_folder(ep1=10)]
+        self.assertEqual((S.EXTRACTED, False, False), self._cycle(remote=folder, local=folder))
+
+    def test_local_scan_landing_before_the_remote_one_is_validated(self):
+        self.persist.downloaded_file_names.add("Show")
+        self.updater.sync_persist_to_all_builders()
+        folder = [_folder(ep1=10)]
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(local=folder))
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle(remote=folder))
+
+    def test_dead_worker_releases_the_row_and_its_queue(self):
+        """Neither the root it was checking nor one waiting behind it is left behind"""
+        files = [_folder(ep1=10), SystemFile("Movie", 5)]
+        self._start()
+        self.assertEqual((S.VALIDATING, False, False), self._cycle(remote=files, local=files, validating=True))
+        self._command(Action.VALIDATE, "Movie").on_success.assert_called_once_with()
+
+        self._kill_worker()
+        # The new worker has no status to report until it gets a request
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle(validating=None))
+        first = self._requested()
+        self._cycle(passed=first[0])
+        self.assertEqual(["Movie", "Show"], sorted(first + self._requested()))
+
+    def test_dead_worker_does_not_leave_the_row_refusing_validate(self):
+        self._start()
+        self._cycle(validating=True)
+        self.config.validate.auto_validate = False
+        self._kill_worker()
+        self._cycle(validating=None)
+        self._command(Action.VALIDATE, "Show").on_success.assert_called_once_with()
+
+    def test_validation_that_keeps_killing_the_worker_is_delayed(self):
+        self._start()
+        self._kill_worker()
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+        self._kill_worker()
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle())
+        self.now += 60
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+
+    def test_root_extracted_while_held_is_validated(self):
+        self._build(staging=True)
+        self.pipeline.active_move_processes = [MagicMock(pair_id=None, file_name="Show/ep1")]
+        folder = [_folder(ep1=10)]
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=folder, local=folder))
+        self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Show", True)]
+        self.assertEqual((S.EXTRACTED, False, False), self._cycle())
+        self.extract.pop_completed.return_value = []
+
+        self.pipeline.active_move_processes = []
+        self.assertEqual((S.EXTRACTED, True, False), self._cycle())
+
+    def test_staging_move_follows_the_validation(self):
+        self._build(staging=True)
+        with patch.object(self.pipeline, "spawn_move_process") as move:
+            self._start()
+            self._cycle(validating=True)
+            move.assert_not_called()
+            self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
+            move.assert_called_once_with("Show", self.pc)
+
+    def test_nothing_is_requested_without_an_lftp_status(self):
+        """The row may predate a job that was just queued on it"""
+        self.pc.lftp.status.side_effect = LftpError("x")
+        folder = [_folder(ep1=10)]
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=folder, local=folder))
+        self.pc.lftp.status.side_effect = None
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+
+    def test_empty_remote_folder_with_no_local_copy_is_not_validated(self):
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder()]))
+
+    LIBRARY = tuple(f"Old{i}" for i in range(8))
+
+    def _load_library(self) -> list[SystemFile]:
+        files = [_folder(ep1=10), *(SystemFile(name, 5) for name in self.LIBRARY)]
+        self._cycle(remote=files, local=files)
+        return files
+
+    def test_existing_files_are_validated_one_at_a_time(self):
+        self._load_library()
+        checked: list[str] = []
+        while requested := self._requested():
+            self.assertEqual(1, len(requested))
+            self.assertEqual(set(requested), self.pipeline.pending_validation_keys)
+            self._cycle()
+            self.assertEqual([], self._requested())
+            checked += requested
+            self._cycle(passed=requested[0])
+        self.assertEqual(sorted(["Show", *self.LIBRARY]), sorted(checked))
+
+    def test_new_download_is_validated_before_existing_files(self):
+        files = self._load_library()
+        running = self._requested()[0]
+        new = SystemFile("New", 5)
+        self._cycle(remote=[*files, new])
+        self._command(Action.QUEUE, "New").on_success.assert_called_once_with()
+        self._cycle(local=[*files, new])
+        self.assertEqual([], self._requested())
+        self._cycle(passed=running)
+        self.assertEqual(["New"], self._requested())
+
+    def test_root_waiting_in_staging_is_validated_before_existing_files(self):
+        self._build(staging=True)
+        self.pc.pending_completion = {"Old5"}
+        self._load_library()
+        self.assertEqual(["Old5"], self._requested())
+
+    def test_turning_auto_validate_off_stops_the_backlog(self):
+        self._load_library()
+        running = self._requested()[0]
+        self.config.validate.auto_validate = False
+        self.assertEqual({running}, self.pipeline.pending_validation_keys)
+        self._cycle(passed=running)
+        self._cycle()
+        self.assertEqual([], self._requested())
+        self.assertEqual(set(), self.pipeline.pending_validation_keys)
+
+    def test_validation_that_kills_the_worker_does_not_starve_the_others(self):
+        self._load_library()
+        killer = self._requested()
+        self._kill_worker()
+        self._cycle(validating=None)
+        self.assertEqual(killer, self._requested())
+        self._kill_worker()
+        self._cycle(validating=None)
+        self.assertEqual(1, len(self._requested()))
+        self.assertNotEqual(killer, self._requested())
+
+    def test_manual_validate_is_not_delayed_by_an_automatic_one(self):
+        self._load_library()
+        waiting = next(name for name in self.LIBRARY if name not in self._requested())
+        self.validate.validate.reset_mock()
+        self._command(Action.VALIDATE, waiting).on_success.assert_called_once_with()
+        self.assertEqual([waiting], self._requested())
+
+    def test_queue_refusal_ends_after_the_validate_worker_died(self):
+        """With auto-validate on the lost check is requested again, so once that has ended"""
+        self._start()
+        self._kill_worker()
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle(validating=None))
+        self._command(Action.QUEUE, "Show").on_failure.assert_called_once()
+        self._cycle(failed=self._error())
+        self._command(Action.QUEUE, "Show").on_success.assert_called_once_with()
+
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+        self._cycle(passed=True)
+        self._command(Action.QUEUE, "Show").on_success.assert_called_once_with()
+
+    def test_not_requested_while_a_command_changes_the_root(self):
+        for filename in ("Show", "Show/ep1"):
+            with self.subTest(filename=filename):
+                self._build()
+                self.pipeline.active_command_processes = [MagicMock(filename=filename)]
+                folder = [_folder(ep1=10)]
+                self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=folder, local=folder))
+                self.pipeline.active_command_processes = []
+                self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+
+    def test_not_requested_while_a_nested_download_waits_for_its_move(self):
+        self._build(staging=True)
+        self.pc.staged_nested = {"Show/ep1"}
+        folder = [_folder(ep1=10)]
+        with patch.object(self.pipeline, "in_staging", return_value=True):
+            self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=folder, local=folder))
+        self.pc.staged_nested = set()
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+
+    def test_not_requested_while_lftp_lists_a_nested_job(self):
+        """A nested folder reads Downloaded as soon as its files are complete, its job still listed"""
+        season = SystemFile("S1", 10, True)
+        season.add_child(SystemFile("ep1", 10))
+        show = SystemFile("Show", 10, True)
+        show.add_child(season)
+        job = LftpJobStatus(1, LftpJobStatus.Type.MIRROR, LftpJobStatus.State.RUNNING, "Show/S1", "")
+        self.pc.lftp.status.side_effect = lambda: [job]
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[show], local=[show]))
+        self.pc.lftp.status.side_effect = None
+        self.assertEqual((S.DOWNLOADED, True, False), self._cycle())
+
+    def test_validates_the_copy_that_holds_the_root(self):
+        for in_staging, expected in (({"/staging/Show"}, "/staging"), (set[str](), "/local")):
+            with self.subTest(expected=expected):
+                self._build(staging=True)
+                with patch("controller.command_pipeline.os.path.exists", side_effect=in_staging.__contains__):
+                    self._start()
+                self.assertEqual(expected, self.validate.validate.call_args[0][0].local_path)
+
+    def test_excluded_remote_only_file_does_not_fail_an_automatic_validation(self):
+        """The automatic request, run by the real worker code: 'x.nfo' was never downloaded."""
+        self.config.general.exclude_patterns = "*.nfo"
+        worker = ValidateProcess()
+        self.addCleanup(worker.close_queues)
+        ssh = MagicMock()
+        ssh.shell.side_effect = lambda cmd, **_: (
+            b"./ep1\0./x.nfo\0" if "find" in cmd else b"b026324c6904b2a9cb4b88d6d61c81d1  ep1"
+        )
+        with tempfile.TemporaryDirectory() as local:
+            self.pc.local_path = self.pc.effective_local_path = local
+            os.mkdir(os.path.join(local, "Show"))
+            with open(os.path.join(local, "Show", "ep1"), "w") as f:
+                f.write("1\n")
+            self.config.validate.algorithm = "md5"
+            self._cycle(remote=[_folder(**{"ep1": 2, "x.nfo": 5})], local=[_folder(ep1=2)])
+            self.validate.validate.assert_called_once()
+            with patch.object(worker, "_create_ssh", return_value=ssh):
+                worker._validate_file(self.validate.validate.call_args[0][0])  # raises on a mismatch
+
+    def test_root_that_will_not_be_validated_any_more_leaves_staging(self):
+        for reason in ("turned off", "remote copy gone"):
+            with self.subTest(reason=reason):
+                self._build(staging=True)
+                self.pc.pending_completion = {"Show"}
+
+                def spawn(name: str, _pc: PairContext, moved: set[str] = self.pipeline.moved_file_keys):
+                    moved.add(name)
+
+                with patch.object(self.pipeline, "spawn_move_process", side_effect=spawn) as move:
+                    self.pipeline.active_command_processes = [MagicMock(filename="Show/ep1")]
+                    folder = [_folder(ep1=10)]
+                    self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=folder, local=folder))
+                    move.assert_not_called()
+                    if reason == "turned off":
+                        self.config.validate.auto_validate = False
+                        self._cycle()
+                    else:
+                        self._cycle(remote=[SystemFile("Movie", 5)])
+                    move.assert_called_once_with("Show", self.pc)
