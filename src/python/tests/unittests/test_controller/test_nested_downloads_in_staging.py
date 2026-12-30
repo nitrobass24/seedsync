@@ -1515,6 +1515,7 @@ class TestPartialStagedCopy(_StagingHarness):
         with self.failing_moves():
             self.cycle(2)
         self.assertEqual({self.F: SIZE, self.G: SIZE}, self.pc.complete_in_staging)
+        self.active_names = ["Top"]
         before = self.scan_staging()
         self.pc.lftp.queue.side_effect = lambda *_, **__: self.write(self.F, SIZE // 2)
         self.pipeline.queue(Command(Action.QUEUE, "Top", PAIR))
@@ -1540,11 +1541,26 @@ class TestPartialStagedCopy(_StagingHarness):
         """Nothing was queued: the size on disk no longer is the recorded one"""
         self.download_smaller_version()
         self.cycle()
+        self.validate.finish()
+        with self.failing_moves():
+            self.cycle(2)
         self.write(self.F, SIZE // 2)
-        self.validate.requests = []
-        self.updater._process_validation_results([ValidateCompletedResult(datetime.now(), "Top", True, PAIR)], [])
         self.cycle(3)
         self.assertEqual({self.F: SIZE * 2, self.G: SIZE * 2}, self.sizes(self.local))
+
+    def test_smaller_version_of_a_nested_download_moves_once_a_staging_scan_has_it(self):
+        self.write(self.F, SIZE * 2, root=self.local)
+        self.cycle()
+        self.queue(self.F)
+        self.write(self.F)
+        self.cycle()
+        before = self.scan_staging()
+        self.jobs = []
+        self.cycle(staging_scan=before)
+        self.assertEqual(SIZE * 2, self.sizes(self.local)[self.F])
+        self.cycle(3)
+        self.assert_local_copy_is_complete()
+        self.assertEqual([], os.listdir(self.staging))
 
     def test_nothing_is_taken_for_complete_while_the_lftp_status_is_unknown(self):
         """A job may be writing there"""
@@ -1552,7 +1568,7 @@ class TestPartialStagedCopy(_StagingHarness):
             self.write(name)
         self.start()
         self.jobs = None
-        self.cycle(2)
+        self.cycle()
         self.assertEqual({}, self.pc.complete_in_staging)
 
     def test_queueing_again_forgets_what_was_complete(self):
