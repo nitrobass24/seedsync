@@ -65,6 +65,8 @@ Cleanup Local decides what is "local-only" by comparing against the seedbox list
 
 In those cases the button is disabled. Deletions are double-click confirmed, like the delete buttons.
 
+A folder that is a symlink to somewhere outside the download folder is refused, as it already is for Delete Local: nothing is removed and an error is logged.
+
 ### Nested folder navigation
 
 By default the Dashboard works on top-level items only: queueing a folder transfers everything in it. Turn on **Settings → Other Settings → Enable nested folder navigation** to work inside folders.
