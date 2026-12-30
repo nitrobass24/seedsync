@@ -221,9 +221,14 @@ class ValidateProcess(AppProcess):
         Local-only files (e.g. extracted archive contents) say nothing about the
         download and don't fail it.
         """
-        # Both sets hold paths relative to the validated directory
+
+        def fail(error: OSError) -> None:
+            raise error
+
+        # Both sets hold paths relative to the validated directory. os.walk skips a folder it
+        # can't read, whose files would then pass for ones that were never downloaded.
         local_paths: set[str] = set()
-        for root, _dirs, files in os.walk(local_dir):
+        for root, _dirs, files in os.walk(local_dir, onerror=fail):
             for filename in files:
                 local_paths.add(os.path.relpath(os.path.join(root, filename), local_dir))
 
@@ -231,7 +236,9 @@ class ValidateProcess(AppProcess):
         # the prefix of absolute paths wouldn't be known here. NUL-separated, so names that
         # differ only in whitespace stay distinct.
         remote_dir = os.path.join(req.remote_path, req.name)
-        find_cmd = f"cd {self._escape_remote(remote_dir)} && find . -type f -print0"
+        # cd would look a relative path up in the remote user's CDPATH too
+        cd_path = remote_dir if remote_dir.startswith(("/", "~/")) else f"~/{remote_dir}"
+        find_cmd = f"cd {self._escape_remote(cd_path)} && find . -type f -print0"
         try:
             listing = sshcp.shell(find_cmd).decode()
         except Exception as e:

@@ -491,6 +491,38 @@ class TestValidateProcess(unittest.TestCase):
                 error = self._validate_trees(remote, {"a.mkv": "a", path: "broken"}, pattern)
                 self.assertIn(f"Checksum mismatch for mydir/{path}:", error or "")
 
+    def test_unreadable_local_folder_is_an_error_even_if_excluded(self):
+        """Its files can't be told from files that were never downloaded."""
+        scandir = os.scandir
+
+        def deny_sample(path):
+            if str(path).endswith("local/mydir/Sample"):
+                raise PermissionError(13, "Permission denied", path)
+            return scandir(path)
+
+        remote = {"a.mkv": "a", "Sample/s.mkv": "remote"}
+        with patch("os.scandir", side_effect=deny_sample):
+            error = self._validate_trees(remote, {"a.mkv": "a", "Sample/s.mkv": "broken"}, "Sample/")
+        self.assertIn("Permission denied", error or "")
+
+    def test_relative_remote_path_is_not_looked_up_in_cdpath(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for path in ("home/dl/mydir/a", "elsewhere/dl/mydir/b"):
+                os.makedirs(os.path.join(tmp, os.path.dirname(path)))
+                with open(os.path.join(tmp, path), "w"):
+                    pass
+            home = os.path.join(tmp, "home")
+            env = {**os.environ, "HOME": home, "CDPATH": os.path.join(tmp, "elsewhere")}
+            ssh_mock = MagicMock()
+            ssh_mock.shell.side_effect = lambda cmd: subprocess.check_output(["sh", "-c", cmd], cwd=home, env=env)
+            req = self._make_request(name="mydir", is_dir=True, remote_path="dl")
+            with (
+                patch.object(self.process, "_hash_local_file", return_value="abc"),
+                patch.object(self.process, "_hash_remote_file", return_value="abc"),
+            ):
+                # Raises on a mismatch
+                self.process._validate_directory(req, os.path.join(home, "dl", "mydir"), ssh_mock)
+
     def test_empty_remote_listing_fails_when_there_are_local_files(self):
         error = self._validate_trees({}, {"a.mkv": "a"})
         self.assertEqual("Directory validation failed for mydir: No remote files to compare", error)
