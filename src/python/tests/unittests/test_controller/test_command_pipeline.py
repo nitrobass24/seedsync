@@ -911,6 +911,21 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         leaf = ModelFile("leaf.txt", False)
         self.assertIsNone(CommandPipeline._find_active_job_conflict(leaf))
 
+    # --- _handle_validate ---
+
+    def test_handle_validate_passes_the_exclude_patterns(self):
+        pc = self._make_pair_context("pair-1")
+        pipeline = self._make_pipeline([pc])
+        pipeline._context.config.general.exclude_patterns = "*.nfo"
+        file = ModelFile("Top", True)
+        file.local_size = file.remote_size = 100
+        file.state = ModelFile.State.DOWNLOADED
+        _calls, notify = self._make_notify()
+
+        self.assertTrue(pipeline._handle_validate(Command(Command.Action.VALIDATE, "Top"), file, pc, notify))
+
+        self.assertEqual("*.nfo", pipeline._validate_process.validate.call_args[0][0].exclude_patterns)
+
     # --- _handle_queue ---
 
     def test_handle_queue_nested_uses_full_path_and_succeeds(self):

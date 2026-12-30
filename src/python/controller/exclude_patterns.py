@@ -38,10 +38,9 @@ def filter_excluded_files(files: list[SystemFile], exclude_patterns_str: str) ->
     directories only.  Matching is case-insensitive.  Directory matches drop the
     entire subtree.
     """
-    parsed = parse_exclude_patterns(exclude_patterns_str)
-    if not parsed:
+    patterns = _split_dir_only(exclude_patterns_str)
+    if not patterns:
         return files
-    patterns = [(p.rstrip("/"), p.endswith("/")) for p in parsed]
     result: list[SystemFile] = []
     for f in files:
         if _matches_exclude(f.name, f.is_dir, patterns):
@@ -50,6 +49,19 @@ def filter_excluded_files(files: list[SystemFile], exclude_patterns_str: str) ->
             f = _filter_children(f, patterns)
         result.append(f)
     return result
+
+
+def is_excluded_file(rel_path: str, exclude_patterns_str: str) -> bool:
+    """Return True if filter_excluded_files would drop the file at *rel_path*,
+    either by its own name or with one of the directories above it."""
+    patterns = _split_dir_only(exclude_patterns_str)
+    *dirs, name = rel_path.split("/")
+    return _matches_exclude(name, False, patterns) or any(_matches_exclude(d, True, patterns) for d in dirs)
+
+
+def _split_dir_only(exclude_patterns_str: str) -> list[tuple[str, bool]]:
+    """Parse the pattern string into the (glob, dir_only) tuples _matches_exclude takes."""
+    return [(p.rstrip("/"), p.endswith("/")) for p in parse_exclude_patterns(exclude_patterns_str)]
 
 
 def _matches_exclude(name: str, is_dir: bool, patterns: list[tuple[str, bool]]) -> bool:

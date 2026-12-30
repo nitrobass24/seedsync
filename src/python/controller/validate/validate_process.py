@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, override
 
 from common import AppProcess, PipeStream, escape_remote_path_double, escape_remote_path_single
 
+from ..exclude_patterns import is_excluded_file
+
 if TYPE_CHECKING:
     from ssh import Sshcp
 
@@ -32,6 +34,7 @@ class ValidateRequest:
     remote_username: str
     remote_password: str | None
     remote_port: int
+    exclude_patterns: str
 
 
 @dataclass
@@ -78,6 +81,9 @@ class ChecksumMismatchError(ValueError):
 
 
 _ALLOWED_ALGORITHMS = frozenset({"md5", "sha1", "sha256"})
+
+# Slowest rate a remote is expected to hash at; sets how long to wait for a large file
+_MIN_HASH_BYTES_PER_SEC = 10_000_000
 
 
 class ValidateProcess(AppProcess):
@@ -208,52 +214,56 @@ class ValidateProcess(AppProcess):
             self.logger.info(f"Validated {req.name}: {local_hash}")
 
     def _validate_directory(self, req: ValidateRequest, local_dir: str, sshcp: Sshcp) -> None:
-        """Validate all files in a directory by comparing local and remote checksums.
+        """Check that every remote file in a directory exists locally with the same checksum.
 
-        Performs symmetric validation: collects local file set via os.walk and
-        remote file set via SSH 'find', then compares the union of both sets.
-        Files only on one side are flagged as mismatches.
+        A remote file that is missing locally is fine if it matches the exclude
+        patterns; one that was downloaded anyway is compared like any other.
+        Local-only files (e.g. extracted archive contents) say nothing about the
+        download and don't fail it.
         """
-        # Build local file set (relative paths from local_dir)
-        local_rel_paths: set[str] = set()
-        for root, _dirs, files in os.walk(local_dir):
-            for filename in files:
-                local_file = os.path.join(root, filename)
-                rel_path = os.path.relpath(local_file, req.local_path)
-                local_rel_paths.add(rel_path)
 
-        # Build remote file set via SSH find
+        def fail(error: OSError) -> None:
+            raise error
+
+        # Both sets hold paths relative to the validated directory. os.walk skips a folder it
+        # can't read, whose files would then pass for ones that were never downloaded.
+        local_paths: set[str] = set()
+        for root, _dirs, files in os.walk(local_dir, onerror=fail):
+            for filename in files:
+                local_paths.add(os.path.relpath(os.path.join(root, filename), local_dir))
+
+        # List from inside the directory: the shell may expand a leading ~ (#519), so
+        # the prefix of absolute paths wouldn't be known here. NUL-separated, so names that
+        # differ only in whitespace stay distinct.
         remote_dir = os.path.join(req.remote_path, req.name)
-        find_cmd = f"find {self._escape_remote(remote_dir)} -type f"
+        # cd would look a relative path up in the remote user's CDPATH too
+        cd_path = remote_dir if remote_dir.startswith(("/", "~/")) else f"~/{remote_dir}"
+        find_cmd = f"cd {self._escape_remote(cd_path)} && find . -type f -print0"
         try:
-            find_output = sshcp.shell(find_cmd)
-            remote_abs_paths = find_output.decode().strip().split("\n")
-            remote_rel_paths: set[str] = set()
-            for abs_path in remote_abs_paths:
-                abs_path = abs_path.strip()
-                if abs_path:
-                    remote_rel_paths.add(self._remote_key(abs_path, req.name))
+            listing = sshcp.shell(find_cmd).decode()
         except Exception as e:
             raise ValueError(f"Failed to list remote directory {remote_dir}: {e!s}") from e
+        remote_paths = {path.removeprefix("./") for path in listing.split("\0") if path}
+        if local_paths and not remote_paths:
+            raise ChecksumMismatchError(f"Directory validation failed for {req.name}: No remote files to compare")
 
-        # Validate the union of both sets
-        all_paths = local_rel_paths | remote_rel_paths
+        # lftp excludes less than is_excluded_file does (it is case-sensitive, and "Sample"
+        # doesn't match a folder), so skip only what really wasn't downloaded
+        remote_paths = {
+            path for path in remote_paths if path in local_paths or not is_excluded_file(path, req.exclude_patterns)
+        }
+
+        for path in sorted(local_paths - remote_paths):
+            self.logger.debug(f"Not validated, local-only: {os.path.join(req.name, path)}")
+
         mismatches: list[str] = []
-
-        for rel_path in sorted(all_paths):
-            local_file = os.path.join(req.local_path, rel_path)
-            is_local = rel_path in local_rel_paths
-            is_remote = rel_path in remote_rel_paths
-
-            if is_local and not is_remote:
-                mismatches.append(f"Local-only file: {rel_path}")
-                continue
-            if is_remote and not is_local:
+        for path in sorted(remote_paths):
+            rel_path = os.path.join(req.name, path)
+            if path not in local_paths:
                 mismatches.append(f"Remote-only file: {rel_path}")
                 continue
 
-            # Both exist — compare hashes
-            local_hash = self._hash_local_file(local_file, req.algorithm)
+            local_hash = self._hash_local_file(os.path.join(req.local_path, rel_path), req.algorithm)
             remote_hash = self._hash_remote_file(req, rel_path, req.algorithm, sshcp)
             if not hmac.compare_digest(local_hash, remote_hash):
                 mismatches.append(f"Checksum mismatch for {rel_path}: local={local_hash} remote={remote_hash}")
@@ -301,32 +311,6 @@ class ValidateProcess(AppProcess):
         return escape_remote_path_single(path)
 
     @staticmethod
-    def _remote_key(abs_path: str, name: str) -> str:
-        """Derive a `name/subpath` key from a remote `find` result.
-
-        The find command is rooted at a directory whose final component is `name`,
-        so every emitted path looks like `.../<name>/<subpath>`. Anchoring on the
-        last `<name>` component makes the key independent of whether the remote
-        shell expanded a leading ~ to $HOME (issue #519), so remote keys always
-        match the local keys (`relpath(local_file, local_path)` == `name/subpath`).
-
-        Known limitation: this is a heuristic. If the tree contains a *nested*
-        directory whose name equals `name` (e.g. `.../mydir/mydir/a.txt` for
-        name="mydir"), last-occurrence anchoring yields `mydir/a.txt` while the
-        local key is `mydir/mydir/a.txt`, producing a false (non-checksum)
-        mismatch. No name-based anchor is fully robust without the shell-expanded
-        find root; the robust fix (capture the expanded base via `cd <root>;
-        pwd; find .` and derive keys from it) is tracked as a #519 follow-up.
-        """
-        parts = abs_path.split("/")
-        # Find the last occurrence of the directory leaf to anchor the key.
-        for idx in range(len(parts) - 1, -1, -1):
-            if parts[idx] == name:
-                return "/".join(parts[idx:])
-        # Fallback: leaf not found (unexpected); use the basename under name.
-        return os.path.join(name, os.path.basename(abs_path))
-
-    @staticmethod
     def _build_hash_cmd(algorithm: str, quoted_file: str) -> str:
         """Build the remote hash command for the given algorithm."""
         if algorithm == "md5":
@@ -343,13 +327,18 @@ class ValidateProcess(AppProcess):
         quoted_file = self._escape_remote(remote_file)
         cmd = self._build_hash_cmd(algorithm, quoted_file)
 
-        output = sshcp.shell(cmd)
+        # The command prints nothing until it is done, so its timeout has to cover the
+        # whole file. The local copy stands in for the remote size: if they differ,
+        # validation can't pass anyway.
+        size = os.path.getsize(os.path.join(req.local_path, rel_path))
+        output = sshcp.shell(cmd, extra_timeout=size / _MIN_HASH_BYTES_PER_SEC)
         # Output format: "<hash>  <filename>\n"
         decoded = output.decode().strip()
         parts = decoded.split()
         if not parts:
             raise ValueError(f"Empty or unexpected output from remote hash command for {rel_path}: {decoded!r}")
-        return parts[0]
+        # GNU tools start the line with a backslash when they escape the filename
+        return parts[0].removeprefix("\\")
 
     @override
     def close_queues(self):
