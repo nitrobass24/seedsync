@@ -42,6 +42,9 @@ class ControllerPersist(Persist):
         self.corrupt_file_names: set[str] = set()
         self.move_failed_file_names: set[str] = set()
         self.staged_nested_file_names: set[str] = set()
+        # Not saved as validated: their local copy is being deleted, or was and no scan
+        # shows yet what is left. After a restart nothing would drop the old result.
+        self.validated_until_restart: set[str] = set()
 
     def all_sets(self) -> dict[str, set[str]]:
         """The persisted key sets, keyed by json key."""
@@ -76,4 +79,5 @@ class ControllerPersist(Persist):
     @override
     def to_str(self) -> str:
         dct = {key: list(values) for key, values in self.all_sets().items()}
+        dct["validated"] = list(self.validated_file_names - self.validated_until_restart)
         return json.dumps(dct, indent=Constants.JSON_PRETTY_PRINT_INDENT)

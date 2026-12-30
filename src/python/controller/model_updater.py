@@ -705,8 +705,11 @@ class ModelUpdater:
                     and not self._pipeline.has_active_command(root)  # another Delete Local of it
                 ):
                     del pc.deleted_since_scan[name]
-                    self._persist.validated_file_names.discard(key)
-                    self.sync_persist_to_all_builders()
+                    self._persist.validated_until_restart.discard(key)
+                    if key in self._persist.validated_file_names:
+                        self._persist.validated_file_names.discard(key)
+                        self._pipeline.validation_retries.unsettled(key)
+                        self.sync_persist_to_all_builders()
 
     def _detect_lftp_completions(self, pc: PairContext, lftp_statuses: list[LftpJobStatus] | None) -> None:
         """Detect LFTP download completions and update persist/pending state."""

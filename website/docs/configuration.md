@@ -137,7 +137,7 @@ With **Delete from remote after download** on, the remote copy is never deleted 
 
 With auto-validate off, queueing a **Corrupt** file again doesn't clear the status by itself. Either run **Validate** and have it pass, or use **Delete Local** and then queue it for a full new download. A manual pass allows the remote copy to be deleted, but doesn't start auto-extract; extract the archives by hand.
 
-Files that are already **Validated** and still have a remote copy count as passed: with **Delete from remote after download** on, their remote copies are deleted when SeedSync starts.
+Files that are already **Validated** and still have a remote copy count as passed: with **Delete from remote after download** on, their remote copies can be deleted when SeedSync starts. That happens only if the first remote scan finishes before, or together with, the first local one; otherwise they stay.
 :::
 
 ## Logging

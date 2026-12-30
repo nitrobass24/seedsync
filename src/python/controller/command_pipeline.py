@@ -581,13 +581,13 @@ class CommandPipeline:
         process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
 
         touched_staging = delete_path != pc.local_path or staged_nested_path is not None
-        # A check covers only what has a remote copy, which isn't known before the first remote scan
-        checked = file.remote_size is not None or not pc.remote_scan_in_model
+        checked_pairs = self._pairs_with_checked_copy(command.filename, delete_path, pc)
 
         def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
-            if checked:
-                # Noted first, so the forced scans count as begun after it
-                _pc.deleted_since_scan[command.filename] = (datetime.now(), _pc.deleted_since_scan[command.filename][1])
+            # Noted first, so the forced scans count as begun after it
+            for checked in checked_pairs:
+                touched = checked.deleted_since_scan[command.filename][1]
+                checked.deleted_since_scan[command.filename] = (datetime.now(), touched)
             _pc.local_scan_process.force_scan()
             if touched_staging:
                 _pc.active_scan_process.force_scan()
@@ -596,12 +596,35 @@ class CommandPipeline:
         command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback, filename=command.filename)
         self.active_command_processes.append(command_wrapper)
         command_wrapper.process.start()
-        if checked:
+        for checked in checked_pairs:
             # A second click can start another one meanwhile, for the copy the first leaves
-            any_touched_staging = touched_staging or pc.deleted_since_scan.get(command.filename, (None, False))[1]
-            pc.deleted_since_scan[command.filename] = (datetime.max, any_touched_staging)
+            touched = checked.deleted_since_scan.get(command.filename, (None, False))[1]
+            touched = touched or (touched_staging and checked is pc)
+            checked.deleted_since_scan[command.filename] = (datetime.max, touched)
+            root_key = persist_key(checked.pair_id, command.filename.split("/", 1)[0])
+            self._persist.validated_until_restart.add(root_key)
         self._deleted_this_step.add((pc.pair_id, command.filename))
         return True
+
+    def _pairs_with_checked_copy(self, name: str, delete_path: str, pc: PairContext) -> list[PairContext]:
+        """The pairs whose checks may have covered the copy of `name` in `delete_path`:
+        `pc`, and those with the same local_path. A check covers only what has a remote
+        copy, which isn't known before the first remote scan."""
+
+        def is_checked(pair: PairContext) -> bool:
+            if not pair.remote_scan_in_model:
+                return True
+            try:
+                return self._resolve_command_file(name, pair.pair_id).remote_size is not None
+            except ModelError:
+                return False
+
+        deleted_from = os.path.abspath(delete_path)
+        return [
+            pair
+            for pair in self._pair_contexts
+            if (pair is pc or os.path.abspath(pair.local_path) == deleted_from) and is_checked(pair)
+        ]
 
     def _handle_delete_remote(
         self,

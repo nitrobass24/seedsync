@@ -1076,6 +1076,31 @@ class TestEmptyStagingDirs(_StagingHarness):
         self.cycle(2)
         self.assert_local_copy_is_used()
 
+    def test_older_copy_left_by_a_delete_from_staging_is_checked_after_a_restart(self):
+        """The pass was for the deleted copy"""
+        for name in self.remote:
+            self.write(name, root=self.local)
+        self.cycle()
+        self.queue("Top")
+        self.auto_validate()
+        for name in self.remote:
+            self.write(name)
+        self.stop()
+        self.assertEqual([self.staging], [request.local_path for request in self.validate.requests])
+        self.validate.finish()
+        move_running = {"start": MagicMock(), "is_alive": MagicMock(return_value=True)}
+        with patch.multiple(_InlineMoveProcess, **move_running):
+            self.cycle()
+        self.assertEqual(S.VALIDATED, self.state())
+        self.pipeline.queue(Command(Action.DELETE_LOCAL, "Top", PAIR))
+        self.pipeline.step()
+        self.assertEqual((set(), set(self.remote)), (self.files(self.staging), self.files(self.local)))
+        self.persist = ControllerPersist.from_str(self.persist.to_str())
+        self.start()
+        self.cycle()
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual([self.local], [request.local_path for request in self.validate.requests])
+
     def test_does_not_make_an_intact_root_corrupt(self):
         """Neither the check at startup nor one asked for looks at the empty dir."""
         self.auto_validate()
