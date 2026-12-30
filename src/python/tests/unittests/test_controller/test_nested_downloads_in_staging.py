@@ -630,6 +630,78 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
                 self.assertEqual(S.VALIDATED, self.state())
                 self.assert_all_moved()
 
+    def _mark_corrupt(self):
+        self.persist.corrupt_file_names.add(persist_key(PAIR, "Top"))
+        self.updater.sync_persist_to_all_builders()
+
+    def test_corrupt_root_moves_whole_with_auto_validate_off(self):
+        """It ends its download as Corrupt, not Downloaded, and isn't extracted"""
+        for auto_extract in (False, True):
+            with self.subTest(auto_extract=auto_extract):
+                self.setUp()
+                self.context.config.autoqueue.auto_extract = auto_extract
+                self.remote.append("Top/a.rar")
+                self.stopped_root_with_running_nested()
+                self._mark_corrupt()
+                self.write("Top/a.rar")
+                self.finish_nested()
+                self.cycle(4)
+                self.assertEqual(S.CORRUPT, self.state())
+                self.assert_all_moved()
+
+    def test_auto_delete_waits_for_the_scan_of_staging_after_a_local_delete(self):
+        """The local scan doesn't cover staging, so it can't show that the root is gone"""
+        self._root_waiting_behind_another_check()
+        before = self.scan_staging()
+        self.pipeline.queue(Command(Action.DELETE_LOCAL, "Top", PAIR))
+        self.cycle(2, staging_scan=before)
+        self.assertEqual(set(), self.files(self.staging))
+        self.assertEqual(S.DOWNLOADED, self.state())
+        downloaded = Command(Action.DELETE_REMOTE, "Top", PAIR, auto=True, recheck=lambda f: f.state == S.DOWNLOADED)
+        self.pipeline.queue(downloaded)
+        with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
+            self.cycle(staging_scan=before)
+            self.cycle(2)
+        delete_process.assert_not_called()
+        self.assertTrue(self.pipeline.command_queue.empty())
+
+    def test_older_local_copy_is_checked_after_a_local_delete_from_staging(self):
+        """The pass was for the copy in staging that is gone; local_path has a Corrupt one"""
+        for passed_before_click in (False, True):
+            with self.subTest(passed_before_click=passed_before_click):
+                self.setUp()
+                self.auto_validate()
+                for name in self.remote:
+                    self.write(name, root=self.local)
+                self._mark_corrupt()
+                self.cycle()
+                self.queue("Top")
+                for name in self.remote:
+                    self.write(name)
+                self.jobs = []
+                self.cycle()
+                self.assertEqual([self.staging], [request.local_path for request in self.validate.requests])
+                if passed_before_click:
+                    # Keeps the root's move from taking the copy in staging along
+                    self.pipeline.moved_file_keys.add(persist_key(PAIR, "Top"))
+                    self.validate.finish()
+                    self.cycle()
+                    self.assertEqual(S.VALIDATED, self.state())
+                self.pipeline.queue(Command(Action.DELETE_LOCAL, "Top", PAIR))
+                self.validate.finish()
+                self.cycle(3)
+                self.assertEqual(set(), self.files(self.staging))
+                self.assertEqual(S.DOWNLOADED, self.state())
+                self.assertEqual([self.local], [request.local_path for request in self.validate.requests])
+
+    def test_root_move_is_not_due_for_a_corrupt_root_whose_check_errored(self):
+        """Nothing requests that check again, so a nested download must not wait for it"""
+        self._root_waiting_behind_another_check()
+        self.context.config.validate.auto_validate = False
+        self.assertTrue(self.updater._root_move_due("Top", self.pc, ()))
+        self._mark_corrupt()
+        self.assertFalse(self.updater._root_move_due("Top", self.pc, ()))
+
     def test_waiting_root_that_is_not_extracted_moves_when_auto_validate_is_turned_off(self):
         """AutoQueue asked for no extraction while it waited: patterns_only with no match"""
         self.context.config.autoqueue.auto_extract = True
@@ -1003,6 +1075,31 @@ class TestEmptyStagingDirs(_StagingHarness):
         self.start()
         self.cycle(2)
         self.assert_local_copy_is_used()
+
+    def test_older_copy_left_by_a_delete_from_staging_is_checked_after_a_restart(self):
+        """The pass was for the deleted copy"""
+        for name in self.remote:
+            self.write(name, root=self.local)
+        self.cycle()
+        self.queue("Top")
+        self.auto_validate()
+        for name in self.remote:
+            self.write(name)
+        self.stop()
+        self.assertEqual([self.staging], [request.local_path for request in self.validate.requests])
+        self.validate.finish()
+        move_running = {"start": MagicMock(), "is_alive": MagicMock(return_value=True)}
+        with patch.multiple(_InlineMoveProcess, **move_running):
+            self.cycle()
+        self.assertEqual(S.VALIDATED, self.state())
+        self.pipeline.queue(Command(Action.DELETE_LOCAL, "Top", PAIR))
+        self.pipeline.step()
+        self.assertEqual((set(), set(self.remote)), (self.files(self.staging), self.files(self.local)))
+        self.persist = ControllerPersist.from_str(self.persist.to_str())
+        self.start()
+        self.cycle()
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual([self.local], [request.local_path for request in self.validate.requests])
 
     def test_does_not_make_an_intact_root_corrupt(self):
         """Neither the check at startup nor one asked for looks at the empty dir."""

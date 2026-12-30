@@ -11,6 +11,7 @@ from common import Constants, Context, Persist, PersistError, Serializable
 from model import IModelListener, ModelFile
 
 from .controller import Controller
+from .persist_keys import persist_key
 
 
 class AutoQueuePattern(Serializable):
@@ -210,7 +211,6 @@ class AutoQueue:
         self.__auto_delete_remote_enabled = context.config.autoqueue.auto_delete_remote
         # Read live, not copied: ModelUpdater does too, and these settings apply without a restart
         self.__validate_config = context.config.validate
-        self.__delete_remote_retry_cycles: dict[tuple[str, str | None], int] = {}
 
         # Build per-pair auto_queue lookup.
         # When path pairs are active, per-pair auto_queue overrides the global setting.
@@ -265,12 +265,12 @@ class AutoQueue:
         # Send commands (order matters: queue, extract, then delete remote)
         self.__send_commands(files_to_queue, Controller.Command.Action.QUEUE, "Auto queueing")
         self.__send_commands(files_to_extract, Controller.Command.Action.EXTRACT, "Auto extracting")
-        self.__send_commands(files_to_delete_remote, Controller.Command.Action.DELETE_REMOTE, "Auto deleting remote")
-
-        # Retry delete-remote for DELETED files where remote still exists. A DELETED
-        # row doesn't say whether the file passed validation, so not with auto-validate.
-        if self.__auto_delete_remote_enabled and not self.__is_auto_validate_enabled():
-            self.__retry_delete_remote(files_to_delete_remote)
+        self.__send_commands(
+            files_to_delete_remote,
+            Controller.Command.Action.DELETE_REMOTE,
+            "Auto deleting remote",
+            recheck=self.__can_delete_remote,
+        )
 
         # Clear the processed files (new patterns were already drained above)
         self.__model_listener.new_files.clear()
@@ -324,18 +324,25 @@ class AutoQueue:
                 candidates.append(new_file)
         return self.__filter_candidates(
             candidates=candidates,
-            accept=lambda f: f.remote_size is not None and self.__is_done_with_remote(f),
+            accept=self.__can_delete_remote,
             new_patterns=new_patterns,
         )
 
     def __is_auto_validate_enabled(self) -> bool:
         return bool(self.__validate_config.enabled and self.__validate_config.auto_validate)
 
-    def __is_done_with_remote(self, file: ModelFile) -> bool:
-        """True if nothing that runs after the download still needs the remote copy."""
+    def __can_delete_remote(self, file: ModelFile) -> bool:
+        """True if nothing that runs after the download still needs the remote copy.
+        Checked again when the delete runs."""
+        # Validation compares against the remote copy (#881)
+        if file.remote_size is None:
+            return False
+        if persist_key(file.pair_id, file.name) in self.__controller.pending_validation_keys:
+            return False
+        if file.state == ModelFile.State.VALIDATED:
+            return True
         if self.__is_auto_validate_enabled():
-            # Validation compares against the remote copy, so only a pass releases it (#881)
-            return file.state == ModelFile.State.VALIDATED
+            return False
         return file.state == ModelFile.State.EXTRACTED or (
             file.state == ModelFile.State.DOWNLOADED and (not self.__auto_extract_enabled or not file.is_extractable)
         )
@@ -345,30 +352,12 @@ class AutoQueue:
         files: list[_Candidate],
         action: Controller.Command.Action,
         log_prefix: str,
+        recheck: Callable[[ModelFile], bool] | None = None,
     ) -> None:
         for filename, pair_id, pattern in files:
             self.logger.info(f"{log_prefix} '{filename}'" + (f" for pattern '{pattern.pattern}'" if pattern else ""))
-            command = Controller.Command(action, filename, pair_id=pair_id)
+            command = Controller.Command(action, filename, pair_id=pair_id, auto=True, recheck=recheck)
             self.__controller.queue_command(command)
-
-    def __retry_delete_remote(self, files_to_delete_remote: list[_Candidate]) -> None:
-        RETRY_INTERVAL = 20  # cycles between retries
-        already_sent = {(name, pid) for name, pid, _ in files_to_delete_remote}
-        model_files = self.__controller.get_model_files()
-        new_retry_cycles: dict[tuple[str, str | None], int] = {}
-        for file in model_files:
-            if file.state == ModelFile.State.DELETED and file.remote_size is not None:
-                retry_key = (file.name, file.pair_id)
-                count = self.__delete_remote_retry_cycles.get(retry_key, RETRY_INTERVAL)
-                if retry_key not in already_sent and count >= RETRY_INTERVAL:
-                    command = Controller.Command(
-                        Controller.Command.Action.DELETE_REMOTE, file.name, pair_id=file.pair_id
-                    )
-                    self.__controller.queue_command(command)
-                    new_retry_cycles[retry_key] = 0
-                else:
-                    new_retry_cycles[retry_key] = count + 1
-        self.__delete_remote_retry_cycles = new_retry_cycles
 
     def _is_auto_queue_enabled_for_file(self, file: ModelFile) -> bool:
         """Check if auto-queue is enabled for a specific file based on its pair_id.

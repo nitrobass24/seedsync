@@ -133,7 +133,11 @@ Once post-download validation is enabled, a **Validate** button appears next to 
 With **Auto-validate after download** on, files that are already **Downloaded** and still have a remote copy are also checked in the background, one at a time, after a restart or when the setting is switched on. New downloads are checked first. If **Delete from remote after download** is on too, their remote copies are deleted once they pass.
 
 :::note
-With **Auto-validate after download** and **Delete from remote after download** both on, the remote copy is deleted only after validation passes. If the check fails or can't complete, the remote copy is kept. A folder can also read **Corrupt**, and keep its remote copy, when it contains files matched by the exclude patterns or when auto-extract adds files to it before the check runs. Once the remote copy is gone, the file can't be validated again.
+With **Delete from remote after download** on, the remote copy is never deleted automatically while a check is pending or while the file is **Corrupt**, and a check that passes, automatic or manual, allows the delete. With **Auto-validate after download** also on, only a passed check allows it: if the check fails or can't complete, the remote copy is kept. A folder can also read **Corrupt**, and keep its remote copy, when it contains files matched by the exclude patterns or when auto-extract adds files to it before the check runs. Once the remote copy is gone, the file can't be validated again.
+
+With auto-validate off, queueing a **Corrupt** file again doesn't clear the status by itself. Either run **Validate** and have it pass, or use **Delete Local** and then queue it for a full new download. A manual pass allows the remote copy to be deleted, but doesn't start auto-extract; extract the archives by hand.
+
+Files that are already **Validated** and still have a remote copy count as passed: with **Delete from remote after download** on, their remote copies can be deleted when SeedSync starts. That happens only if the first remote scan finishes before, or together with, the first local one; otherwise they stay.
 :::
 
 ## Logging
