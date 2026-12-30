@@ -238,7 +238,7 @@ class Sshcp:
         return opts
 
     def __run_command(self, command: str, flags: str, args: str, extra_timeout: float = 0) -> bytes:
-        timeout = self.__TIMEOUT_SECS + extra_timeout
+        timeout: float = self.__TIMEOUT_SECS
         command_args = [
             command,
             flags,
@@ -279,11 +279,12 @@ class Sshcp:
                         "Could not resolve hostname",
                         "Connection refused",
                     ],
-                    timeout=self.__TIMEOUT_SECS,
+                    timeout=timeout,
                 )
                 self._classify_expect_result(sp, i, eof_error="Unknown error", password_error=None)
                 sp.sendline(self.__password)
 
+            timeout += extra_timeout
             i = sp.expect(
                 [pexpect.EOF, "password: ", "lost connection", "Could not resolve hostname", "Connection refused"],
                 timeout=timeout,

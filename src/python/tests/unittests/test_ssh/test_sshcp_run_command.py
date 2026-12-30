@@ -4,7 +4,9 @@ import logging
 import unittest
 from unittest.mock import MagicMock, patch
 
-from ssh import Sshcp
+import pexpect
+
+from ssh import Sshcp, SshcpError
 
 
 # noinspection SpellCheckingInspection
@@ -71,6 +73,20 @@ class TestSshcpRunCommand(unittest.TestCase):
             sshcp.shell("md5sum big", extra_timeout=5000)
         timeouts = [c.kwargs["timeout"] for c in sp.expect.call_args_list]
         self.assertEqual([self.__TIMEOUT, self.__TIMEOUT, self.__TIMEOUT, self.__TIMEOUT + 5000], timeouts)
+
+    def test_timeout_log_reports_the_limit_of_the_wait_that_ended(self):
+        for expects, limit in (([pexpect.TIMEOUT("")], 180), ([0, pexpect.TIMEOUT("")], 5180)):
+            with self.subTest(limit=limit):
+                sshcp = self._make_sshcp("secret")
+                sp = MagicMock(before=b"")
+                sp.expect.side_effect = expects
+                with (
+                    patch("ssh.sshcp.pexpect.spawn", return_value=sp),
+                    self.assertLogs(sshcp.logger, "ERROR") as logs,
+                    self.assertRaises(SshcpError),
+                ):
+                    sshcp.shell("md5sum big", extra_timeout=5000)
+                self.assertIn(f"(limit: {limit}s)", logs.output[0])
 
     def test_gssapi_option_not_set(self):
         # The Alpine openssh-client in the runtime image is built without GSSAPI,
