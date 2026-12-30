@@ -15,6 +15,16 @@ from .extract import Extract, ExtractStatus
 from .validate import ValidateStatus
 
 
+def _has_all_of(local: SystemFile | None, remote: SystemFile) -> bool:
+    """True if every file of `remote` is in `local` at full size."""
+    if local is None:
+        return False
+    if not remote.is_dir:
+        return local.size >= remote.size
+    children = {child.name: child for child in local.children}
+    return all(_has_all_of(children.get(child.name), child) for child in remote.children)
+
+
 class ModelBuilder:
     """
     ModelBuilder combines all the difference sources of file system info
@@ -73,6 +83,12 @@ class ModelBuilder:
         """True if the last active scan found top-level `name`, so with staging on
         its row's local side is the staging copy."""
         return name in self.__active_files
+
+    def is_active_root_complete(self, name: str) -> bool:
+        """True if the last active scan has every remote file of top-level `name` at
+        full size. False while its remote copy isn't listed."""
+        remote = self.__remote_files.get(name)
+        return remote is not None and _has_all_of(self.__active_files.get(name), remote)
 
     def set_local_files(self, local_files: list[SystemFile]):
         prev_local_files = self.__local_files

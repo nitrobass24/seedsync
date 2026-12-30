@@ -424,7 +424,9 @@ class ModelUpdater:
             ):
                 # Done with extract/validate but never moved: a restart cut its
                 # move short. In-session, that move is already spawned by now.
-                self._pipeline.spawn_move_process(file.name, pc)
+                spawned = self._pipeline.spawn_move_process(file.name, pc)
+                if not spawned and move_key not in self._pipeline.moved_file_keys:
+                    return  # held or refused: the active scan must keep seeing it in staging
             if file.name in pc.held_moves:
                 # The active scan must keep seeing it in staging
                 return
@@ -598,7 +600,9 @@ class ModelUpdater:
             # this pair (changed) or this is the default pair.
             if bare_name == fail_key and pc.pair_id is not None:
                 continue
-            if self._pipeline.local_delete_overlaps(bare_name, pc):
+            if self._pipeline.local_delete_overlaps(bare_name, pc) or self._pipeline.would_overwrite_with_partial(
+                bare_name, pc
+            ):
                 return  # still failed, so tried again next cycle
             if self._pipeline.spawn_move_process(bare_name, pc):
                 self._move_retry_counts[fail_key] = self._move_retry_counts.get(fail_key, 0) + 1

@@ -574,6 +574,7 @@ class TestRetryFailedMoves(unittest.TestCase):
         # moved_file_keys is a real set so the "already moving" check is realistic
         pipeline.moved_file_keys = set()
         pipeline.local_delete_overlaps.return_value = False
+        pipeline.would_overwrite_with_partial.return_value = False
         registry = MagicMock()
         extract_process = MagicMock()
         validate_process = MagicMock()
