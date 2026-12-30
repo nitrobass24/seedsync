@@ -67,7 +67,7 @@ In those cases the button is disabled. Deletions are double-click confirmed, lik
 
 Cleanup Local refuses a folder that is, or sits below, a symlink to somewhere outside the download folder: nothing is removed and an error message is shown.
 
-When two path pairs use the same local folder, Cleanup Local is also refused, with an error message, for a folder that both pairs have: what is missing from one pair's remote may be the other's download. Delete Local still works.
+When two path pairs use the same local folder, Cleanup Local is also refused, with an error message, for a folder the other pair has or had (downloaded earlier, its remote copy since deleted), and while the other pair's remote listing is not available yet: what is missing from one pair's remote may be the other's download. Delete Local still works.
 
 ### Nested folder navigation
 

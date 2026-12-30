@@ -863,9 +863,13 @@ class CommandPipeline:
                 continue
             if not pair.remote_scan_in_model:
                 return f"remote listing of '{pair.name}' unavailable"
-            with contextlib.suppress(ModelError):
+            try:
                 self._registry.get_file(root, pair_id=pair.pair_id)
-                return f"'{pair.name}' has '{root}' in the same local folder"
+            except ModelError:
+                # No row yet if its remote copy is gone and it had no local scan since startup
+                if persist_key(pair.pair_id, root) not in self._persist.downloaded_file_names:
+                    continue
+            return f"'{pair.name}' uses the same local folder and has, or had, '{root}'"
         return None
 
     def _handle_validate(

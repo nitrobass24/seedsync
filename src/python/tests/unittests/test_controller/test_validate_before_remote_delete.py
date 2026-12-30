@@ -649,7 +649,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         callback.on_success.assert_called_once_with()
         self.assertEqual(list(paths), cleanup_process.call_args.kwargs["relative_paths"])
 
-    _SHARED = "'Default' has 'Show' in the same local folder"
+    _SHARED = "'Default' uses the same local folder and has, or had, 'Show'"
 
     def test_cleanup_refused_when_another_pair_has_the_folder_remotely(self):
         """ep2 is missing from the cleaned pair's remote only"""
@@ -683,6 +683,16 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         with self.assertRaises(ModelError):
             self._cycle(local=local)
         self._assert_cleanup_refused("remote listing of 'Default' unavailable")
+
+    def test_cleanup_refused_before_the_other_pairs_first_local_scan(self):
+        """It downloaded the folder and deleted the remote copy in an earlier session, so
+        until that scan it has no row"""
+        self.persist.downloaded_file_names.add("Show")
+        self.updater.sync_persist_to_all_builders()
+        self._other([_folder(ep1=10)], [_folder(ep1=10, ep2=20)])
+        with self.assertRaises(ModelError):
+            self._cycle(remote=[SystemFile("Other", 1)])
+        self._assert_cleanup_refused(self._SHARED)
 
     def test_nested_cleanup_refused_when_another_pair_has_the_root(self):
         def show(*names: str) -> list[SystemFile]:
