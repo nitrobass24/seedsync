@@ -836,8 +836,8 @@ class CommandPipeline:
 
         Blocked while a job inside or above the folder is active (an
         in-flight download's partial files look local-only), while a staging
-        move overlaps it (both would change the same tree), and while the remote
-        listing can't be trusted.
+        move overlaps it (both would change the same tree), while the remote
+        listing can't be trusted, and when another pair may own files in it.
         """
         conflict = self._job_conflict(file, pc)
         if conflict is not None:
@@ -848,6 +848,24 @@ class CommandPipeline:
         remote_failure_reason = _remote_listing_failure_reason(pc, file)
         if remote_failure_reason is not None:
             return f"Cannot clean up '{command.filename}': {remote_failure_reason}"
+        shared_reason = self._shared_folder_reason(command.filename.split("/", 1)[0], pc)
+        if shared_reason is not None:
+            return f"Cannot clean up '{command.filename}': {shared_reason}"
+        return None
+
+    def _shared_folder_reason(self, root: str, pc: PairContext) -> str | None:
+        """Reason cleanup in `root` could delete another pair's files, or None. What is
+        missing from `pc`'s remote can be from a pair with the same local_path. One that
+        only sees `root` locally has no row (see ModelUpdater._build_aggregate_model)."""
+        local_path = os.path.realpath(pc.local_path)
+        for pair in self._pair_contexts:
+            if pair is pc or os.path.realpath(pair.local_path) != local_path:
+                continue
+            if not pair.remote_scan_in_model:
+                return f"remote listing of '{pair.name}' unavailable"
+            with contextlib.suppress(ModelError):
+                self._registry.get_file(root, pair_id=pair.pair_id)
+                return f"'{pair.name}' has '{root}' in the same local folder"
         return None
 
     def _handle_validate(
