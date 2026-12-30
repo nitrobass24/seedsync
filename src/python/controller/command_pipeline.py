@@ -29,6 +29,7 @@ from .move import MoveProcess, prune_empty_staging_parents
 from .pair_context import PairContext
 from .persist_keys import persist_key, strip_persist_key
 from .validate import ValidateProcess, ValidateRequest
+from .validation_retries import ValidationRetries
 from .worker_supervisor import WorkerSupervisor
 
 
@@ -144,10 +145,12 @@ class CommandPipeline:
         # Use composite keys (pair_id:name) to avoid collisions across pairs
         self.moved_file_keys: set[str] = set()
 
-        # Track files with pending validation so extraction-completion doesn't race the move
+        # Roots with a validation requested and its result not applied yet. At most one
+        # request each, so a key leaving the set means no result is still to come.
         self.pending_validation_keys: set[str] = set()
         # Of those, the ones a dead validate worker took with it
         self._lost_validation_keys: set[str] = set()
+        self.validation_retries = ValidationRetries()
 
         # Worker ids already reported as dead, so a permanently-dead extract/
         # validate worker is surfaced once at ERROR rather than every cycle.
@@ -258,6 +261,12 @@ class CommandPipeline:
         if moving is not None:
             _notify_failure(command, f"A staging move is in progress for '{moving}'")
             return False
+        # The result would be recorded for the root, new files included (#881)
+        root = command.filename.split("/", 1)[0]
+        root_key = persist_key(pc.pair_id, root)
+        if root_key in self.pending_validation_keys:
+            _notify_failure(command, f"A validation is in progress for '{root}'")
+            return False
         try:
             exclude = parse_exclude_patterns(self._context.config.general.exclude_patterns)
             pc.lftp.queue(command.filename, file.is_dir, exclude_patterns=exclude)
@@ -276,6 +285,18 @@ class CommandPipeline:
             if move_key in self._persist.move_failed_file_names:
                 self._persist.move_failed_file_names.discard(move_key)
                 self.sync_persist_callback()
+        # What the root holds is about to change, so its last check no longer counts.
+        # Nested jobs have no requeue diff, and a quick job may never show one.
+        # Corrupt stays unless a new check will replace it: as Downloaded, the root's
+        # remote copy could be deleted.
+        outdated = [self._persist.validated_file_names]
+        if self._context.config.validate.enabled and self._context.config.validate.auto_validate:
+            outdated.append(self._persist.corrupt_file_names)
+        if any(root_key in names for names in outdated):
+            for names in outdated:
+                names.discard(root_key)
+            self.sync_persist_callback()
+        self.validation_retries.queued(root_key)
         # The new job may change them, so they are no longer known to be complete
         queued = command.filename + "/"
         pc.nested_moving_with_root = {
@@ -736,6 +757,7 @@ class CommandPipeline:
         self._persist.validated_file_names.discard(pkey)
         self._persist.corrupt_file_names.discard(pkey)
         self.sync_persist_callback()
+        self.validation_retries.reset(pkey)
         req = ValidateRequest(
             name=file.name,
             is_dir=file.is_dir,
@@ -748,8 +770,9 @@ class CommandPipeline:
             remote_password=self._password,
             remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
         )
-        self._validate_process.validate(req)
-        self.validation_requested(pkey)
+        if self.needs_validation_request(pkey):
+            self._validate_process.validate(req)
+            self.validation_requested(pkey)
         return True
 
     def cleanup(self):
@@ -877,6 +900,10 @@ class CommandPipeline:
         self._extract_process.recreate_if_dead()
         if self._validate_process.recreate_if_dead():
             self._lost_validation_keys.update(self.pending_validation_keys)
+            # The new worker reports nothing until it gets a request, so the row the
+            # dead one was checking would stay Validating
+            for pc in self._pair_contexts:
+                pc.model_builder.set_validate_statuses([])
 
     def __report_if_worker_dead(
         self, worker: WorkerSupervisor[ExtractProcess] | WorkerSupervisor[ValidateProcess], feature: str
@@ -902,6 +929,10 @@ class CommandPipeline:
                 feature.lower(),
             )
 
+    def needs_validation_request(self, key: str) -> bool:
+        """False while the live worker still owes a result for `key`."""
+        return key not in self.pending_validation_keys or key in self._lost_validation_keys
+
     def validation_requested(self, key: str) -> None:
         """Wait for the result of a request just sent. The live worker has it, so
         it isn't lost with a dead one, whatever that one was asked."""
@@ -911,9 +942,9 @@ class CommandPipeline:
     def release_lost_validations(self) -> None:
         """Stop waiting for results that died with the validate worker, and move
         those files as after any other validation error. Called once the results
-        it did deliver are applied. One being downloaded again stays: its next
-        Downloaded diff starts it afresh. While lftp's status is unknown, so is
-        that: the file is kept for the next cycle."""
+        it did deliver are applied. One being downloaded again stays in staging.
+        While lftp's status is unknown, so is that: the file is kept for the next
+        cycle. AutoValidator requests the released ones again, after their move."""
         undecided: set[str] = set()
         for key in self._lost_validation_keys & self.pending_validation_keys:
             for pc in self._pair_contexts:
@@ -924,7 +955,9 @@ class CommandPipeline:
                     elif name not in pc.lftp_job_names:
                         self.spawn_deferred_move(pc.pair_id, name)
                     break
-        self.pending_validation_keys -= self._lost_validation_keys - undecided
+            if key not in undecided:
+                self.pending_validation_keys.discard(key)
+                self.validation_retries.worker_died(key)
         self._lost_validation_keys = undecided
 
     def spawn_deferred_move(self, pair_id: str | None, file_name: str):

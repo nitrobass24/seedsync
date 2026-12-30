@@ -27,6 +27,7 @@ from controller.validate import (
     ValidateStatus,
     ValidateStatusResult,
 )
+from controller.validation_retries import ValidationRetries
 from lftp import LftpJobStatus
 from model import Model, ModelFile
 from system import SystemFile, SystemScanner
@@ -287,21 +288,61 @@ class TestHeldMoves(unittest.TestCase):
 
         self._assert_moved()
 
-    def test_resume_adds_no_validation_and_waits_for_a_pending_one(self):
+    def test_resume_waits_for_a_pending_validation(self):
         self._start_cleanup()
         self._cycle(validating=True)
-        self._cycle(scan=False, error=True)
-        self.assertEqual(1, self.validate_process.validate.call_count)
-
-        # Reaped in the cycle the row turns Downloaded again, which validates it again
-        self._finish()
-        self._cycle(validating=False)
-        self.assertEqual(2, self.validate_process.validate.call_count)
+        self._cycle(validating=False, error=True)
+        self.assertEqual({"Show"}, self.pc.held_moves)
+        self._command(Command.Action.VALIDATE, "Show")
         self._cycle()
-        self.assertEqual(2, self.validate_process.validate.call_count)
+
+        self._finish()
+        self._cycle(validating=True)
         self._assert_still_staged()
 
-        self._cycle(passed=True)
+        self._cycle(validating=False, passed=True)
+        self._cycle()
+        self._assert_moved()
+
+    def test_held_move_and_a_due_validation_do_not_wait_for_each_other(self):
+        """The check waits for the cleanup and then for the move; the move doesn't
+        wait for a check that hasn't been requested."""
+        now = [0.0]
+        self.pipeline.validation_retries = ValidationRetries(clock=lambda: now[0])
+        self._start_cleanup()
+        self._cycle(validating=True)
+        self._cycle(validating=False, error=True)
+        now[0] += ValidationRetries.FIRST_DELAY_IN_SECS
+        self._cycle()
+        self.assertEqual({"Show"}, self.pc.held_moves)
+        self.assertEqual(1, self.validate_process.validate.call_count)
+
+        self._finish()
+        self._cycle()
+        self._assert_moved()
+        self.assertEqual(1, self.validate_process.validate.call_count)
+
+        self._finish()
+        self._cycle()
+        self.assertEqual(2, self.validate_process.validate.call_count)
+        self.assertEqual(self.local, self.validate_process.validate.call_args.args[0].local_path)
+
+    def test_holds_a_root_that_leaves_staging_because_its_validation_was_called_off(self):
+        """That move has no diff or result behind it: it comes from pending_completion (#888)."""
+        self.pc.lftp.status.return_value = None  # nothing is requested in such a cycle
+        self._cycle()
+        self.validate_process.validate.assert_not_called()
+        self.pc.lftp.status.return_value = []
+        self.context.config.validate.auto_validate = False
+        self._command(Command.Action.DELETE_LOCAL, "Show/Sub")
+
+        self._cycle(scan=False)
+        self.assertEqual({"Show"}, self.pc.held_moves)
+        self._cycle()
+        self._assert_state(ModelFile.State.DEFAULT)
+        self._assert_still_staged()
+
+        self._finish()
         self._cycle()
         self._assert_moved()
 
@@ -377,7 +418,11 @@ class TestHeldMoves(unittest.TestCase):
         self.pc.lftp.status.return_value = [
             LftpJobStatus(0, LftpJobStatus.Type.MIRROR, LftpJobStatus.State.QUEUED, "Show", "")
         ]
+        jobs, self.pc.lftp.status.return_value = self.pc.lftp.status.return_value, None
         self._finish()
+        self._cycle()
+        self.assertEqual({"Show"}, self.pc.held_moves)  # the job may be there, unseen
+        self.pc.lftp.status.return_value = jobs
         self._cycle()
 
         self._assert_state(ModelFile.State.QUEUED)

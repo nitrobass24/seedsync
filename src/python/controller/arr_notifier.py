@@ -35,6 +35,8 @@ class ArrNotifier(IModelListener):
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ArrNotifier")
         self._pending: set[Future[None]] = set()
         self._pending_lock = threading.Lock()
+        # Files that turned Downloaded and whose first check hasn't ended yet
+        self._unchecked: set[tuple[str | None, str]] = set()
 
     def file_added(self, file: ModelFile):
         pass
@@ -45,7 +47,11 @@ class ArrNotifier(IModelListener):
     def file_updated(self, old_file: ModelFile, new_file: ModelFile):
         if old_file.state == new_file.state:
             return
-        if new_file.state != ModelFile.State.DOWNLOADED:
+        # Validated too: with staging on, the file only leaves staging after its check,
+        # so the scan sent on Downloaded finds nothing at the final path.
+        if new_file.state not in (ModelFile.State.DOWNLOADED, ModelFile.State.VALIDATED):
+            return
+        if self._is_repeated_check_error(old_file, new_file):
             return
         if not new_file.pair_id:
             return  # orphan file, no pair → no instance routing possible
@@ -77,6 +83,17 @@ class ArrNotifier(IModelListener):
                 command_name=command_name,
                 path=local_path,
             )
+
+    def _is_repeated_check_error(self, old_file: ModelFile, new_file: ModelFile) -> bool:
+        """True if a check ended in an error and that isn't news. The first error after a
+        download is: with staging on, that is when the file moves to its final path."""
+        key = (new_file.pair_id, new_file.full_path)
+        if new_file.state == ModelFile.State.DOWNLOADED and old_file.state != ModelFile.State.VALIDATING:
+            self._unchecked.add(key)
+            return False
+        first = key in self._unchecked
+        self._unchecked.discard(key)
+        return new_file.state == ModelFile.State.DOWNLOADED and not first
 
     def shutdown(self, timeout: float = 5):
         """Drain in-flight sends and prevent new ones."""
