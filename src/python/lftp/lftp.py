@@ -7,6 +7,7 @@ import warnings
 from collections.abc import Callable
 from functools import wraps
 from typing import Any
+from urllib.parse import quote
 
 # 3rd party libs
 import pexpect
@@ -132,13 +133,15 @@ class Lftp:
         """
         Spawn a new lftp pexpect process and run initial setup
         """
-        args = [
-            "-p",
-            str(self.__transfer_port),
-            "-u",
-            "{},{}".format(self.__user, self.__password if self.__password else ""),
-            f"{self.__scheme}://{self.__address}",
-        ]
+        # The password goes in the environment: on the command line it would also be in
+        # `ps`, in lftp's history file, in its `jobs -v` URLs and in pexpect's error text.
+        # The user goes in the URL because "-u user" breaks at a space (the default is
+        # "<replace me>") and "-u user," makes lftp print the password in those URLs again.
+        if self.__password:
+            login = ["--env-password", f"{self.__scheme}://{quote(self.__user, safe='')}@{self.__address}"]
+        else:
+            login = ["-u", f"{self.__user},", f"{self.__scheme}://{self.__address}"]
+        args = ["-p", str(self.__transfer_port), *login]
         # Force a wide terminal so LFTP never wraps 'jobs -v' output.
         # Belt-and-suspenders: set COLUMNS in the environment (which LFTP
         # and libc may read) AND call setwinsize on the PTY fd.  Unraid's
@@ -146,6 +149,8 @@ class Lftp:
         # that case.
         spawn_env = os.environ.copy()
         spawn_env["COLUMNS"] = "10000"
+        if self.__password:
+            spawn_env["LFTP_PASSWORD"] = self.__password
         # Suppress DeprecationWarning from pexpect.spawn's internal forkpty call.
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message=".*fork.*", category=DeprecationWarning)

@@ -108,9 +108,9 @@ class TestLftpSpawn(unittest.TestCase):
         self.assertEqual("22", fake.args[fake.args.index("-p") + 1])
         self.assertIn("sftp://host.example.com", fake.args)
         self.assertNotIn("ftp://host.example.com", fake.args)
-        # -u user,pass form preserved
-        self.assertIn("-u", fake.args)
-        self.assertEqual("bob,", fake.args[fake.args.index("-u") + 1])
+        # Key login: empty password on the command line, none in the environment
+        self.assertEqual(["-p", "22", "-u", "bob,", "sftp://host.example.com"], fake.args)
+        self.assertNotIn("LFTP_PASSWORD", fake.env)
 
         # sftp:* settings issued
         settings = sent_settings(fake)
@@ -154,10 +154,9 @@ class TestLftpSpawn(unittest.TestCase):
 
         # Connection command: -p 21 (the ftp port, NOT 22) and ftp://host
         self.assertEqual("21", fake.args[fake.args.index("-p") + 1])
-        self.assertIn("ftp://host.example.com", fake.args)
-        self.assertNotIn("sftp://host.example.com", fake.args)
-        # -u user,pass form preserved
-        self.assertEqual("bob,secret", fake.args[fake.args.index("-u") + 1])
+        # Password in the environment, not on the command line (#920)
+        self.assertEqual(["-p", "21", "--env-password", "ftp://bob@host.example.com"], fake.args)
+        self.assertEqual("secret", fake.env["LFTP_PASSWORD"])
 
         settings = sent_settings(fake)
         # TLS hardcoded ON
@@ -173,6 +172,14 @@ class TestLftpSpawn(unittest.TestCase):
         self.assertNotIn("sftp:set-permissions", settings)
         # mirror:set-permissions is protocol-agnostic and still issued (#791)
         self.assertEqual("false", settings.get("mirror:set-permissions"))
+
+    def test_password_login_keeps_special_characters_in_the_user_name(self):
+        """lftp splits a bare "-u" at a space, so its prompt never matched the default
+        "<replace me>" user and a fresh install could not start (#920)."""
+        for user, encoded in (("<replace me>", "%3Creplace%20me%3E"), ("a,b@c", "a%2Cb%40c")):
+            with self.subTest(user=user):
+                _lftp, fake = make_lftp(address="host", port=22, user=user, password="secret")
+                self.assertEqual(["-p", "22", "--env-password", f"sftp://{encoded}@host"], fake.args)
 
     def test_lftp_spawn_ftps_verify_cert_true(self):
         """When ssl_verify_certificate=True, ssl:verify-certificate is 'true'

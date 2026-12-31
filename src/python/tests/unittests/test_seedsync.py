@@ -187,6 +187,35 @@ class TestSeedsync(unittest.TestCase):
         config.lftp.remote_path_to_scan_script = "value"
 
 
+class TestConfigLoadWarning(unittest.TestCase):
+    """The warning must say what is wrong without quoting settings.cfg (#920)."""
+
+    def test_bad_config_is_reported_without_the_password(self):
+        good = Seedsync._create_default_config().to_str()
+        for content, reason in (
+            ("remote_password S3CRET\n", "MissingSectionHeaderError at line 1"),
+            ("[Lftp]\nremote_port = 22\nremote_password S3CRET\n", "ParsingError at line 3"),
+            # An indented line is part of the value above it
+            (
+                good.replace("remote_port = 22", "remote_port = 22\n  remote_password = S3CRET"),
+                "Bad config: Lftp.remote_port must be an integer value",
+            ),
+        ):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as config_dir:
+                with open(os.path.join(config_dir, "settings.cfg"), "w") as f:
+                    f.write(content)
+                argv = ["seedsync.py", "-c", config_dir, "--html", config_dir, "--scanfs", config_dir]
+                with (
+                    patch("sys.argv", argv),
+                    patch("seedsync.signal.signal"),
+                    patch.object(Seedsync, "logger", None),
+                    self.assertLogs(level="WARNING") as logs,
+                ):
+                    Seedsync()
+                self.assertIn(f"Failed to load config ({reason})", logs.output[0])
+                self.assertNotIn("S3CRET", "\n".join(logs.output))
+
+
 class TestLoadIntegrationsConfig(unittest.TestCase):
     """Migration of legacy [Integrations] settings to integrations.json."""
 
