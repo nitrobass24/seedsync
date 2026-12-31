@@ -11,6 +11,7 @@ during ``__setup``.
 
 import re
 import unittest
+from typing import override
 from unittest.mock import patch
 
 import timeout_decorator
@@ -376,6 +377,7 @@ class TestLftpFailureIsAnLftpError(unittest.TestCase):
     EOF = lftp_mod.pexpect.exceptions.EOF("End Of File (EOF).")
     TIMEOUT = lftp_mod.pexpect.exceptions.TIMEOUT("timed out")
 
+    @override
     def setUp(self):
         self.spawned: list[FakeSpawn] = []
         self.on_spawn = lambda fake: None
