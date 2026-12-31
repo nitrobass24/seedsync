@@ -11,7 +11,10 @@ during ``__setup``.
 
 import re
 import unittest
+from typing import override
 from unittest.mock import patch
+
+import timeout_decorator
 
 import lftp.lftp as lftp_mod
 from lftp import Lftp, LftpError
@@ -366,3 +369,169 @@ class TestLftpStatusTimeout(unittest.TestCase):
         self.assertEqual(2, calls["n"])
         with self.assertRaises(LftpError):
             lftp.raise_pending_error()
+
+
+class TestLftpFailureIsAnLftpError(unittest.TestCase):
+    """Callers handle LftpError only; anything else stops the whole app (#909, #919)."""
+
+    EOF = lftp_mod.pexpect.exceptions.EOF("End Of File (EOF).")
+    TIMEOUT = lftp_mod.pexpect.exceptions.TIMEOUT("timed out")
+
+    @override
+    def setUp(self):
+        self.spawned: list[FakeSpawn] = []
+        self.on_spawn = lambda fake: None
+
+        def fake_spawn(command, args, env=None):
+            fake = FakeSpawn(command, args, env=env)
+            self.on_spawn(fake)
+            self.spawned.append(fake)
+            return fake
+
+        patcher = patch.object(lftp_mod.pexpect, "spawn", side_effect=fake_spawn)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _make(self, **kwargs) -> tuple[Lftp, FakeSpawn]:
+        lftp = Lftp(address="h", port=22, user="u", password="S3CRET", **kwargs)
+        return lftp, self.spawned[-1]
+
+    @staticmethod
+    def _die(fake: FakeSpawn, error: Exception):
+        def die(*_args, **_kwargs):
+            fake.closed = True
+            raise error
+
+        return die
+
+    @timeout_decorator.timeout(5)
+    def test_lftp_dying_while_a_command_waits(self):
+        commands = {
+            "status": lambda lftp: lftp.status(),
+            "queue": lambda lftp: lftp.queue("a.mkv", False),
+            "kill": lambda lftp: lftp.kill("a.mkv"),
+            "exit": lambda lftp: lftp.exit(),
+            "setter": lambda lftp: setattr(lftp, "rate_limit", "1M"),
+        }
+        # macOS fails in sendline, Alpine in the expect after it
+        for method, error in (("expect", self.EOF), ("sendline", OSError(5, "Input/output error"))):
+            for name, command in commands.items():
+                with self.subTest(command=name, method=method):
+                    lftp, fake = self._make()
+                    setattr(fake, method, self._die(fake, error))
+                    with self.assertRaisesRegex(LftpError, type(error).__name__):
+                        command(lftp)
+                    self.assertEqual([], lftp.status())  # restarted
+
+    @timeout_decorator.timeout(5)
+    def test_lftp_dying_while_error_output_is_drained(self):
+        lftp, fake = self._make()
+        reads = iter([b"pget: Access failed: No such file"])
+
+        def expect(*_args, **_kwargs):
+            fake.before = next(reads, None)
+            if fake.before is None:
+                self._die(fake, self.EOF)()
+
+        fake.expect = expect
+        with self.assertRaises(LftpError):
+            lftp.status()
+
+    @timeout_decorator.timeout(5)
+    def test_next_command_restarts_lftp_and_replays_the_settings(self):
+        lftp, fake = self._make()
+        lftp.num_parallel_jobs = 2
+        fake.expect = self._die(fake, self.EOF)
+        with self.assertRaises(LftpError):
+            lftp.rate_limit = "1M"
+        lftp.status()
+        self.assertEqual(2, len(self.spawned))
+        setup = ['set cmd:at-exit "kill all"', "set mirror:set-permissions false", "set sftp:auto-confirm 1"]
+        self.assertEqual(
+            [*setup, *setup, "set cmd:queue-parallel 2", "set net:limit-rate 1M", "jobs -v"],
+            self.spawned[-1].sendlines,
+        )
+
+    @timeout_decorator.timeout(5)
+    def test_failed_restart_after_timeouts(self):
+        lftp, fake = self._make()
+        fake.expect = self._raise_timeout
+        self.on_spawn = lambda new: setattr(new, "expect", self._die(new, self.EOF))
+        for _ in range(lftp_mod.MAX_CONSECUTIVE_TIMEOUTS - 1):
+            self.assertIsNone(lftp.status())
+        with self.assertRaises(LftpError):
+            lftp.status()
+
+        self.on_spawn = lambda new: None
+        self.assertEqual([], lftp.status())
+        self.assertEqual(3, len(self.spawned))
+        self.assertIn('set cmd:at-exit "kill all"', self.spawned[-1].sendlines)
+
+    @timeout_decorator.timeout(5)
+    def test_half_started_ftps_process_is_never_used(self):
+        """The replacement stays alive but hangs before its first prompt, so TLS
+        was never forced on it. The app goes on after both of these."""
+        for name, attempts in (("settings change", 1), ("timeouts", lftp_mod.MAX_CONSECUTIVE_TIMEOUTS)):
+            with self.subTest(name):
+                self.spawned.clear()
+                self.on_spawn = lambda new: None
+                lftp, fake = self._make(protocol="ftps")
+                if name == "timeouts":
+                    fake.expect = self._raise_timeout
+                else:
+                    fake.close()
+                self.on_spawn = lambda new: setattr(new, "expect", self._raise_timeout)
+                for _ in range(attempts - 1):
+                    lftp.rate_limit = "1M"
+                with self.assertRaises(LftpError):
+                    lftp.rate_limit = "1M"
+
+                self.on_spawn = lambda new: None
+                lftp.queue("a.mkv", False)
+                self.assertEqual(3, len(self.spawned))
+                _, half_started, restarted = self.spawned
+                self.assertEqual([], half_started.sendlines)
+                self.assertTrue(half_started.closed)
+                self.assertIn("set ftp:ssl-force true", restarted.sendlines)
+                self.assertTrue(restarted.sendlines[-1].startswith("queue "))
+
+    @timeout_decorator.timeout(5)
+    def test_process_that_cannot_be_killed_is_given_up(self):
+        """close() closes the fd before it raises, so another file may have its number by now"""
+        lftp, stuck = self._make()
+        stuck.expect = self._raise_timeout
+        error = lftp_mod.pexpect.exceptions.ExceptionPexpect("Could not terminate the child.")
+        with patch.object(stuck, "close", side_effect=error):  # still alive after it
+            for _ in range(lftp_mod.MAX_CONSECUTIVE_TIMEOUTS - 1):
+                self.assertIsNone(lftp.status())
+            with self.assertRaises(LftpError):
+                lftp.status()
+            sent = list(stuck.sendlines)
+            lftp.queue("a.mkv", False)
+        self.assertEqual(sent, stuck.sendlines)
+        self.assertEqual(2, len(self.spawned))
+        self.assertTrue(self.spawned[-1].sendlines[-1].startswith("queue "))
+
+    def _raise_timeout(self, *_args, **_kwargs):
+        raise self.TIMEOUT
+
+    def _print_junk(self, fake: FakeSpawn):
+        def expect(*_args, **_kwargs):
+            fake.before = b"junk"
+
+        return patch.object(fake, "expect", side_effect=expect)
+
+    @timeout_decorator.timeout(5)
+    def test_status_raises_after_repeated_parse_errors_and_recovers(self):
+        lftp, fake = self._make()
+        with self._print_junk(fake):
+            for _ in range(lftp_mod.MAX_CONSECUTIVE_STATUS_ERRORS - 1):
+                self.assertIsNone(lftp.status())
+            for _ in range(2):
+                with self.assertRaises(LftpError):
+                    lftp.status()
+            with self.assertRaises(LftpError):
+                lftp.kill("a.mkv")
+        self.assertEqual([], lftp.status())
+        with self._print_junk(fake):
+            self.assertIsNone(lftp.status())  # counting from zero again

@@ -24,8 +24,10 @@ from controller.validate.validate_process import (
     ValidateStatusResult,
 )
 from lftp import LftpJobStatus
+from lftp.lftp import MAX_CONSECUTIVE_STATUS_ERRORS
 from model import Model, ModelDiff, ModelError, ModelFile
 from system import SystemFile
+from tests.unittests.test_lftp.test_lftp_spawn import make_lftp
 
 
 class TestSyncPersistToAllBuilders(unittest.TestCase):
@@ -825,6 +827,22 @@ class TestUpdatePairContextScanResults(unittest.TestCase):
 
         pc.model_builder.set_remote_files.assert_called_once_with([])
         self.assertTrue(pc.remote_scan_received)
+
+    def test_unreadable_lftp_status_is_unknown_not_fatal(self):
+        """The real Lftp, printing junk for longer than it is ignored (#909)"""
+        pc = self._make_pc()
+        pc.lftp, fake = make_lftp(address="h", port=22, user="u", password=None)
+        updater = self._make_updater(pc)
+
+        def expect(*_args, **_kwargs):
+            fake.before = b"junk"
+
+        with patch.object(fake, "expect", side_effect=expect):
+            for _ in range(MAX_CONSECUTIVE_STATUS_ERRORS + 1):
+                updater._update_pair_model_state(pc, None, None)
+
+        self.assertIsNone(pc.lftp_job_names)
+        pc.model_builder.set_lftp_statuses.assert_not_called()
 
 
 class TestHandleDownloadedFileUmask(unittest.TestCase):

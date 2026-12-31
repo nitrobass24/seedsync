@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable, Iterator, Set
 
 from common import AppProcess, Constants, Context, MultiprocessingLogger, PathPair
-from lftp import Lftp
+from lftp import Lftp, LftpError
 from model import IModelListener, Model, ModelFile
 
 from .command_pipeline import CommandPipeline, is_partial_copy
@@ -427,8 +427,13 @@ class Controller:
         if self.__needs_lftp_reconfigure.is_set():
             self.__needs_lftp_reconfigure.clear()
             for pc in self.__pair_contexts:
-                self._configure_lftp(pc.lftp)
-            self.logger.info("Reapplied LFTP tuning settings")
+                try:
+                    self._configure_lftp(pc.lftp)
+                except LftpError as e:
+                    self.logger.warning(f"Caught lftp error, retrying the settings (pair {pc.name}): {e!s}")
+                    self.__needs_lftp_reconfigure.set()
+            if not self.__needs_lftp_reconfigure.is_set():
+                self.logger.info("Reapplied LFTP tuning settings")
         self.__pipeline.propagate_exceptions()
         self.__pipeline.cleanup()
         self.__pipeline.step()
