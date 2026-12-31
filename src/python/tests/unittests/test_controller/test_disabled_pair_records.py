@@ -6,6 +6,7 @@ processes, lftp and the scan results are faked."""
 
 import unittest
 from datetime import datetime
+from typing import override
 from unittest.mock import MagicMock, patch
 
 from common import PathPair, PathPairsConfig
@@ -25,6 +26,7 @@ B = "bbbbbbbb-0000-0000-0000-000000000000"
 
 
 class TestDisabledPairRecords(unittest.TestCase):
+    @override
     def setUp(self):
         for name in (
             "Lftp",
