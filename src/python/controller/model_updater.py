@@ -562,9 +562,14 @@ class ModelUpdater:
 
         # Process validation failures
         for result in latest_failed_validations:
-            self._logger.error(f"Validation failed for '{result.name}': {result.error_message}")
             pkey = persist_key(result.pair_id, result.name)
             self._pipeline.pending_validation_keys.discard(pkey)
+            pc = self._pipeline.find_pair_by_id(result.pair_id)
+            if pc is not None and self._misses_only_deleted_files(result, pc):
+                # As for a pass: it says nothing about what is left, so a Corrupt record stays
+                self._logger.info(f"Ignoring the failed validation of '{result.name}': it only misses deleted files")
+                continue
+            self._logger.error(f"Validation failed for '{result.name}': {result.error_message}")
             if result.is_checksum_mismatch:
                 # Checksum mismatch -- mark as corrupt
                 self._pipeline.validation_retries.settled(pkey)
@@ -578,6 +583,13 @@ class ModelUpdater:
                 self._logger.warning(
                     f"Validation error for '{result.name}' (not marking corrupt): {result.error_message}"
                 )
+
+    @staticmethod
+    def _misses_only_deleted_files(result: ValidateFailedResult, pc: PairContext) -> bool:
+        """True if all the check found wrong is that files a Delete Local removed are missing.
+        A wrong checksum, or a file missing for another reason, still counts (#956)."""
+        deleted = tuple(name + "/" for name in pc.deleted_since_scan)
+        return bool(result.missing_files) and all((file + "/").startswith(deleted) for file in result.missing_files)
 
     def _retry_failed_moves(self) -> None:
         """Re-spawn staging->final moves that previously failed, within the session.
