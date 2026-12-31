@@ -51,6 +51,8 @@ _SETTLED_STATES = frozenset(
 )
 # Of those, the ones that are moved out of staging
 _MOVED_SETTLED_STATES = _SETTLED_STATES - {ModelFile.State.DELETED, ModelFile.State.EXTRACT_FAILED}
+# The builder gives these only to a root it has complete, or already recorded as downloaded
+_COMPLETE_STATES = _SETTLED_STATES - {ModelFile.State.DELETED} | {ModelFile.State.DOWNLOADED}
 
 
 class ModelUpdater:
@@ -264,14 +266,15 @@ class ModelUpdater:
 
     def _handle_downloaded_file(self, diff: ModelDiff, pc: PairContext | None) -> None:
         """Handle a newly downloaded file: persist, staging move."""
+        if diff.new_file is None or diff.new_file.state not in _COMPLETE_STATES:
+            return
+        # Also one that never showed as Downloaded, such as Extracting -> Extracted
+        self._persist.downloaded_file_names.add(persist_key(diff.new_file.pair_id, diff.new_file.name))
+        self.sync_persist_to_all_builders()
         if not self._is_newly_downloaded(diff):
             return
 
-        assert diff.new_file is not None
         assert pc is not None
-        pkey = persist_key(diff.new_file.pair_id, diff.new_file.name)
-        self._persist.downloaded_file_names.add(pkey)
-        self.sync_persist_to_all_builders()
 
         # lftp creates 0664/0775 whatever the umask; honour UMASK ourselves (#811).
         # With staging on, MoveProcess applies the modes at the final location
@@ -372,7 +375,7 @@ class ModelUpdater:
         With both in, this also drops whatever was seeded from the staging dir
         at startup that isn't a finished download: one a scan had complete is
         persisted, so it reads DOWNLOADED once the listing doesn't have it. A
-        row still DEFAULT with no remote size is a partial or some other file.
+        row still DEFAULT with no remote size was never seen complete.
 
         Reads the pair's own model: the aggregate one can leave out a staged
         local-only row when another pair with the same local_path has that name."""

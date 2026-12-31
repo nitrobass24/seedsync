@@ -1731,6 +1731,74 @@ class TestJobThatEndedShort(_StagingHarness):
                 self.assertEqual(set(), self.files(where))
                 self.assertEqual(S.DEFAULT, self.state(case[-1]))
 
+    def test_download_extracted_before_a_scan_has_it_complete_is_recorded(self):
+        """Extract sent between the job's end and the scan: the row never reads Downloaded"""
+        for case in self.CASES:
+            with self.subTest(case=case):
+                where, _ = self._download_half(*case)
+                root = case[-1]
+                self.jobs = []
+                self.cycle()
+                self.command(Action.EXTRACT, root)
+                for name in self.remote:
+                    self.write(name, root=where)
+                result = ExtractCompletedResult(datetime.now(), root, root == "Top", PAIR)
+                self.extract.pop_completed.return_value = [result]
+                self.cycle()
+                self.extract.pop_completed.return_value = []
+                self.assertEqual(S.EXTRACTED, self.state(root))
+                self.remote = []
+                self.cycle(3)
+                self.assertEqual(S.EXTRACTED, self.state(root))
+
+    def test_corrupt_download_is_recorded_when_auto_validate_is_turned_on_meanwhile(self):
+        """Queued with auto-validate off, it stays Corrupt and never reads Downloaded"""
+        for case in self.CASES:
+            with self.subTest(case=case):
+                self._download_half(*case)
+                root = case[-1]
+                for name in self.remote:
+                    self.write(name, root=self.local)
+                self.persist.corrupt_file_names.add(persist_key(PAIR, root))
+                self.start()
+                self.cycle()
+                self.queue(root)
+                self.assertEqual(S.DOWNLOADING, self.state(root))
+                self.auto_validate()
+                for name in self.remote:
+                    self.write(name)
+                self.jobs = []
+                self.cycle()
+                self.assertEqual(S.CORRUPT, self.state(root))
+                self.remote = []
+                self.cycle(3)
+                self.assertEqual(S.CORRUPT, self.state(root))
+
+    def test_download_no_scan_had_complete_before_its_remote_went_stays_in_staging(self):
+        """Known trade-off (#927): it can't be told from a partial"""
+        for case in self.CASES:
+            staging, _, root = case
+            if not staging:
+                continue
+            with self.subTest(case=case):
+                self._download_half(*case)
+                files = set(self.remote)
+                listener = MagicMock()
+                self.registry.add_listener(listener)
+                self.jobs = []
+                self.cycle()
+                for name in files:
+                    self.write(name)
+                self.remote = []
+                self.cycle(3)
+                self.assertEqual(S.DEFAULT, self.state(root))
+                self.assertEqual({S.DEFAULT}, {c[0][1].state for c in listener.file_updated.call_args_list})
+                self.start()
+                self.cycle(3)
+                self.assertRaises(ModelError, self.state, root)
+                self.assertEqual(files, self.files(self.staging))
+                self.assertEqual(set(), self.files(self.local))
+
 
 # The harness itself has no tests to run
 del _StagingHarness

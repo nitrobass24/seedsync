@@ -1196,9 +1196,9 @@ class CommandPipeline:
         """True if moving `name` would put a partial file over a better one in local_path.
 
         Its state can't tell: until a scan of staging lists a root, its row shows the
-        local_path copy, and once the remote copy is gone a partial download reads
-        Downloaded too (#892). A refusal stands until the next scan, so a big tree
-        isn't walked every cycle."""
+        local_path copy, and a partial an older version recorded, or whose remote files
+        went one by one (#917), reads Downloaded too. A refusal stands
+        until the next scan, so a big tree isn't walked every cycle."""
         staging = self._pair_staging_dir(pc)
         if staging is None:
             return False
