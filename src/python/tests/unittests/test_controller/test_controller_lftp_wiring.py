@@ -116,6 +116,35 @@ class TestControllerLftpWiring(unittest.TestCase):
         _, scanner_kwargs = mock_remote_scanner.call_args
         self.assertEqual(scanner_kwargs["remote_port"], 22)
 
+    def test_ssh_key_replaces_the_password_for_ssh_but_not_for_ftps(self):
+        """FTPS has no key login, so it needs the password even with the key on (#930)"""
+        for protocol, use_ssh_key, lftp_password, ssh_password in (
+            ("sftp", False, "S3CRET", "S3CRET"),
+            ("sftp", True, None, None),
+            ("ftps", False, "S3CRET", "S3CRET"),
+            ("ftps", True, "S3CRET", None),
+        ):
+            with self.subTest(protocol=protocol, use_ssh_key=use_ssh_key):
+                ctx = _make_context(protocol=protocol, remote_port=22, remote_ftp_port=21, verify_cert=False)
+                ctx.config.lftp.remote_password = "S3CRET"
+                ctx.config.lftp.use_ssh_key = use_ssh_key
+                ctx.config.lftp.remote_path = "/remote"
+                ctx.config.lftp.local_path = "/local"
+                with (
+                    patch("controller.controller.Lftp") as mock_lftp,
+                    patch("controller.controller.RemoteScanner") as mock_remote_scanner,
+                    patch("controller.controller.CommandPipeline") as mock_pipeline,
+                    patch("controller.controller.ModelUpdater") as mock_updater,
+                    patch("controller.controller.configure_lftp"),
+                ):
+                    Controller(ctx, ControllerPersist())
+
+                self.assertEqual(lftp_password, mock_lftp.call_args.kwargs["password"])
+                self.assertEqual(ssh_password, mock_remote_scanner.call_args.kwargs["remote_password"])
+                # Remote delete and validation
+                self.assertEqual(ssh_password, mock_pipeline.call_args.kwargs["password"])
+                self.assertEqual(ssh_password, mock_updater.call_args.kwargs["password"])
+
     def test_active_scanner_recognises_lftp_temp_files_with_use_temp_file_off(self):
         """use_temp_file is hot-applied to lftp, so it can be switched on after
         the scanners are built; they must recognise temp files regardless or a
