@@ -93,7 +93,7 @@ AutoQueue can automatically queue new files discovered on the remote server.
 
 - **Patterns only** lets you limit auto-queueing to specific matches.
 - **Auto extract** automatically extracts archives after download completes.
-- **Delete from remote after download** automatically removes files from the remote server after download, keeping your seedbox from filling up. When both auto-extract and delete-from-remote are enabled, extraction runs before deletion. With auto-validate on, deletion waits for validation to pass instead.
+- **Delete from remote after download** automatically removes files from the remote server after download, keeping your seedbox from filling up. When both auto-extract and delete-from-remote are enabled, extraction runs before deletion. With auto-validate on, deletion waits for validation to pass instead. The remote copy is kept if any file in the item is larger locally than on the remote server; see [AutoQueue settings](./configuration.md#autoqueue).
 - An automatic queue waits for a running Cleanup Local of the item, or a Delete Local or Cleanup Local of something inside it, to end; it is skipped if the item itself is being deleted locally, so queue it by hand if you still want it.
 - Patterns are managed from the AutoQueue page.
 

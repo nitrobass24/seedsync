@@ -157,7 +157,7 @@ Files that are already **Validated** and still have a remote copy count as passe
 - **Enabled**: Automatically queue new remote files
 - **Patterns only**: Only queue items that match patterns
 - **Auto extract**: Extract archives after download
-- **Delete from remote after download**: Automatically delete files from the remote server after a successful download. When used with auto-extract, extraction runs first. When used with auto-validate, deletion waits for [validation](#post-download-validation) to pass instead.
+- **Delete from remote after download**: Automatically delete files from the remote server after a successful download. When used with auto-extract, extraction runs first. When used with auto-validate, deletion waits for [validation](#post-download-validation) to pass instead. The remote copy is kept if any file in the item is larger locally than on the remote server: it may have been replaced there by a smaller version. While the item shows as **Downloaded**, **Extracted** or **Validated**, that version isn't downloaded automatically; to get it, use **Delete Local** and queue the item again. A file that grew locally after the download, for example from edited tags or an archive that extracted over it, keeps its remote copy too; use **Delete Remote** to remove it.
 
 ## Staging Directory
 
