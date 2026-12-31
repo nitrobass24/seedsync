@@ -926,6 +926,12 @@ class CommandPipeline:
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
+        if self.awaits_staging_scan(file.name, pc):
+            _notify_failure(
+                command,
+                f"The staging copy of '{command.filename}' has not been scanned yet, try again in a moment",
+            )
+            return False
         pkey = persist_key(pc.pair_id, file.name)
         # Corrupt stays until the check passes: if it errors, nothing vouches for the file
         self._persist.validated_file_names.discard(pkey)
@@ -947,6 +953,20 @@ class CommandPipeline:
         if self.needs_validation_request(pkey):
             self._validate_process.validate(req)
             self.validation_requested(pkey)
+        return True
+
+    def awaits_staging_scan(self, name: str, pc: PairContext) -> bool:
+        """True if root `name` can't be validated yet: that would check its copy in staging,
+        while its row still shows the one in local_path. Also has the root scanned there."""
+        if dir_to_validate(name, pc) == pc.local_path or pc.model_builder.has_active_root(name):
+            return False
+        # Not beside a nested download still to move on its own: the root's copy in staging
+        # would hide its files in local_path. A move that is running takes the copy away.
+        apart = pc.staged_nested - pc.nested_moving_with_root
+        if not any(nested.startswith(name + "/") for nested in apart) and self.find_overlapping_move(name, pc) is None:
+            # As moved, it would be dropped from the scans again
+            self.moved_file_keys.discard(persist_key(pc.pair_id, name))
+            pc.pending_completion.add(name)
         return True
 
     def has_active_command(self, root: str) -> bool:

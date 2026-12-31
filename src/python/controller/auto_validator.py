@@ -111,7 +111,7 @@ class AutoValidator:
             return True
         cfg = self._context.config.controller
         return bool(cfg.use_staging and cfg.staging_path) and (
-            self._pipeline.find_overlapping_move(name, pc) is not None
+            self._pipeline.find_overlapping_move(name, pc) is not None or self._pipeline.awaits_staging_scan(name, pc)
         )
 
     def _request(self, file: ModelFile, pkey: str, pc: PairContext) -> None:
