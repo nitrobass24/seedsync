@@ -26,7 +26,7 @@ from .controller_persist import ControllerPersist
 from .exclude_patterns import filter_excluded_files
 from .extract import ExtractCompletedResult, ExtractFailedResult, ExtractProcess, ExtractStatus, ExtractStatusResult
 from .model_registry import ModelRegistry
-from .pair_context import PairContext
+from .pair_context import PairContext, is_active_scan_failing
 from .persist_keys import KEY_SEP, persist_key, strip_persist_key
 from .persist_sync import PersistSync
 from .scan.scanner_process import ScannerResult
@@ -323,6 +323,8 @@ class ModelUpdater:
         Also of each root still in staging: its move waited for a validation that may
         no longer come (auto-validate turned off, or the remote copy gone)."""
         for pc in self._pair_contexts:
+            if is_active_scan_failing(pc):
+                continue
             for name in pc.deferred_post_download | pc.pending_completion:
                 if name in pc.held_moves:
                     continue  # past that step: _resume_held_moves starts its move
@@ -415,7 +417,7 @@ class ModelUpdater:
             return
         if file.name in pc.deferred_post_download:
             return  # held for a nested move; _resume_deferred_post_downloads moves it
-        if not pc.active_scan_received:
+        if not pc.active_scan_received or is_active_scan_failing(pc):
             # A download left in staging by a previous session has no local
             # size until the active scanner's first scan, which the first
             # remote listing can beat. Dropping it here would hide it for good.
@@ -461,6 +463,8 @@ class ModelUpdater:
         remove_extracted_keys: set[str] = set()
         for pkey in self._persist.extracted_file_names:
             for _pc in self._pair_contexts:
+                if not _pc.active_scan_received:
+                    continue  # it can be in staging, which only the active scan shows
                 bare_name = strip_persist_key(pkey, _pc.pair_id)
                 if bare_name != pkey or _pc.pair_id is None:
                     try:
@@ -630,8 +634,10 @@ class ModelUpdater:
             # this pair (changed) or this is the default pair.
             if bare_name == fail_key and pc.pair_id is not None:
                 continue
-            if self._pipeline.local_delete_overlaps(bare_name, pc) or self._pipeline.would_overwrite_with_partial(
-                bare_name, pc
+            if (
+                is_active_scan_failing(pc)
+                or self._pipeline.local_delete_overlaps(bare_name, pc)
+                or self._pipeline.would_overwrite_with_partial(bare_name, pc)
             ):
                 return  # still failed, so tried again next cycle
             if self._pipeline.spawn_move_process(bare_name, pc):
@@ -702,6 +708,8 @@ class ModelUpdater:
         latest_active_scan = pc.active_scan_process.pop_latest_result()
 
         self._record_scan_results(pc, latest_remote_scan, latest_local_scan)
+        if latest_active_scan is not None:
+            self._note_active_scan_failing(pc, latest_active_scan)
 
         lftp_statuses = None
         try:
@@ -733,7 +741,7 @@ class ModelUpdater:
 
         # Likewise keep the last good listing on a failed scan: an empty remote
         # list would prune persist records and later re-queue every download;
-        # an empty local list would make every download look deleted.
+        # an empty local or active list would make every download look deleted.
         if latest_remote_scan is not None and not latest_remote_scan.failed:
             remote_files = filter_excluded_files(
                 latest_remote_scan.files, self._context.config.general.exclude_patterns
@@ -750,6 +758,9 @@ class ModelUpdater:
                     del pc.jobs_ended_since_scan[name]
             self._note_complete_staged_files(pc)
             pc.active_scan_received = True
+        pc.model_builder.set_unscanned_roots(
+            {name.split("/", 1)[0] for name in pc.jobs_ended_since_scan} if is_active_scan_failing(pc) else set()
+        )
         if lftp_statuses is not None:
             pc.model_builder.set_lftp_statuses(lftp_statuses)
         if latest_extract_statuses is not None:
@@ -758,6 +769,15 @@ class ModelUpdater:
         if latest_validate_statuses is not None:
             pair_validate_statuses = [s for s in latest_validate_statuses.statuses if s.pair_id == pc.pair_id]
             pc.model_builder.set_validate_statuses(pair_validate_statuses)
+
+    def _note_active_scan_failing(self, pc: PairContext, scan: ScannerResult) -> None:
+        if scan.failed and not is_active_scan_failing(pc):
+            self._logger.warning(
+                f"Active scan of pair '{pc.name}' fails, so its downloads aren't moved or checked: {scan.error_message}"
+            )
+        elif is_active_scan_failing(pc) and not scan.failed:
+            self._logger.warning(f"Active scan of pair '{pc.name}' works again")
+        pc.latest_active_scan = scan
 
     @staticmethod
     def _note_complete_staged_files(pc: PairContext) -> None:
@@ -854,7 +874,7 @@ class ModelUpdater:
         turning Downloaded. The wait ends as soon as the root's move is no
         longer due, whatever the reason.
         """
-        if pc.lftp_job_names is None or not pc.remote_scan_in_model:
+        if pc.lftp_job_names is None or not pc.remote_scan_in_model or is_active_scan_failing(pc):
             # After a restart the pending moves come back before the first remote
             # scan; without it in the model every row looks unresolvable.
             return

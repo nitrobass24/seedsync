@@ -11,7 +11,7 @@ from model import ModelFile
 
 from .command_pipeline import CommandPipeline, dir_to_validate, is_local_copy_deleted
 from .model_registry import ModelRegistry
-from .pair_context import PairContext
+from .pair_context import PairContext, is_active_scan_failing
 from .persist_keys import persist_key
 from .validate import ValidateProcess, ValidateRequest
 from .worker_supervisor import WorkerSupervisor
@@ -100,7 +100,7 @@ class AutoValidator:
     def _is_held(self, name: str, pc: PairContext) -> bool:
         """True while something is about to change the root's files, or is doing so."""
         # Without this cycle's lftp status the row may predate a job just queued on it
-        if pc.lftp_job_names is None or name in pc.deferred_post_download:
+        if pc.lftp_job_names is None or is_active_scan_failing(pc) or name in pc.deferred_post_download:
             return True
         # A nested download that is running, or in staging away from the rest of the root.
         # One that leaves staging with the root must not hold it: it waits for the root.

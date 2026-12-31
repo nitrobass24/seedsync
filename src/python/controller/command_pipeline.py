@@ -29,7 +29,7 @@ from .exclude_patterns import parse_exclude_patterns
 from .extract import ExtractProcess, ExtractRequest
 from .model_registry import ModelRegistry
 from .move import MoveProcess, prune_empty_staging_parents
-from .pair_context import PairContext
+from .pair_context import PairContext, is_active_scan_failing
 from .persist_keys import persist_key, strip_persist_key
 from .validate import ValidateProcess, ValidateRequest
 from .validation_retries import ValidationRetries
@@ -263,6 +263,9 @@ class CommandPipeline:
             _notify_failure(command, f"Nested {command.action.name} is not supported")
             return False
         if command.auto and command.action == Action.QUEUE and self._hold_queue(command, pc, deferred):
+            return False
+        if command.auto and is_active_scan_failing(pc) and command.action in (Action.EXTRACT, Action.DELETE_REMOTE):
+            deferred.append(command)
             return False
         handlers = {
             Action.QUEUE: lambda: self._handle_queue(command, file, pc, _notify_failure),
@@ -1174,7 +1177,12 @@ class CommandPipeline:
         ModelUpdater._resume_held_moves after it. Callers moving a nested name or
         retrying a failed move keep their own record, and check
         local_delete_overlaps first.
+
+        Does nothing while the active scan fails. ModelUpdater starts the move once a
+        scan shows the row still due for it.
         """
+        if is_active_scan_failing(pc):
+            return False
         pc.held_moves.discard(file_name)  # added back below if it must still wait
         pair_id = pc.pair_id
         move_key = persist_key(pair_id, file_name)

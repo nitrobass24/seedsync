@@ -1,10 +1,7 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
-import errno
 import os
 import re
-import stat
-from collections.abc import Callable
 from datetime import datetime
 
 # my libs
@@ -42,17 +39,12 @@ class SystemScanner:
     """
 
     __LFTP_STATUS_FILE_SUFFIX = ".lftp-pget-status"
-    # What a stat of a path that isn't there, or can't be, fails with
-    __MISSING_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG)
 
-    def __init__(self, path_to_scan: str, on_unreadable: Callable[[str, OSError], list[SystemFile]] | None = None):
+    def __init__(self, path_to_scan: str):
         """
         :param path_to_scan: path to file or directory to scan
-        :param on_unreadable: called with the path of a folder whose contents can't be read;
-            returns the children to list for it. Without it the OSError ends the scan.
         """
         self.path_to_scan = path_to_scan
-        self.__on_unreadable = on_unreadable
         self.exclude_suffixes: list[str] = [SystemScanner.__LFTP_STATUS_FILE_SUFFIX]
         self.__lftp_temp_file_suffix: str | None = None
 
@@ -85,20 +77,17 @@ class SystemScanner:
         path = os.path.join(self.path_to_scan, name)
         temp_path = (path + self.__lftp_temp_file_suffix) if self.__lftp_temp_file_suffix else None
 
-        try:
-            # Not os.path.exists: that is also False for a path that can't be examined (#981)
-            path_stat = os.stat(path)
-        except OSError as e:
-            if e.errno not in SystemScanner.__MISSING_ERRNOS:
-                raise
-            if not temp_path or not os.path.isfile(temp_path):
-                raise SystemScannerError(f"Path does not exist: {path}") from None
+        if os.path.exists(path):
+            # We're good to go
+            pass
+        elif temp_path and os.path.isfile(temp_path):
             # There's a temp file, use that
             path = temp_path
-            path_stat = os.stat(path)
+        else:
+            raise SystemScannerError(f"Path does not exist: {path}")
 
         return self.__create_system_file(
-            PseudoDirEntry(name=name, path=path, is_dir=stat.S_ISDIR(path_stat.st_mode), stat=path_stat)
+            PseudoDirEntry(name=name, path=path, is_dir=os.path.isdir(path), stat=os.stat(path))
         )
 
     def __create_system_file(self, entry: os.DirEntry[str] | PseudoDirEntry) -> SystemFile:
@@ -152,16 +141,6 @@ class SystemScanner:
         return sys_file
 
     def __create_children(self, path: str) -> list[SystemFile]:
-        try:
-            return self.__list_children(path)
-        except FileNotFoundError:
-            raise
-        except OSError as e:
-            if self.__on_unreadable is None:
-                raise
-            return self.__on_unreadable(path, e)
-
-    def __list_children(self, path: str) -> list[SystemFile]:
         children: list[SystemFile] = []
         # Files may get deleted while scanning, ignore the error
         for entry in os.scandir(path):

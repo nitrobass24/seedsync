@@ -25,9 +25,10 @@ from controller.model_updater import ModelUpdater
 from controller.move import MoveProcess
 from controller.persist_keys import persist_key
 from controller.persist_sync import PersistSync
-from controller.scan import ActiveScanner, LocalScanner
+from controller.scan import ActiveScanner, LocalScanner, ScannerError
 from controller.scan.scanner_process import ScannerResult
 from controller.validate.validate_process import ValidateCompletedResult, ValidateFailedResult
+from controller.validation_retries import ValidationRetries
 from lftp import LftpError, LftpJobStatus
 from model import Model, ModelError, ModelFile
 from system import SystemFile
@@ -1843,96 +1844,239 @@ class TestJobThatEndedShort(_StagingHarness):
                 self.assertEqual(set(), self.files(self.local))
 
 
-class TestUnreadableStagingFolder(_StagingHarness):
-    """A folder in staging that can't be read is not taken for complete or deleted (#981)"""
+class TestFailingActiveScan(_StagingHarness):
+    """While staging can't be scanned, its last listing starts nothing (#981)"""
 
     SUB = "Top/Sub"
 
     @override
+    def setUp(self):
+        super().setUp()
+        patcher = patch("controller.command_pipeline.DeleteRemoteProcess")
+        self.remote_delete = patcher.start().return_value.start
+        self.addCleanup(patcher.stop)
+
+    @override
     def start(self):
         super().start()
-        self.scanner = None
+        self.listener = MagicMock()
+        self.registry.get_files_and_add_listener(self.listener)
 
     @override
     def scan_staging(self):
-        """With one scanner until the next start(): it remembers its last listing."""
         started = datetime.now()
-        if self.scanner is None:
-            self.scanner = ActiveScanner(self.staging, Constants.LFTP_TEMP_FILE_SUFFIX)
-            self.addCleanup(self.scanner.close)
-        self.scanner._ActiveScanner__active_files = list(self.active_names)
-        return ScannerResult(started, self.scanner.scan())
+        try:
+            return super().scan_staging()
+        except ScannerError as e:
+            return ScannerResult(started, [], failed=True, error_message=str(e))
 
-    @override
-    def chmod(self, path, mode):
-        """Not undone at the end: it has moved by then."""
+    def make_unreadable(self, mode=0):
         if os.geteuid() == 0:
             self.skipTest("root can read it anyway")
-        os.chmod(path, mode)
+        os.chmod(os.path.join(self.staging, self.SUB), mode)
 
-    def cycle_unreadable(self, state):
-        """Nothing moves or is deleted, remotely either, in any of these cycles."""
-        before = self.files(self.local)
-        for _ in range(4):
-            delete = Command(Action.DELETE_REMOTE, "Top", PAIR, auto=True, recheck=lambda f: f.state == S.DOWNLOADED)
-            self.pipeline.queue(delete)
-            with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
-                self.cycle()
-            delete_process.assert_not_called()
-            self.assertEqual(state, self.state())
-            self.assertTrue(os.path.isdir(os.path.join(self.staging, self.SUB)))
-            self.assertEqual(before, self.files(self.local))
-
-    def recover(self):
+    def make_readable(self):
         os.chmod(os.path.join(self.staging, self.SUB), 0o755)
-        for name in self.remote:
-            self.write(name)
-        self.cycle(4)
-        self.assertEqual(S.DOWNLOADED, self.state())
-        self.assertEqual(set(self.remote), self.files(self.local))
-        self.assertEqual([], os.listdir(self.staging))
 
-    def _download_half(self, older_local_copy):
-        self.setUp()
-        if older_local_copy:  # shown, and complete, once staging's copy isn't listed
-            for name in self.remote:
-                self.write(name, root=self.local)
+    def try_auto_commands(self):
+        """As AutoQueue sends them for a finished download"""
+        for action in (Action.EXTRACT, Action.DELETE_REMOTE):
+            self.pipeline.queue(Command(action, "Top", PAIR, auto=True, recheck=lambda f: f.state == S.DOWNLOADED))
+        self.cycle(4)
+
+    def assert_nothing_happens(self, state):
+        """Not to the files, the records or the row, so nothing is notified either"""
+
+        def everything():
+            records = {name: set(names) for name, names in self.persist.all_sets().items()}
+            pc = self.pc
+            scans = (pc.active_scan_began, dict(pc.jobs_ended_since_scan), dict(pc.complete_in_staging))
+            return self.files(self.local), records, scans
+
+        self.assertEqual(state, self.state())
+        self.listener.reset_mock()
+        before = everything()
+        self.try_auto_commands()
+        self.assertEqual(before, everything())
+        self.assertEqual(state, self.state())
+        self.assertEqual([], self.listener.mock_calls)
+        self.assertEqual([], self.validate.requests)
+        self.extract.extract.assert_not_called()
+        self.remote_delete.assert_not_called()
+        self.assertTrue(os.path.isdir(os.path.join(self.staging, self.SUB)))
+
+    def download(self, last_size):
         self.cycle()
         self.queue("Top")
         self.write(self.G)
-        self.write(self.F, SIZE // 2)
+        self.write(self.F, last_size)
         self.cycle()
 
-    def test_download_that_ends_while_unreadable_waits_until_it_can_be_read(self):
+    def test_unfinished_download_waits_until_it_can_be_read(self):
         for older_local_copy, restart in itertools.product((False, True), (False, True)):
             with self.subTest(older_local_copy=older_local_copy, restart=restart):
-                self._download_half(older_local_copy)
-                self.chmod(os.path.join(self.staging, self.SUB), 0)
-                self.cycle_unreadable(S.DOWNLOADING)
+                self.setUp()
+                if older_local_copy:
+                    for name in self.remote:
+                        self.write(name, root=self.local)
+                self.download(SIZE // 2)
+                self.make_unreadable()
+                self.cycle()
+                self.assert_nothing_happens(S.DOWNLOADING)
                 self.jobs = []
                 if restart:
                     self.start()
-                self.cycle_unreadable(S.DEFAULT)
-                self.recover()
+                self.cycle()
+                # After a restart nothing is known of staging: the row is local_path's
+                self.assert_nothing_happens(S.DOWNLOADED if restart and older_local_copy else S.DEFAULT)
+                self.make_readable()
+                self.cycle(2)
+                self.assertEqual(S.DEFAULT, self.state())
+                self.assertEqual({self.F, self.G}, self.files(self.staging))
+                self.write(self.F)
+                self.cycle(3)
+                self.assert_all_moved()
+                self.assertEqual(S.DOWNLOADED, self.state())
 
-    def test_finished_download_waiting_in_staging_does_not_look_deleted(self):
-        self.auto_validate()
+    def test_file_that_shrank_after_it_was_listed_complete_is_not_moved(self):
+        self.download(SIZE)
+        self.make_unreadable(0o300)  # can be written, not listed
+        self.write(self.F, SIZE // 2)
+        self.cycle()
+        self.jobs = []
+        self.cycle()
+        self.assert_nothing_happens(S.DEFAULT)
+        self.make_readable()
+        self.try_auto_commands()
+        self.remote_delete.assert_not_called()
+        self.assertEqual(S.DEFAULT, self.state())
+        self.assertEqual({self.F, self.G}, self.files(self.staging))
+        self.assertEqual(set(), self.files(self.local))
+        self.assertEqual(set(), self.persist.downloaded_file_names)
+
+    def test_download_that_finished_while_unreadable_moves_once_it_can_be_read(self):
+        self.download(SIZE // 2)
+        self.write(self.F)
+        self.make_unreadable()
+        self.cycle()
+        self.jobs = []
+        self.cycle()
+        self.assert_nothing_happens(S.DEFAULT)
+        self.make_readable()
+        self.cycle(3)
+        self.assert_all_moved()
+
+    def test_download_never_listed_moves_once_it_can_be_read(self):
+        """It has no local size when its job ends, but isn't gone"""
+        self.cycle()
+        self.queue("Top")
+        for name in self.remote:
+            self.write(name)
+        self.make_unreadable()
+        self.cycle()
+        self.jobs = []
+        self.cycle()
+        self.assert_nothing_happens(S.DEFAULT)
+        self.make_readable()
+        self.cycle(3)
+        self.assert_all_moved()
+
+    def test_finished_download_waits_with_its_validation_or_move(self):
+        for ended in ("passed", "error", None):
+            with self.subTest(ended=ended):
+                self.setUp()
+                self.auto_validate()
+                self.cycle()
+                if ended is None:  # still waits for its turn
+                    self.pipeline.validation_retries = MagicMock(is_due=MagicMock(return_value=False))
+                self.queue("Top")
+                for name in self.remote:
+                    self.write(name)
+                self.jobs = []
+                self.cycle(2)
+                if ended is None:
+                    self.pipeline.validation_retries.is_due.return_value = True
+                else:
+                    self.validate.finish("ssh error" if ended == "error" else None)
+                self.make_unreadable()
+                self.cycle()
+                self.assert_nothing_happens(S.VALIDATED if ended == "passed" else S.DOWNLOADED)
+                self.make_readable()
+                if ended == "error":
+                    self.pipeline.validation_retries = ValidationRetries()  # the retry is due
+                self.cycle(2)
+                if ended != "passed":
+                    self.assertEqual(1, len(self.validate.requests))
+                    self.validate.finish()
+                self.cycle(3)
+                self.assert_all_moved()
+
+    def test_failed_move_is_retried_only_once_the_scan_works(self):
+        with self.failing_moves():
+            self.download(SIZE)
+            self.jobs = []
+            self.cycle(2)
+        self.cycle(4, staging_scan=ScannerResult(datetime.now(), [], failed=True, error_message="another root"))
+        self.assertEqual(set(self.remote), self.files(self.staging))
+        self.assertEqual({persist_key(PAIR, "Top")}, self.persist.move_failed_file_names)
+        self.cycle(3)
+        self.assert_all_moved()
+
+    def test_root_held_for_a_nested_move_stays_held(self):
+        self.download(SIZE)
+        self.pc.deferred_post_download.add("Top")
+        self.jobs = []
+        self.cycle(3, staging_scan=ScannerResult(datetime.now(), [], failed=True, error_message="another root"))
+        self.assertEqual({"Top"}, self.pc.deferred_post_download)
+        self.cycle(3)
+        self.assert_all_moved()
+
+    def test_finished_nested_download_waits_for_the_scan(self):
         self.cycle()
         self.queue("Top")
         self.write(self.G)
-        self.write(self.F)
+        self.stop(self.F)
+        self.queue(self.F)
+        self.make_unreadable()
+        self.cycle()
         self.jobs = []
-        self.cycle(2)
-        self.assertEqual(1, len(self.validate.requests))
-        self.chmod(os.path.join(self.staging, self.SUB), 0)
-        self.cycle(3)
-        self.assertEqual(S.DOWNLOADED, self.state())
-        self.assertEqual(set(), self.files(self.local))
-        os.chmod(os.path.join(self.staging, self.SUB), 0o755)
-        self.validate.finish()
-        self.cycle(3)
-        self.assertEqual(S.VALIDATED, self.state())
+        self.cycle()
+        self.assertEqual({self.F}, self.pc.pending_nested_moves)
+        self.make_readable()
+        self.write(self.F)
+        self.cycle(4)
         self.assert_all_moved()
+
+    def test_extracted_record_is_kept_until_staging_was_scanned(self):
+        """Top is only in staging and its remote copy is gone, so it looks deleted"""
+        self.remote.clear()
+        self.write(self.F)
+        self.write(self.G)
+        key = persist_key(PAIR, "Top")
+        self.persist.downloaded_file_names.add(key)
+        self.persist.extracted_file_names.add(key)
+        self.make_unreadable()
+        self.start()
+        self.cycle(3)
+        self.assertEqual({key}, self.persist.extracted_file_names)
+        self.make_readable()
+        self.cycle(3)
+        self.assertEqual(S.EXTRACTED, self.state())
+        self.assertEqual({self.F, self.G}, self.files(self.local))
+
+    def test_warns_when_it_starts_and_when_it_works_again(self):
+        self.download(SIZE // 2)
+        for _ in range(2):
+            self.make_unreadable()
+            with self.assertLogs(self.context.logger, level="WARNING") as logs:
+                self.cycle(3)
+            self.assertEqual(1, len(logs.output))
+            for part in ("'pair'", "'Top'", "Permission denied"):
+                self.assertIn(part, logs.output[0])
+            self.make_readable()
+            with self.assertLogs(self.context.logger, level="WARNING") as logs:
+                self.cycle(3)
+            self.assertEqual(["Active scan of pair 'pair' works again"], [r.getMessage() for r in logs.records])
 
 
 # The harness itself has no tests to run

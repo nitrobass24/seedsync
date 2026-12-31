@@ -4,24 +4,12 @@ import logging
 import multiprocessing
 import queue
 import sys
-import threading
 import time
 import unittest
 from unittest.mock import MagicMock
 
 from controller import IScanner, ScannerError, ScannerProcess
 from system import SystemFile
-
-
-def pop_result(process: ScannerProcess, timeout: float = 10):
-    """The next result of a started process, or None if none comes in time or it dies."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        result = process.pop_latest_result()
-        if result is not None or not process.is_alive():
-            return result
-        threading.Event().wait(0.01)
-    return None
 
 
 class DummyScanner(IScanner):

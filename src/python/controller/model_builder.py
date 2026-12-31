@@ -60,6 +60,7 @@ class ModelBuilder:
         self.__validated_files: set[str] = set()
         self.__corrupt_files: set[str] = set()
         self.__move_failed_files: set[str] = set()
+        self.__unscanned_roots: set[str] = set()
         self.__auto_delete_remote = False
         self.__cached_model: Model | None = None
         self.__smoothed_etas: dict[str, float] = {}
@@ -178,6 +179,13 @@ class ModelBuilder:
         if self.__move_failed_files != prev_move_failed_files:
             self.__cached_model = None
 
+    def set_unscanned_roots(self, names: set[str]):
+        """Roots with a job that ended after the last good active scan. They don't read
+        Downloaded: that scan can't show how the job left them."""
+        if self.__unscanned_roots != names:
+            self.__unscanned_roots = names
+            self.__cached_model = None
+
     def set_auto_delete_remote(self, enabled: bool):
         if self.__auto_delete_remote != enabled:
             self.__auto_delete_remote = enabled
@@ -198,6 +206,7 @@ class ModelBuilder:
         self.__validated_files.clear()
         self.__corrupt_files.clear()
         self.__move_failed_files.clear()
+        self.__unscanned_roots = set()
         self.__auto_delete_remote = False
         self.__cached_model = None
         self.__smoothed_etas.clear()
@@ -571,6 +580,8 @@ class ModelBuilder:
         # now we can determine if root is Downloaded
         # root is Downloaded if all child remote files are Downloaded
         # again we use BFS to traverse
+        if model_file.name in self.__unscanned_roots:
+            return True
         incomplete_children = False
         if model_file.state == ModelFile.State.DEFAULT:
             if (

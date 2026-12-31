@@ -99,6 +99,13 @@ class PairContext:
     # Temporary storage for latest scan results (set during ModelUpdater._update_pair_model_state)
     latest_remote_scan: ScannerResult | None = None
     latest_local_scan: ScannerResult | None = None
+    latest_active_scan: ScannerResult | None = None
+
+
+def is_active_scan_failing(pc: PairContext) -> bool:
+    """True if the last active scan failed: what the model has of the active files is from
+    before, so nothing is moved, validated or deleted remotely because of it (#981)."""
+    return pc.latest_active_scan is not None and pc.latest_active_scan.failed is True
 
 
 def validate_config(context: Context) -> None:
