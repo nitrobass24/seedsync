@@ -59,7 +59,7 @@ The only LFTP settings that FTPS mode sets itself are the ones that secure and o
 
 **Certificate verification is OFF by default.** The data channel is always TLS-encrypted, but with verification off SeedSync does **not** authenticate the server's certificate. This is **encryption without authentication**: an attacker positioned between SeedSync and the seedbox could present any certificate (a man-in-the-middle) and intercept the credential exchange. This is a real downgrade compared to SFTP, which authenticates the server via its SSH host key.
 
-The default is off because many seedboxes ship self-signed or hostname-mismatched certificates that would otherwise fail validation. With verification off, SeedSync logs a `WARNING` each time it starts or restarts an LFTP process (one per enabled path pair), not for each transfer. At start-up it appears only in the container output (`docker logs`), not on the Logs page.
+The default is off because many seedboxes ship self-signed or hostname-mismatched certificates that would otherwise fail validation. With verification off, SeedSync logs a `WARNING` each time it starts or restarts an LFTP process (one per enabled path pair), not for each transfer. At start-up it appears only in the container output (`docker logs`), not on the Logs page. After a restart of an LFTP process it is logged only when **Log Level** is `WARNING` or lower.
 
 **Remediation — to close the MITM exposure, do one of the following:**
 
