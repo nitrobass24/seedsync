@@ -49,7 +49,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
     def setUp(self):
         self._build()
 
-    def _build(self, *, auto_validate: bool = True, auto_queue: bool = False, staging: bool = False, persist=None):
+    def _build(self, *, auto_validate=True, auto_queue=False, auto_extract=False, staging=False, persist=None):
         self.config = Config()
         self.config.general.exclude_patterns = ""
         self.config.controller.use_staging = staging
@@ -57,7 +57,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.config.controller.enable_nested_navigation = True
         self.config.autoqueue.enabled = auto_queue
         self.config.autoqueue.patterns_only = False
-        self.config.autoqueue.auto_extract = False
+        self.config.autoqueue.auto_extract = auto_extract
         self.config.autoqueue.auto_delete_remote = True
         self.config.validate.enabled = True
         self.config.validate.auto_validate = auto_validate
@@ -1236,6 +1236,20 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             self.validate.validate.assert_called_once()
             with patch.object(worker, "_create_ssh", return_value=ssh):
                 worker._validate_file(self.validate.validate.call_args[0][0])  # raises on a mismatch
+
+    def test_stopped_archive_is_not_auto_extracted_or_announced_when_its_remote_is_gone(self):
+        """The arr scan and the "download complete" notification fire on a row turning Downloaded (#852)"""
+        self._build(auto_validate=False, auto_extract=True)
+        listener = MagicMock()
+        self.registry.add_listener(listener)
+        self._cycle(remote=[_folder(**{"a.rar": 20})], job=LftpJobStatus.State.RUNNING)
+        self._cycle(local=[_folder(**{"a.rar": 5})], job=LftpJobStatus.State.RUNNING)
+        self._cycle()
+        self._cycle(remote=[SystemFile("Movie", 5)])
+        self.assertTrue(self.registry.get_file("Show").is_extractable)
+        self.queue_command.assert_not_called()
+        states = [c[0][1].state for c in listener.file_updated.call_args_list]
+        self.assertEqual({S.DOWNLOADING, S.DEFAULT}, set(states))
 
     def test_root_that_will_not_be_validated_any_more_leaves_staging(self):
         for reason in ("turned off", "remote copy gone"):

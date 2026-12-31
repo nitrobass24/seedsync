@@ -5,6 +5,7 @@ real pipeline, updater, model builder, scanners and move process on real dirs.
 Only lftp, the remote listing and the validate worker are faked, so these assert
 where the files end up."""
 
+import itertools
 import os
 import tempfile
 import unittest
@@ -1650,6 +1651,85 @@ class TestPartialStagedCopy(_StagingHarness):
         with patch.object(self.pipeline, "_find_partial_file") as find:
             self.updater.update()
         find.assert_not_called()
+
+
+class TestJobThatEndedShort(_StagingHarness):
+    """Only a download a scan had complete is recorded as downloaded (#852)"""
+
+    CASES = tuple(itertools.product((True, False), (True, False), ("Top", "m")))
+
+    def _download_half(self, staging, auto_delete, root):
+        """`root`, a folder or a single file, is downloading. Returns the dir it is
+        written to and the file in it that is there at half size."""
+        self.setUp()
+        self.context.config.controller.use_staging = staging
+        self.context.config.autoqueue.auto_delete_remote = auto_delete
+        self.remote = [self.F, self.G] if root == "Top" else [root]
+        self.start()
+        where = self.staging if staging else self.local
+        self.cycle()
+        self.queue(root)
+        self.write(self.remote[-1], SIZE // 2, root=where)
+        self.cycle()
+        self.assertEqual(S.DOWNLOADING, self.state(root))
+        return where, self.remote[-1]
+
+    def test_stopped_partial_stays_default_when_its_remote_is_gone(self):
+        for case in self.CASES:
+            with self.subTest(case=case):
+                where, partial = self._download_half(*case)
+                root = case[-1]
+                self.pc.lftp.kill.side_effect = lambda _name: self.jobs.clear() or True
+                self.command(Action.STOP, root)
+                self.pc.lftp.kill.assert_called_once_with(root)
+                self.cycle()
+                self.remote = []
+                self.cycle(3)
+                self.assertEqual(S.DEFAULT, self.state(root))
+                self.assertEqual({partial}, self.files(where))
+                self.assertEqual(set(), self.persist.downloaded_file_names)
+
+    def test_failed_job_is_not_recorded_as_downloaded(self):
+        for case in self.CASES:
+            with self.subTest(case=case):
+                self._download_half(*case)
+                self.jobs = []
+                self.cycle(2)
+                self.assertEqual(S.DEFAULT, self.state(case[-1]))
+                self.assertEqual(set(), self.persist.downloaded_file_names)
+
+    def test_finished_download_is_recorded_once_a_scan_has_it_complete(self):
+        for case in self.CASES:
+            with self.subTest(case=case):
+                where, _ = self._download_half(*case)
+                root, files = case[-1], set(self.remote)
+                # The scans trail the job
+                self.jobs = []
+                self.cycle()
+                self.assertEqual(set(), self.persist.downloaded_file_names)
+                for name in files:
+                    self.write(name, root=where)
+                # The move waits, so that it runs with the remote copy gone
+                with patch.object(self.pipeline, "spawn_move_process", return_value=False):
+                    self.cycle()
+                self.assertEqual({persist_key(PAIR, root)}, self.persist.downloaded_file_names)
+                self.remote = []
+                self.cycle(3)
+                self.assertEqual(S.DOWNLOADED, self.state(root))
+                self.assertEqual(files, self.files(self.local))
+                self.assertEqual(set(), self.files(self.staging))
+
+    def test_stopped_and_deleted_file_reads_default(self):
+        """Not Deleted: it was never downloaded"""
+        for case in self.CASES:
+            with self.subTest(case=case):
+                where, _ = self._download_half(*case)
+                self.jobs = []
+                self.cycle(2)
+                self.command(Action.DELETE_LOCAL, case[-1])
+                self.cycle(2)
+                self.assertEqual(set(), self.files(where))
+                self.assertEqual(S.DEFAULT, self.state(case[-1]))
 
 
 # The harness itself has no tests to run
