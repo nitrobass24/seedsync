@@ -49,7 +49,15 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
     def setUp(self):
         self._build()
 
-    def _build(self, *, auto_validate: bool = True, auto_queue: bool = False, staging: bool = False, persist=None):
+    def _build(
+        self,
+        *,
+        auto_validate: bool = True,
+        auto_queue: bool = False,
+        auto_extract: bool = False,
+        staging: bool = False,
+        persist=None,
+    ):
         self.config = Config()
         self.config.general.exclude_patterns = ""
         self.config.controller.use_staging = staging
@@ -57,7 +65,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.config.controller.enable_nested_navigation = True
         self.config.autoqueue.enabled = auto_queue
         self.config.autoqueue.patterns_only = False
-        self.config.autoqueue.auto_extract = False
+        self.config.autoqueue.auto_extract = auto_extract
         self.config.autoqueue.auto_delete_remote = True
         self.config.validate.enabled = True
         self.config.validate.auto_validate = auto_validate
@@ -786,6 +794,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
     def _queue_then_fail_status(self, failure, queued="Show"):
         """A Queue of `queued` is accepted, and the lftp status after it fails"""
         self._build(auto_validate=False)
+        self.other_pc.local_path = self.other_pc.effective_local_path = "/local2"  # or Cleanup is refused anyway
         self._cycle(remote=[_folder(ep1=10, ep2=20)], local=[_folder(ep1=10, stray=5)])
         self._command(Action.QUEUE, queued).on_success.assert_called_once_with()
         self.pc.lftp.status.side_effect = failure
@@ -815,6 +824,51 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                         self._assert_refused(action, "Show", reason)
                         self._cycle()  # fails again
                         self._assert_refused(action, "Show", reason)
+
+    def _queue_missing_archive(self, queued):
+        """Auto-extract is on. `queued` gets the one missing archive of Show, and
+        the lftp status fails in the cycle whose scan shows it complete"""
+        self._build(auto_validate=False, auto_extract=True)
+        self._cycle(remote=[self._archives(a=10, b=20)], local=[self._archives(a=10)])
+        self._command(Action.QUEUE, queued).on_success.assert_called_once_with()
+        self.pc.lftp.status.side_effect = lambda: None
+        self.assertEqual(S.DOWNLOADED, self._cycle(local=[self._archives(a=10, b=20)])[0])
+        self._run_auto_commands()
+        self.extract.extract.assert_not_called()
+
+    @staticmethod
+    def _archives(**sizes: int) -> SystemFile:
+        season = SystemFile("S1", sum(sizes.values()), True)
+        for name, size in sizes.items():
+            season.add_child(SystemFile(f"{name}.rar", size))
+        show = SystemFile("Show", season.size, True)
+        show.add_child(season)
+        return show
+
+    def test_auto_extract_waits_for_the_job_it_overlaps(self):
+        """AutoQueue sends it once, so a refusal would leave the download unextracted"""
+        for queued in ("Show", "Show/S1"):
+            with self.subTest(queued=queued):
+                self._queue_missing_archive(queued)
+                self._cycle()  # fails again
+                self._run_auto_commands()
+                self.extract.extract.assert_not_called()
+
+                self.pc.lftp.status.side_effect = None
+                self._cycle()  # the job is gone
+                self._run_auto_commands()
+                self._run_auto_commands()
+                self.extract.extract.assert_called_once()
+
+    def test_waiting_auto_extract_does_not_run_on_a_folder_that_became_incomplete(self):
+        self._queue_missing_archive("Show")
+        self.pc.lftp.status.side_effect = None
+        self.assertEqual(S.DEFAULT, self._cycle(remote=[self._archives(a=10, b=20, c=30)])[0])
+        self._run_auto_commands()
+        self.extract.extract.assert_not_called()
+        self.assertEqual(S.DOWNLOADED, self._cycle(local=[self._archives(a=10, b=20, c=30)])[0])
+        self._run_auto_commands()
+        self.extract.extract.assert_called_once()
 
     def test_refusal_ends_with_the_next_lftp_status(self):
         self._queue_then_fail_status(lambda: None)

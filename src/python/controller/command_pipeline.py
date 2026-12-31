@@ -267,7 +267,7 @@ class CommandPipeline:
         handlers = {
             Action.QUEUE: lambda: self._handle_queue(command, file, pc, _notify_failure),
             Action.STOP: lambda: self._handle_stop(command, file, pc, _notify_failure),
-            Action.EXTRACT: lambda: self._handle_extract(command, file, pc, _notify_failure),
+            Action.EXTRACT: lambda: self._handle_extract(command, file, pc, deferred, _notify_failure),
             Action.DELETE_LOCAL: lambda: self._handle_delete_local(command, file, pc, deferred, _notify_failure),
             Action.DELETE_REMOTE: lambda: self._handle_delete_remote(command, file, pc, deferred, _notify_failure),
             Action.VALIDATE: lambda: self._handle_validate(command, file, pc, _notify_failure),
@@ -546,9 +546,10 @@ class CommandPipeline:
         command: Command,
         file: ModelFile,
         pc: PairContext,
+        deferred: list[Command],
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
-        """Handle the EXTRACT action. Returns True on success, False on failure."""
+        """Handle the EXTRACT action. Returns True on success, False on failure/deferred."""
         if file.state not in (
             ModelFile.State.DEFAULT,
             ModelFile.State.DOWNLOADED,
@@ -556,12 +557,15 @@ class CommandPipeline:
             ModelFile.State.EXTRACT_FAILED,
             ModelFile.State.VALIDATED,
             ModelFile.State.CORRUPT,
-        ):
+        ) or (command.auto and file.state == ModelFile.State.DEFAULT):  # sent again once it is Downloaded
             _notify_failure(command, f"File '{command.filename}' in state {file.state!s} cannot be extracted")
             return False
         # Extraction overwrites files in the folder a nested job is writing to
         conflict = self._job_conflict(file, pc)
         if conflict is not None:
+            if command.auto:  # AutoQueue sends it once, when the row turns Downloaded
+                deferred.append(command)
+                return False
             _notify_failure(command, conflict)
             return False
         if file.local_size is None:
