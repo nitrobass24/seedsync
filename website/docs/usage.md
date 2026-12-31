@@ -83,7 +83,9 @@ With it on:
 
 **Extract** and **Validate** are not available on nested items; use them on the top-level folder.
 
-With the [staging directory](./configuration.md#staging-directory) on, a nested download lands in staging and is moved to the final folder once all of its files are complete. A stopped nested download stays in staging until it is queued again or deleted. So does one, stopped or finished, whose remote copy is gone before it is moved: it stays listed, and Delete Local on it or its folder removes it. If its top-level folder is still on the remote, Cleanup Local on that folder removes it too.
+With the [staging directory](./configuration.md#staging-directory) on, a nested download lands in staging and is moved to the final folder once all of its files are complete. A stopped nested download stays in staging until it is queued again or deleted. So does one, stopped or finished, whose remote copy is gone before it is moved: it stays listed, and Delete Local on it removes it. Extracting its top-level folder leaves it out.
+
+Its folders can be used to remove it too, but not one that is still on the remote and has nothing in the final folder: Delete Local and Cleanup Local are refused there with "does not exist locally". With nested folder navigation off, such an item can't be removed from the Dashboard; turn navigation on, or delete it from the staging folder by hand. Cleanup Local on a folder that is in both places removes it along with the other local-only content.
 
 ## AutoQueue
 

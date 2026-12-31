@@ -128,6 +128,8 @@ class ExtractDispatch:
             frontier = [model_file]
             while frontier:
                 curr_file = frontier.pop(0)
+                if curr_file.full_path in req.skip_paths:
+                    continue
                 if curr_file.is_dir:
                     frontier += curr_file.get_children()
                 else:

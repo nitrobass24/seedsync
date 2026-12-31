@@ -12,12 +12,14 @@ from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 from common import Constants, PathPairsConfig
+from controller.auto_queue import AutoQueue, AutoQueuePersist
 from controller.command_pipeline import CleanupLocalProcess, CommandPipeline, dir_to_validate
 from controller.commands import Command
 from controller.controller import Controller
 from controller.controller_persist import ControllerPersist
 from controller.delete import DeleteLocalProcess
 from controller.extract import ExtractCompletedResult, ExtractFailedResult
+from controller.extract.dispatch import ExtractDispatch
 from controller.model_registry import ModelRegistry
 from controller.model_updater import ModelUpdater
 from controller.move import MoveProcess
@@ -225,13 +227,14 @@ class _StagingHarness(unittest.TestCase):
         self.addCleanup(scanner.close)
         return ScannerResult(started, scanner.scan())
 
-    def cycle(self, times=1, staging_scan=None):
-        """Controller.process() with fresh scans, or with `staging_scan` taken earlier."""
+    def cycle(self, times=1, staging_scan=None, local_scan=True):
+        """Controller.process() with fresh scans, or with `staging_scan` taken earlier.
+        Without `local_scan`, none has come in since the last cycle."""
         for _ in range(times):
             now = datetime.now()
             self.pc.remote_scan_process.pop_latest_result.return_value = ScannerResult(now, _tree(self.remote))
-            self.pc.local_scan_process.pop_latest_result.return_value = ScannerResult(
-                now, LocalScanner(self.local).scan()
+            self.pc.local_scan_process.pop_latest_result.return_value = (
+                ScannerResult(now, LocalScanner(self.local).scan()) if local_scan else None
             )
             self.pc.active_scan_process.pop_latest_result.return_value = staging_scan or self.scan_staging()
             self.pc.lftp.status.return_value = [
@@ -1341,6 +1344,90 @@ class TestNestedDownloadWhoseRemoteIsGone(_StagingHarness):
         self.assertEqual(S.DOWNLOADED, self.state())
         self.assertEqual({S.DOWNLOADED}, {c[0][0].state for c in listener.file_added.call_args_list})
         self.assertEqual([], [c for c in listener.file_updated.call_args_list if c[0][0].state != c[0][1].state])
+
+    def test_root_that_moved_is_reported_downloaded_once_when_its_remote_goes(self):
+        """Its remote copy goes before a local scan shows what moved: it must not read Default"""
+        self.staged_with_remote_gone(remote=[self.G])
+        listener = MagicMock()
+        self.registry.add_listener(listener)
+        self.queue("Top")
+        self.write(self.G)
+        self.jobs = []
+        self.cycle(2, local_scan=False)
+        self.assertEqual(({self.F}, {self.G}), (self.files(self.staging), self.files(self.local)))
+        self.remote = []
+        self.cycle(3, local_scan=False)
+        self.cycle(2)
+        self.assertEqual(S.DOWNLOADED, self.state())
+        turned = [c[0][1].state for c in listener.file_updated.call_args_list if c[0][0].state != c[0][1].state]
+        self.assertEqual(1, turned.count(S.DOWNLOADED))
+        self.assertEqual(SIZE // 2, self.row(self.F).local_size)
+
+    def test_it_stays_listed_when_its_downloaded_root_leaves_local_path(self):
+        """Such as one Sonarr imported"""
+        self.staged_with_remote_gone(remote=[self.G])
+        self.queue("Top")
+        self.write(self.G)
+        self.jobs = []
+        self.cycle(3)
+        self.assertEqual({self.G}, self.files(self.local))
+        self.assertIn(persist_key(PAIR, "Top"), self.persist.downloaded_file_names)
+        self.remote = []
+        self.cycle(2)
+        os.remove(os.path.join(self.local, self.G))
+        os.rmdir(os.path.join(self.local, "Top"))
+        self.cycle(3)
+        for restarted in (False, True):
+            if restarted:
+                self.start()
+                self.cycle(3)
+            self.assertEqual(S.DEFAULT, self.state())
+            self.assertEqual(SIZE // 2, self.row(self.F).local_size)
+            self.assertEqual({self.F}, self.files(self.staging))
+        self.assertEqual(set(), self.persist.downloaded_file_names)
+        self.command(Action.DELETE_LOCAL, self.F)
+        self.assertEqual(set(), self.files(self.staging))
+
+    def test_archive_without_a_remote_copy_is_left_out_of_extraction(self):
+        """It can be partial: extracting it would fail the root, and keep its remote copy"""
+        self.F = "Top/Sub/bad.rar"
+        for other, action in ((self.G, Action.DELETE_REMOTE), ("Top/good.rar", Action.EXTRACT)):
+            with self.subTest(other=other):
+                self.setUp()
+                self.context.config.autoqueue.auto_extract = True
+                self.context.config.autoqueue.auto_delete_remote = True
+                self.context.config.autoqueue.enabled = False
+                self.remote = [self.F, other]
+                controller = MagicMock(pending_validation_keys=set())
+                controller.get_model_files_and_add_listener.side_effect = self.registry.get_files_and_add_listener
+                auto_queue = AutoQueue(self.context, AutoQueuePersist(), controller)
+                self.staged_with_remote_gone(local=[other], remote=[other])
+                auto_queue.process()
+                sent = [c[0][0] for c in controller.queue_command.call_args_list]
+                self.assertEqual([(action, "Top")], [(command.action, command.filename) for command in sent])
+        self.command(Action.EXTRACT, "Top")
+        dispatch = ExtractDispatch()
+        with patch("controller.extract.dispatch.Extract.is_archive", side_effect=os.path.exists):
+            dispatch.extract(self.extract.extract.call_args[0][0])
+        (task,) = dispatch._ExtractDispatch__task_queue.queue
+        self.assertEqual([os.path.join(self.local, other)], [path for path, _ in task.archive_paths])
+
+    def test_folder_that_is_only_on_the_remote_cannot_be_deleted_for_it(self):
+        """Known limit: a folder still on the remote has no local size for what is staged in it"""
+        h = "Top/Sub/h"
+        self.remote.append(h)
+        self.staged_with_remote_gone(remote=[self.G, h])
+        for action in (Action.DELETE_LOCAL, Action.CLEANUP_LOCAL):
+            for name in ("Top", "Top/Sub"):
+                command = Command(action, name, PAIR)
+                callback = MagicMock()
+                command.add_callback(callback)
+                self.pipeline.queue(command)
+                self.cycle()
+                callback.on_failure.assert_called_once_with(f"File '{name}' does not exist locally")
+        self.assertEqual({self.F}, self.files(self.staging))
+        self.command(Action.DELETE_LOCAL, self.F)
+        self.assertEqual(set(), self.files(self.staging))
 
     def test_finished_nested_download_moves_when_its_remote_returns(self):
         self.staged_with_remote_gone(SIZE)
