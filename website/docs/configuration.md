@@ -44,15 +44,15 @@ If scanning works (files appear in the dashboard) but transfers never start, the
 
 ### FTPS performance tuning differs from SFTP
 
-When you select `ftps`, SeedSync automatically applies an FTPS-tuned connection profile that **overrides** the SFTP-oriented connection settings on the Connections panel. The two protocols want opposite shapes:
+Selecting `ftps` does not change your [Connections](#connections) settings: SeedSync passes the same values to LFTP for both protocols. The defaults are tuned for SFTP, so consider adjusting them when you switch. The two protocols want opposite shapes:
 
 - **SFTP** needs many connections with heavy per-file parallelism (pget) to beat its per-stream cap.
 - **FTPS** wants **file-level parallelism with low per-file connection counts** (pget-n of 1–2) and is actively hurt by pget-heavy configs.
 
-The FTPS profile applied at transfer time is: 4 parallel files per directory, 1 connection per directory file, 4 connections per root single file, and a total connection limit of 8. Your manually-tuned SFTP **Connections** values are not used while `protocol = ftps`; switching back to `sftp` restores them.
+The only LFTP settings that FTPS mode sets itself are the ones that secure and open the connection: TLS is required (explicit `AUTH TLS`), the data channel is encrypted, passive mode is on, and certificate checking follows **Verify FTPS Certificate**.
 
 :::note Per-pair connection limit caveat
-The FTPS total-connection limit of 8 is **per LFTP instance** (per active path pair). If you run *N* enabled path pairs that all transfer from the same FTPS account, they can collectively open up to *N* × 8 connections. Some seedbox providers enforce a per-account FTP connection cap; if late transfers stall or drop to a crawl, reduce the number of simultaneously-enabled pairs.
+**Max Total Connections** applies **per LFTP instance** (per enabled path pair), and its default of `0` means no limit. If you run *N* enabled path pairs that all transfer from the same FTPS account, they can collectively open up to *N* × that value. Some seedbox providers enforce a per-account FTP connection cap; if late transfers stall or drop to a crawl, set a lower **Max Total Connections** or reduce the number of simultaneously-enabled pairs.
 :::
 
 ### FTPS certificate verification (security)
@@ -69,7 +69,7 @@ The default is off because many seedboxes ship self-signed or hostname-mismatche
 If you cannot enable verification, treat the connection as encrypted-but-unauthenticated and weigh that against your threat model.
 
 :::note FTPS tuning was validated on a specific lftp build
-The FTPS parallelism profile was measured against Homebrew lftp 4.9.3, not the Alpine lftp shipped in the container image. If you see worse-than-expected FTPS throughput, the conservative fallback is to keep per-file connection counts low (`pget-n` of 1) and rely on file-level parallelism rather than raising pget.
+The FTPS advice under [FTPS performance tuning](#ftps-performance-tuning-differs-from-sftp) was measured against Homebrew lftp 4.9.3, not the Alpine lftp shipped in the container image. If you see worse-than-expected FTPS throughput, the conservative fallback is to keep per-file connection counts low (`pget-n` of 1) and rely on file-level parallelism rather than raising pget.
 :::
 
 ## Path Pairs
@@ -83,7 +83,6 @@ To configure, go to **Settings → Path Pairs** and add entries. Each pair suppo
 - **Local Path**: Directory inside the container (must be under `/downloads`)
 - **Enabled**: Toggle the pair on or off
 - **Auto Queue**: Automatically queue new files found in this pair's remote path
-- **Exclude Patterns**: Glob patterns to skip (e.g. `*.nfo`, `Sample/`, `*.txt`)
 
 When path pairs are active, the legacy Remote Path and Local Path fields in the main settings are disabled.
 
@@ -101,7 +100,7 @@ Exclude patterns filter out files on the remote server before they appear in the
 - `Sample/` — skip directories named `Sample`
 - `*.txt` — skip all `.txt` files
 
-Configure exclude patterns per path pair, or in the main settings when using a single remote/local path.
+Set them in **Settings → File Discovery → Exclude Patterns**, separated by commas. This is one global setting that applies to every path pair; patterns cannot be set per pair.
 
 ## Connections
 
@@ -113,7 +112,7 @@ Configure exclude patterns per path pair, or in the main settings when using a s
 - **Bandwidth Limit**: Cap download speed with values like `500K`, `2M`, or raw bytes/sec. Set to `0` or leave empty for unlimited.
 
 :::note
-These connection values are tuned for **SFTP** (the default). When the [transfer protocol](#transfer-protocol-ftps) is set to `ftps`, SeedSync applies its own FTPS-tuned profile at transfer time and these values are not used.
+The default connection values are tuned for **SFTP**. They are also used when the [transfer protocol](#transfer-protocol-ftps) is set to `ftps`; see [FTPS performance tuning](#ftps-performance-tuning-differs-from-sftp) for what to change.
 :::
 
 ## Integrity Check
