@@ -439,6 +439,8 @@ class Seedsync:
                         log_path,
                         maxBytes=Constants.MAX_LOG_SIZE_IN_BYTES,
                         backupCount=Constants.LOG_BACKUP_COUNT,
+                        # A file name that isn't UTF-8 would otherwise drop the whole line
+                        errors="backslashreplace",
                     )
                 )
             except OSError as e:
