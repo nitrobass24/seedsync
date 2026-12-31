@@ -51,6 +51,7 @@ class ModelBuilder:
         # size means "not scanned yet", not "deleted remotely". The builder's
         # own copy of PairContext.remote_scan_received, which it can't see.
         self.__remote_listing_received = False
+        self.__local_listing_received = False
         self.__lftp_statuses: dict[str, LftpJobStatus] = {}
         self.__downloaded_files: set[str] = set()
         self.__extract_statuses: dict[str, ExtractStatus] = {}
@@ -104,8 +105,9 @@ class ModelBuilder:
         prev_local_files = self.__local_files
         self.__local_files = {file.name: file for file in local_files}
         # Invalidate the cache
-        if self.__local_files != prev_local_files:
+        if self.__local_files != prev_local_files or not self.__local_listing_received:
             self.__cached_model = None
+        self.__local_listing_received = True
 
     def set_remote_files(self, remote_files: list[SystemFile]):
         prev_remote_files = self.__remote_files
@@ -189,6 +191,7 @@ class ModelBuilder:
         self.__staged_nested_files.clear()
         self.__remote_files.clear()
         self.__remote_listing_received = False
+        self.__local_listing_received = False
         self.__lftp_statuses.clear()
         self.__downloaded_files.clear()
         self.__extract_statuses.clear()
@@ -229,6 +232,15 @@ class ModelBuilder:
         # toggle is turned off must not show up as a phantom top-level entry.
         top_level_statuses = {n: s for n, s in self.__lftp_statuses.items() if not is_nested_name(n)}
         nested_statuses = {n: s for n, s in self.__lftp_statuses.items() if is_nested_name(n)}
+
+        # Roots that only staging has, to hold nested downloads. Not until both listings
+        # are in: such a row would turn Downloaded when its root shows up in one, and
+        # be reported as a new download after every restart.
+        nested_only_roots: dict[str, SystemFile] = {}
+        if self.__local_listing_received and self.__remote_listing_received:
+            known = effective_local.keys() | self.__remote_files.keys() | top_level_statuses.keys()
+            nested_only_roots = {n: f for n, f in self._staged_nested_in("").items() if n not in known}
+        effective_local.update(nested_only_roots)
 
         all_file_names: set[str] = set[str]().union(
             effective_local.keys(), self.__remote_files.keys(), top_level_statuses.keys()
@@ -281,7 +293,9 @@ class ModelBuilder:
                 self._finalize_nested_dir(nested_dir)
 
             self._estimate_eta(model_file, name, status)
-            incomplete_children = self._check_root_downloaded(model_file)
+            # A root that only holds nested downloads isn't what an old record says was
+            # downloaded: as Downloaded, it would be moved
+            incomplete_children = self._check_root_downloaded(model_file) or name in nested_only_roots
             self._determine_state(model_file, incomplete_children)
 
             model.add_file(model_file)
@@ -293,6 +307,18 @@ class ModelBuilder:
 
         self.__cached_model = model
         return model
+
+    def _staged_nested_in(self, prefix: str) -> dict[str, SystemFile]:
+        """What nested downloads put in staging directly under `prefix` ("" or "Top/"),
+        by name. A folder that just holds some is sized as what they have there."""
+        staged = {n: f for n, f in self.__staged_nested_files.items() if n.startswith(prefix)}
+        outermost = {n: f for n, f in staged.items() if not any(n.startswith(other + "/") for other in staged)}
+        result: dict[str, SystemFile] = {}
+        for name in {n.removeprefix(prefix).split("/", 1)[0] for n in staged}:
+            path = prefix + name
+            size = sum(f.size for n, f in outermost.items() if n.startswith(path + "/"))
+            result[name] = staged.get(path) or SystemFile(name, size, True)
+        return result
 
     def _build_children(
         self,
@@ -317,6 +343,11 @@ class ModelBuilder:
             _remote, _local, _status, _model_file = frontier.popleft()
             _remote_children: dict[str, SystemFile] = {sf.name: sf for sf in _remote.children} if _remote else {}
             _local_children: dict[str, SystemFile] = {sf.name: sf for sf in _local.children} if _local else {}
+            if _model_file.is_dir:
+                # Nested downloads whose remote copy is gone may be in neither tree
+                for _name, _staged in self._staged_nested_in(_model_file.full_path + "/").items():
+                    if _name not in _remote_children:
+                        _local_children.setdefault(_name, _staged)
             _all_children_names: set[str] = set[str]().union(_remote_children.keys(), _local_children.keys())
             for _child_name in _all_children_names:
                 _remote_child = _remote_children.get(_child_name)

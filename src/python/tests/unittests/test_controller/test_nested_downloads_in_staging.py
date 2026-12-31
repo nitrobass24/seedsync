@@ -12,7 +12,7 @@ from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 from common import Constants, PathPairsConfig
-from controller.command_pipeline import CommandPipeline, dir_to_validate
+from controller.command_pipeline import CleanupLocalProcess, CommandPipeline, dir_to_validate
 from controller.commands import Command
 from controller.controller import Controller
 from controller.controller_persist import ControllerPersist
@@ -55,6 +55,10 @@ class _InlineMoveProcess(_Inline, MoveProcess):
 
 
 class _InlineDeleteLocalProcess(_Inline, DeleteLocalProcess):
+    pass
+
+
+class _InlineCleanupLocalProcess(_Inline, CleanupLocalProcess):
     pass
 
 
@@ -148,7 +152,7 @@ class _StagingHarness(unittest.TestCase):
         self.staging_root = self._tempdir()
         self.staging = os.path.join(self.staging_root, PAIR)
         self.local = self._tempdir()
-        for inline in (_InlineMoveProcess, _InlineDeleteLocalProcess):
+        for inline in (_InlineMoveProcess, _InlineDeleteLocalProcess, _InlineCleanupLocalProcess):
             patcher = patch(f"controller.command_pipeline.{inline.__name__.removeprefix('_Inline')}", inline)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -1222,6 +1226,128 @@ class TestEmptyStagingDirs(_StagingHarness):
         self.cycle(2)
         with self.assertRaises(ModelError):
             self.state()
+
+
+class TestNestedDownloadWhoseRemoteIsGone(_StagingHarness):
+    """It stays in staging, so it stays listed and can be deleted (#828)"""
+
+    def navigation(self, enabled):
+        self.context.config.controller.enable_nested_navigation = enabled
+
+    def staged_with_remote_gone(self, size=SIZE // 2, local=(), remote=()):
+        """F is in staging; `local` is in local_path and only `remote` is left on the seedbox"""
+        for name in local:
+            self.write(name, root=self.local)
+        self.cycle()
+        self.queue(self.F)
+        self.write(self.F, size)
+        self.cycle()
+        # Gone before the scan that would have it complete, which starts its move
+        self.remote = list(remote)
+        self.jobs = []
+        self.cycle(3)
+
+    def row(self, path):
+        return self.registry.resolve_full_path(path, pair_id=PAIR)
+
+    def test_staged_nested_download_is_listed_when_its_remote_is_gone(self):
+        for size in (SIZE // 2, SIZE):
+            with self.subTest(size=size):
+                self.setUp()
+                self.staged_with_remote_gone(size)
+                for restarted in (False, True):
+                    if restarted:
+                        self.start()
+                        self.cycle(3)
+                    for path in ("Top", "Top/Sub", self.F):
+                        row = self.row(path)
+                        self.assertEqual((S.DEFAULT, size, None), (row.state, row.local_size, row.remote_size))
+                    self.assertEqual({self.F}, self.files(self.staging))
+                    self.assertEqual(set(), self.files(self.local))
+
+    def test_staged_nested_download_is_listed_beside_local_files(self):
+        for remote in ((), (self.G,)):
+            with self.subTest(remote=remote):
+                self.setUp()
+                self.staged_with_remote_gone(local=[self.G], remote=remote)
+                self.assertEqual(SIZE, self.row(self.G).local_size)
+                self.assertEqual((S.DEFAULT, SIZE // 2), (self.row(self.F).state, self.row(self.F).local_size))
+
+    def test_delete_local_removes_it_from_staging(self):
+        for navigation, name in ((True, self.F), (True, "Top/Sub"), (True, "Top"), (False, "Top")):
+            with self.subTest(navigation=navigation, name=name):
+                self.setUp()
+                self.staged_with_remote_gone()
+                self.navigation(navigation)
+                self.command(Action.DELETE_LOCAL, name)
+                self.cycle(2)
+                self.assertEqual(set(), self.files(self.staging))
+                self.assertRaises(ModelError, self.state)
+                self.assertEqual(set(), self.pc.staged_nested)
+                self.assertEqual(set(), self.persist.staged_nested_file_names)
+
+    def test_delete_local_of_it_leaves_the_files_in_local_path(self):
+        self.staged_with_remote_gone(local=[self.G])
+        self.command(Action.DELETE_LOCAL, self.F)
+        self.cycle(2)
+        self.assertEqual((set(), {self.G}), (self.files(self.staging), self.files(self.local)))
+
+    def test_commands_that_need_the_remote_copy_are_refused(self):
+        self.staged_with_remote_gone()
+        self.context.config.validate.enabled = True
+        for action in (Action.QUEUE, Action.DELETE_REMOTE, Action.CLEANUP_LOCAL, Action.VALIDATE):
+            for name in ("Top", "Top/Sub", self.F):
+                with self.subTest(action=action, name=name):
+                    command = Command(action, name, PAIR)
+                    callback = MagicMock()
+                    command.add_callback(callback)
+                    self.pipeline.queue(command)
+                    self.cycle()
+                    callback.on_failure.assert_called_once()
+                    callback.on_success.assert_not_called()
+        self.assertEqual({self.F}, self.files(self.staging))
+
+    def test_cleanup_local_of_the_root_removes_it(self):
+        self.staged_with_remote_gone(local=[self.G], remote=[self.G])
+        self.command(Action.CLEANUP_LOCAL, "Top")
+        self.cycle(2)
+        self.assertEqual((set(), {self.G}), (self.files(self.staging), self.files(self.local)))
+
+    def test_root_that_only_holds_nested_downloads_does_not_read_downloaded(self):
+        self.staged_with_remote_gone()
+        self.persist.downloaded_file_names.add(persist_key(PAIR, "Top"))
+        self.start()
+        self.pipeline.spawn_move_process = MagicMock()
+        self.cycle(3)
+        self.assertEqual(S.DEFAULT, self.state())
+        self.pipeline.spawn_move_process.assert_not_called()
+
+    def test_restart_does_not_report_the_root_as_downloaded_again(self):
+        """Notifiers act on a row that turns Downloaded, not on one added as Downloaded"""
+        self.staged_with_remote_gone(local=[self.G])
+        self.persist.downloaded_file_names.add(persist_key(PAIR, "Top"))
+        self.start()
+        listener = MagicMock()
+        self.registry.add_listener(listener)
+        now = datetime.now()
+        for process in (self.pc.local_scan_process, self.pc.remote_scan_process):
+            process.pop_latest_result.return_value = None
+        self.pc.lftp.status.return_value = []
+        self.pc.active_scan_process.pop_latest_result.return_value = self.scan_staging()
+        self.updater.update()
+        self.pc.remote_scan_process.pop_latest_result.return_value = ScannerResult(now, [])
+        self.updater.update()
+        self.cycle(2)
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual({S.DOWNLOADED}, {c[0][0].state for c in listener.file_added.call_args_list})
+        self.assertEqual([], [c for c in listener.file_updated.call_args_list if c[0][0].state != c[0][1].state])
+
+    def test_finished_nested_download_moves_when_its_remote_returns(self):
+        self.staged_with_remote_gone(SIZE)
+        self.assertEqual({self.F}, self.files(self.staging))
+        self.remote = [self.F, self.G]
+        self.cycle(3)
+        self.assertEqual((set(), {self.F}), (self.files(self.staging), self.files(self.local)))
 
 
 class TestPartialStagedCopy(_StagingHarness):
