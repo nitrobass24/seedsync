@@ -51,6 +51,11 @@ _SETTLED_STATES = frozenset(
 )
 # Of those, the ones that are moved out of staging
 _MOVED_SETTLED_STATES = _SETTLED_STATES - {ModelFile.State.DELETED, ModelFile.State.EXTRACT_FAILED}
+# The builder gives these only to a root it has complete, or already recorded as downloaded
+_COMPLETE_STATES = _SETTLED_STATES - {ModelFile.State.DELETED} | {
+    ModelFile.State.DOWNLOADED,
+    ModelFile.State.MOVE_FAILED,
+}
 
 
 class ModelUpdater:
@@ -264,14 +269,17 @@ class ModelUpdater:
 
     def _handle_downloaded_file(self, diff: ModelDiff, pc: PairContext | None) -> None:
         """Handle a newly downloaded file: persist, staging move."""
+        if diff.new_file is None or diff.new_file.state not in _COMPLETE_STATES:
+            return
+        # Also one that never showed as Downloaded, such as Extracting -> Extracted
+        pkey = persist_key(diff.new_file.pair_id, diff.new_file.name)
+        if pkey not in self._persist.downloaded_file_names:  # a sync per row is slow at startup
+            self._persist.downloaded_file_names.add(pkey)
+            self.sync_persist_to_all_builders()
         if not self._is_newly_downloaded(diff):
             return
 
-        assert diff.new_file is not None
         assert pc is not None
-        pkey = persist_key(diff.new_file.pair_id, diff.new_file.name)
-        self._persist.downloaded_file_names.add(pkey)
-        self.sync_persist_to_all_builders()
 
         # lftp creates 0664/0775 whatever the umask; honour UMASK ourselves (#811).
         # With staging on, MoveProcess applies the modes at the final location
@@ -370,9 +378,9 @@ class ModelUpdater:
         skipped, and a name the scan found gone may produce no new diff.
 
         With both in, this also drops whatever was seeded from the staging dir
-        at startup that isn't a download: a download whose job ended is
+        at startup that isn't a finished download: one a scan had complete is
         persisted, so it reads DOWNLOADED once the listing doesn't have it. A
-        row still DEFAULT with no remote size is some other file left there.
+        row still DEFAULT with no remote size was never seen complete.
 
         Reads the pair's own model: the aggregate one can leave out a staged
         local-only row when another pair with the same local_path has that name."""
@@ -767,19 +775,17 @@ class ModelUpdater:
                         self.sync_persist_to_all_builders()
 
     def _detect_lftp_completions(self, pc: PairContext, lftp_statuses: list[LftpJobStatus] | None) -> None:
-        """Detect LFTP download completions and update persist/pending state."""
+        """Detect ended LFTP jobs and update pending state. A job that ended may not have
+        finished (Stop, an error), so it is only recorded as downloaded once a scan has it
+        complete (see _handle_downloaded_file)."""
         pc.lftp_job_names = None if lftp_statuses is None else {s.name for s in lftp_statuses}
         if lftp_statuses is not None:
             current_downloading = {s.name for s in lftp_statuses if s.state == LftpJobStatus.State.RUNNING}
             just_completed = pc.prev_downloading_file_names - current_downloading
             if just_completed:
                 for name in just_completed:
-                    self._logger.info(f"Download completed (LFTP job finished): {name}")
+                    self._logger.info(f"Download job ended: {name}")
                     pc.jobs_ended_since_scan[name] = datetime.now()
-                self._persist.downloaded_file_names.update(
-                    persist_key(pc.pair_id, n) for n in just_completed if not is_nested_name(n)
-                )
-                self.sync_persist_to_all_builders()
                 # Same "/" filter as active_downloading_file_names below, same
                 # reason: pending_completion feeds active_scanner too (see the
                 # comment on that assignment). A nested name slipping through

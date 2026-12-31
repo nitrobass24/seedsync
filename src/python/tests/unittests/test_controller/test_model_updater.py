@@ -281,7 +281,8 @@ class TestDetectLftpCompletionsNestedFiltering(unittest.TestCase):
         self.assertNotIn(persist_key("pair-1", "TopDir/nested_file.rar"), persist.downloaded_file_names)
         self.assertEqual(set(), pc.pending_completion)
 
-    def test_top_level_completion_added_to_downloaded_file_names(self):
+    def test_top_level_job_end_is_pending_not_recorded_as_downloaded(self):
+        """A Stop or an error ends a job too (#852)"""
         pc = self._make_pair_context("pair-1")
         pc.prev_downloading_file_names = {"TopLevel"}
         persist = MagicMock()
@@ -291,7 +292,7 @@ class TestDetectLftpCompletionsNestedFiltering(unittest.TestCase):
 
         updater._detect_lftp_completions(pc, statuses)
 
-        self.assertIn(persist_key("pair-1", "TopLevel"), persist.downloaded_file_names)
+        self.assertEqual(set(), persist.downloaded_file_names)
         self.assertEqual({"TopLevel"}, pc.pending_completion)
 
 

@@ -655,7 +655,7 @@ class ModelBuilder:
             return  # Stay DEFAULT for re-download
         # Before the first remote listing a missing remote size is only unknown.
         # The active files that early are the downloads a previous session left
-        # in staging, and a stopped partial among them must not read as
+        # in staging, and one recorded but incomplete now must not read as
         # Downloaded (and be moved), so those wait for the listing. Every other
         # row keeps reading as Downloaded from startup.
         if (
