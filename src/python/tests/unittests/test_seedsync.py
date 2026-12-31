@@ -592,6 +592,19 @@ class TestCreateLogger(unittest.TestCase):
             self.assertEqual({logging.StreamHandler, RotatingFileHandler}, self._handler_types(logdir))
             self.assertTrue(os.path.exists(os.path.join(logdir, "test-create-logger.log")))
 
+    def test_file_name_that_is_not_utf8_reaches_the_log_file(self):
+        """#955: a strict file handler drops the whole line."""
+        with tempfile.TemporaryDirectory() as logdir, patch("sys.stdout", io.StringIO()):
+            logger = Seedsync._create_logger("test-create-logger", "INFO", logdir)
+            try:
+                logger.error("Checksum mismatch for caf\udce9.txt")
+            finally:
+                for h in logger.handlers[:]:
+                    h.close()
+                    logger.removeHandler(h)
+            with open(os.path.join(logdir, "test-create-logger.log"), encoding="utf-8") as f:
+                self.assertIn("Checksum mismatch for caf\\udce9.txt", f.read())
+
     def test_unopenable_log_file_falls_back_to_stdout(self):
         """A log file left behind by a previous PUID must not stop startup."""
         with tempfile.TemporaryDirectory() as logdir:

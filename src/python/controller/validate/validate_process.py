@@ -234,13 +234,14 @@ class ValidateProcess(AppProcess):
 
         # List from inside the directory: the shell may expand a leading ~ (#519), so
         # the prefix of absolute paths wouldn't be known here. NUL-separated, so names that
-        # differ only in whitespace stay distinct.
+        # differ only in whitespace stay distinct. fsdecode is what os.walk names files with: it
+        # keeps bytes that aren't UTF-8, and they turn back into the same bytes in the hash command.
         remote_dir = os.path.join(req.remote_path, req.name)
         # cd would look a relative path up in the remote user's CDPATH too
         cd_path = remote_dir if remote_dir.startswith(("/", "~/")) else f"~/{remote_dir}"
         find_cmd = f"cd {self._escape_remote(cd_path)} && find . -type f -print0"
         try:
-            listing = sshcp.shell(find_cmd).decode()
+            listing = os.fsdecode(sshcp.shell(find_cmd))
         except Exception as e:
             raise ValueError(f"Failed to list remote directory {remote_dir}: {e!s}") from e
         remote_paths = {path.removeprefix("./") for path in listing.split("\0") if path}
@@ -332,8 +333,8 @@ class ValidateProcess(AppProcess):
         # validation can't pass anyway.
         size = os.path.getsize(os.path.join(req.local_path, rel_path))
         output = sshcp.shell(cmd, extra_timeout=size / _MIN_HASH_BYTES_PER_SEC)
-        # Output format: "<hash>  <filename>\n"
-        decoded = output.decode().strip()
+        # Output format: "<hash>  <filename>\n"; the name may not be UTF-8 and isn't used
+        decoded = output.decode(errors="replace").strip()
         parts = decoded.split()
         if not parts:
             raise ValueError(f"Empty or unexpected output from remote hash command for {rel_path}: {decoded!r}")
