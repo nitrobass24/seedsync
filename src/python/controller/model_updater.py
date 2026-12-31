@@ -480,8 +480,8 @@ class ModelUpdater:
         model_keys: set[str] = set()
         for f in self._registry.get_all_files():
             model_keys.add(persist_key(f.pair_id, f.name))
-        # A pair disabled at startup has no context, so no rows: its records are
-        # kept for when it is enabled again, and go once the pair is deleted (#954).
+        # A pair disabled at startup has no context, so no rows: keep its records
+        # for when it is enabled again (#954).
         pairs_without_rows = {pair.id for pair in self._context.path_pairs_config.pairs} - {
             pc.pair_id for pc in self._pair_contexts
         }

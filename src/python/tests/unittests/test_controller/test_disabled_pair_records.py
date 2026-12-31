@@ -19,13 +19,21 @@ from system import SystemFile
 from tests.unittests.test_controller.test_controller_lftp_wiring import _make_context
 
 S = ModelFile.State
+Action = Controller.Command.Action
 A = "aaaaaaaa-0000-0000-0000-000000000000"
 B = "bbbbbbbb-0000-0000-0000-000000000000"
 
 
 class TestDisabledPairRecords(unittest.TestCase):
     def setUp(self):
-        for name in ("Lftp", "ExtractProcess", "ValidateProcess", "MultiprocessingLogger", "RemoteScanner"):
+        for name in (
+            "Lftp",
+            "ExtractProcess",
+            "ValidateProcess",
+            "MultiprocessingLogger",
+            "RemoteScanner",
+            "ActiveScanner",
+        ):
             patcher = patch(f"controller.controller.{name}")
             worker = patcher.start().return_value
             self.addCleanup(patcher.stop)
@@ -46,15 +54,17 @@ class TestDisabledPairRecords(unittest.TestCase):
         self.context.args.umask = None
         self.pairs = self.context.path_pairs_config = PathPairsConfig()
         for pair_id in (A, B):
-            self.pairs.add_pair(PathPair(pair_id=pair_id, name=pair_id, remote_path="/remote", local_path="/local"))
+            self.pairs.add_pair(
+                PathPair(pair_id=pair_id, name=pair_id, remote_path="/remote", local_path=f"/local/{pair_id}")
+            )
 
         # Every file is on the server; "deleted" has no local copy, "new" was never downloaded
-        self.remote = ("deleted", "downloaded", "extracted", "validated", "corrupt", "new")
+        self.remote = ("deleted", "downloaded", "extracted.rar", "validated", "corrupt", "new")
         self.local = self.remote[1:-1]
         self.persist = ControllerPersist()
         for name in (*self.local, "deleted"):
             self.persist.downloaded_file_names.add(persist_key(B, name))
-        self.persist.extracted_file_names.add(persist_key(B, "extracted"))
+        self.persist.extracted_file_names.add(persist_key(B, "extracted.rar"))
         self.persist.validated_file_names.add(persist_key(B, "validated"))
         self.persist.corrupt_file_names.add(persist_key(B, "corrupt"))
         self.saved = self.records()
@@ -78,7 +88,8 @@ class TestDisabledPairRecords(unittest.TestCase):
                         )
                 self.controller.process()
                 auto_queue.process()
-        return {(c.args[0].pair_id, c.args[0].filename) for c in queue_command.call_args_list}
+        commands = [call.args[0] for call in queue_command.call_args_list]
+        return {(command.action, command.pair_id, command.filename) for command in commands}
 
     def enable(self, pair_id, enabled):
         pair = self.pairs.get_pair(pair_id)
@@ -92,13 +103,15 @@ class TestDisabledPairRecords(unittest.TestCase):
         return {key: {name for name in names if name.startswith(B)} for key, names in self.persist.all_sets().items()}
 
     def test_rows_read_the_same_after_disabling_and_enabling(self):
-        self.assertEqual({(A, "deleted"), (A, "new"), (B, "new")}, self.run_session())
+        self.assertEqual(
+            {(Action.QUEUE, A, "deleted"), (Action.QUEUE, A, "new"), (Action.QUEUE, B, "new")}, self.run_session()
+        )
         before = self.rows()
         self.assertEqual(
             {
                 "deleted": S.DELETED,
                 "downloaded": S.DOWNLOADED,
-                "extracted": S.EXTRACTED,
+                "extracted.rar": S.EXTRACTED,
                 "validated": S.VALIDATED,
                 "corrupt": S.CORRUPT,
                 "new": S.DEFAULT,
@@ -114,7 +127,7 @@ class TestDisabledPairRecords(unittest.TestCase):
         self.enable(B, True)
         queued = self.run_session()
         self.assertEqual(before, self.rows())
-        self.assertEqual({"new"}, {name for pair_id, name in queued if pair_id == B})
+        self.assertEqual({(Action.QUEUE, B, "new")}, {command for command in queued if command[1] == B})
 
     def test_records_survive_when_every_pair_is_disabled(self):
         self.enable(A, False)
@@ -142,3 +155,31 @@ class TestDisabledPairRecords(unittest.TestCase):
         self.pairs.remove_pair(B)
         self.run_session()
         self.assertEqual(set(), set().union(*self.records().values()))
+
+    def share_folder_while_disabled(self):
+        """A session in which A, using B's folder, can replace every file; then B is back."""
+        pair = self.pairs.get_pair(B)
+        pair.local_path = f"/local/./{A}/"
+        pair.enabled = False
+        self.pairs.update_pair(pair)
+        self.context.config.autoqueue.auto_delete_remote = True
+        self.run_session()
+        self.enable(B, True)
+        return self.run_session()
+
+    def test_validated_is_not_trusted_after_another_pair_used_the_folder(self):
+        self.context.config.validate.enabled = self.context.config.validate.auto_validate = True
+        commands = self.share_folder_while_disabled()
+        self.assertEqual(S.DOWNLOADED, self.rows()["validated"])
+        self.assertEqual(S.DOWNLOADED, self.rows()["extracted.rar"])  # Extracted is never validated again
+        self.assertEqual(set(), {c for c in commands if c[:2] == (Action.DELETE_REMOTE, B)})
+
+    def test_extracted_is_not_trusted_after_another_pair_used_the_folder(self):
+        self.context.config.autoqueue.auto_extract = True
+        commands = self.share_folder_while_disabled()
+        self.assertIn((Action.EXTRACT, B, "extracted.rar"), commands)
+        self.assertNotIn((Action.DELETE_REMOTE, B, "extracted.rar"), commands)
+
+    def test_other_records_are_kept_after_another_pair_used_the_folder(self):
+        self.share_folder_while_disabled()
+        self.assertEqual({**self.saved, "validated": set(), "extracted": set()}, self.records())
