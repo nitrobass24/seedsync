@@ -903,6 +903,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 self.assertEqual(Action.QUEUE, self.queue_command.call_args[0][0].action)
                 self._run_auto_commands()
                 self.assertTrue(self.pipeline.command_queue.empty())
+                self.logger.info.assert_called_with("Dropping queue of 'Show': a local delete of it is running")
 
                 process.is_alive.return_value = False
                 self.pipeline.cleanup()

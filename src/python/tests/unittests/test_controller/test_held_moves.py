@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import unittest
 from datetime import datetime
+from typing import override
 from unittest.mock import MagicMock, patch
 
 from common import Status
@@ -521,6 +522,7 @@ class TestHeldMoves(unittest.TestCase):
         class LateDelete(_InlineDelete):
             """Running from start() on; deletes only when told to."""
 
+            @override
             def start(self):
                 self.done = False
 
@@ -530,13 +532,13 @@ class TestHeldMoves(unittest.TestCase):
             self._command(Command.Action.DELETE_LOCAL, "Show")
             self._cycle()
 
-        callback = self._queue("Show")
+        self._assert_queue_refused("Show", "Show")
 
         self.pipeline.active_command_processes[0].process.run_once()  # the delete finishes late
-        self.assertFalse(os.path.exists(os.path.join(self.staging, "Show")))  # the new download went too
-        callback.on_success.assert_not_called()
-        self.pc.lftp.queue.assert_not_called()
-        callback.on_failure.assert_called_once_with("A local delete or cleanup is in progress for 'Show'")
+        self._finish()
+        self._queue("Show").on_success.assert_called_once_with()
+        # Queued after the delete, so the delete can't remove what it downloads
+        self.assertTrue(os.path.exists(os.path.join(self.staging, "Show/Sub/b.bin")))
 
     def test_queue_is_refused_for_any_overlap_with_a_local_delete(self):
         for staging in (True, False):

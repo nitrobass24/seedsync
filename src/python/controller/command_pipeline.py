@@ -228,10 +228,12 @@ class CommandPipeline:
             for wrapper in self.active_command_processes
             if wrapper.deletes_local_of is not None and wrapper.deletes_all
         }
-        self._deferred = [
-            cmd for cmd in deferred if cmd.action != Command.Action.QUEUE or (cmd.pair_id, cmd.filename) not in deleting
-        ]
-        for cmd in self._deferred:
+        self._deferred = []
+        for cmd in deferred:
+            if cmd.action == Command.Action.QUEUE and (cmd.pair_id, cmd.filename) in deleting:
+                self._logger.info(f"Dropping queue of '{cmd.filename}': a local delete of it is running")
+                continue
+            self._deferred.append(cmd)
             self.command_queue.put(cmd)
 
     def _resolve_command_file(self, filename: str, pair_id: str | None) -> ModelFile:
