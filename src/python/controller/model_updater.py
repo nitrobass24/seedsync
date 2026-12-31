@@ -27,7 +27,7 @@ from .exclude_patterns import filter_excluded_files
 from .extract import ExtractCompletedResult, ExtractFailedResult, ExtractProcess, ExtractStatus, ExtractStatusResult
 from .model_registry import ModelRegistry
 from .pair_context import PairContext
-from .persist_keys import persist_key, strip_persist_key
+from .persist_keys import KEY_SEP, persist_key, strip_persist_key
 from .persist_sync import PersistSync
 from .scan.scanner_process import ScannerResult
 from .validate import (
@@ -488,8 +488,15 @@ class ModelUpdater:
         model_keys: set[str] = set()
         for f in self._registry.get_all_files():
             model_keys.add(persist_key(f.pair_id, f.name))
+        # A pair disabled at startup has no context, so no rows: keep its records
+        # for when it is enabled again (#954).
+        pairs_without_rows = {pair.id for pair in self._context.path_pairs_config.pairs} - {
+            pc.pair_id for pc in self._pair_contexts
+        }
         absent_keys: set[str] = set()
         for pkey in self._persist.downloaded_file_names:
+            if pkey.partition(KEY_SEP)[0] in pairs_without_rows:
+                continue
             if pkey not in model_keys and pkey not in self._pipeline.moved_file_keys:
                 absent_keys.add(pkey)
         if absent_keys:

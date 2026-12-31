@@ -6,7 +6,7 @@ import os
 import threading
 from collections.abc import Callable, Iterator, Set
 
-from common import AppProcess, Constants, Context, MultiprocessingLogger
+from common import AppProcess, Constants, Context, MultiprocessingLogger, PathPair
 from lftp import Lftp
 from model import IModelListener, Model, ModelFile
 
@@ -199,6 +199,7 @@ class Controller:
         """
         pairs = self.__context.path_pairs_config.pairs
         enabled_pairs = [p for p in pairs if p.enabled]
+        self._forget_checks_in_shared_folders(pairs)
 
         if not enabled_pairs:
             if pairs:
@@ -238,6 +239,16 @@ class Controller:
                 )
             )
         return contexts
+
+    def _forget_checks_in_shared_folders(self, pairs: list[PathPair]) -> None:
+        """Drop the Validated and Extracted records of disabled pairs whose local folder an
+        enabled pair uses: it can replace the files they are about, and enabled again, the
+        pair would auto-delete remote copies on the strength of them (#954)."""
+        in_use = {os.path.realpath(pair.local_path) for pair in pairs if pair.enabled}
+        for pair in pairs:
+            if not pair.enabled and os.path.realpath(pair.local_path) in in_use:
+                for names in (self.__persist.validated_file_names, self.__persist.extracted_file_names):
+                    names.difference_update([key for key in names if strip_persist_key(key, pair.id) != key])
 
     def _create_pair_context(self, pair_id: str | None, name: str, remote_path: str, local_path: str) -> PairContext:
         """
