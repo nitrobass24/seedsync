@@ -415,6 +415,7 @@
     "restrict": "To restrict which files are auto-queued, enable patterns in Settings.",
     "disabled": "Auto-Queue is disabled.",
     "enableHint": "Enable AutoQueue in Settings to queue files automatically.",
+    "enablePairHint": "Auto-Queue is off for every enabled path pair. Turn on Auto Queue for a pair in Settings → Path Pairs.",
     "removePattern": "Remove pattern {{pattern}}",
     "addPattern": "Add pattern",
     "patternExists": "Pattern '{{pattern}}' already exists.",

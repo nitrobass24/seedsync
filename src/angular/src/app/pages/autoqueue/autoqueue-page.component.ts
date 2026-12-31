@@ -46,6 +46,7 @@ export class AutoQueuePageComponent implements OnInit {
         if (!this.connected) {
           this.newPattern = '';
         }
+        this.changeDetector.markForCheck();
       },
     });
 
