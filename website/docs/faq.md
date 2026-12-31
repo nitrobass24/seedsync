@@ -123,6 +123,10 @@ Leave it empty to use the system default `python3`.
 
 Use hard links with a dedicated completion directory and enable "Delete from remote after download." See the [Recommended Setup](./usage.md#recommended-setup) guide for full details.
 
+## A download shows as finished but its files are still in the staging folder
+
+With the [staging directory](./configuration.md#staging-directory) on, SeedSync does not move a download out of staging when that would replace a file in the final folder with a smaller or unfinished one. Look in the log for `Not moving '<name>' out of staging`; it names the file. Queue the item again to finish the download, or remove the unwanted copy from the staging folder.
+
 ## Where are settings stored?
 
 Inside the container at `/config/settings.cfg`.
