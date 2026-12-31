@@ -190,7 +190,12 @@ class Seedsync:
     def _describe_config_error(e: ConfigError | PersistError) -> str:
         """Describe a settings.cfg load error without quoting the file, which holds the password."""
         cause = e.__cause__
-        if isinstance(cause, configparser.MissingSectionHeaderError):
+        if isinstance(
+            cause,
+            configparser.MissingSectionHeaderError
+            | configparser.DuplicateSectionError
+            | configparser.DuplicateOptionError,
+        ):
             return f"{type(cause).__name__} at line {cause.lineno}"
         if isinstance(cause, configparser.ParsingError):
             return f"{type(cause).__name__} at line {', '.join(str(lineno) for lineno, _ in cause.errors)}"

@@ -60,8 +60,13 @@ class Persist(Serializable):
     def from_file(cls: type[T_Persist], file_path: str) -> T_Persist:
         if not os.path.isfile(file_path):
             raise AppError(Localization.Error.MISSING_FILE.format(file_path))
-        with open(file_path) as f:
-            return cls.from_str(f.read())
+        try:
+            with open(file_path) as f:
+                content = f.read()
+        except UnicodeDecodeError as e:
+            # from None: the original error quotes the bad byte, which may be part of a password
+            raise PersistError(f"{file_path} is not valid {e.encoding}: bad byte at position {e.start}") from None
+        return cls.from_str(content)
 
     def to_file(self, file_path: str):
         dir_name = os.path.dirname(file_path) or "."

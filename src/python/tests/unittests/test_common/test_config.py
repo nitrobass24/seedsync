@@ -760,6 +760,14 @@ class TestConfig(unittest.TestCase):
         with self.assertRaises(PersistError):
             Config.from_str(content)
 
+        # duplicate option (names are case-insensitive)
+        with self.assertRaises(PersistError):
+            Config.from_str("[Web]\nport=88\nPort=89\n")
+
+        # duplicate section
+        with self.assertRaises(PersistError):
+            Config.from_str("[Web]\nport=88\n[Web]\n")
+
     def test_from_dict_missing_key_uses_default(self):
         """Missing keys in from_dict should use the __init__ default value"""
         # Config.General has defaults: log_level="INFO", verbose=None

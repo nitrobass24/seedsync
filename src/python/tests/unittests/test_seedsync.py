@@ -190,6 +190,17 @@ class TestSeedsync(unittest.TestCase):
 class TestConfigLoadWarning(unittest.TestCase):
     """The warning must say what is wrong without quoting settings.cfg (#920)."""
 
+    def _start(self, config_dir):
+        argv = ["seedsync.py", "-c", config_dir, "--html", config_dir, "--scanfs", config_dir]
+        with (
+            patch("sys.argv", argv),
+            patch("seedsync.signal.signal"),
+            patch.object(Seedsync, "logger", None),
+            self.assertLogs(level="WARNING") as logs,
+        ):
+            Seedsync()
+        return logs.output
+
     def test_bad_config_is_reported_without_the_password(self):
         good = Seedsync._create_default_config().to_str()
         for content, reason in (
@@ -200,20 +211,42 @@ class TestConfigLoadWarning(unittest.TestCase):
                 good.replace("remote_port = 22", "remote_port = 22\n  remote_password = S3CRET"),
                 "Bad config: Lftp.remote_port must be an integer value",
             ),
+            ("[Lftp]\nremote_password = S3CRET\nremote_password = S3CRET\n", "DuplicateOptionError at line 3"),
+            # Without a separator after the name, a password containing "=" becomes part of the option name
+            ("[Lftp]\nremote_password S3CRET==\nremote_password S3CRET==\n", "DuplicateOptionError at line 3"),
+            ("[Lftp]\nremote_password = S3CRET\n[Lftp]\n", "DuplicateSectionError at line 3"),
+            ("[Lftp]\nremote_password = S3CRET\u00e9\n", "settings.cfg is not valid utf-8: bad byte at position 31"),
         ):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as config_dir:
-                with open(os.path.join(config_dir, "settings.cfg"), "w") as f:
+                config_path = os.path.join(config_dir, "settings.cfg")
+                with open(config_path, "w", encoding="latin-1") as f:
                     f.write(content)
-                argv = ["seedsync.py", "-c", config_dir, "--html", config_dir, "--scanfs", config_dir]
-                with (
-                    patch("sys.argv", argv),
-                    patch("seedsync.signal.signal"),
-                    patch.object(Seedsync, "logger", None),
-                    self.assertLogs(level="WARNING") as logs,
-                ):
-                    Seedsync()
-                self.assertIn(f"Failed to load config ({reason})", logs.output[0])
-                self.assertNotIn("S3CRET", "\n".join(logs.output))
+                with open(f"{config_path}.1.bak", "w") as f:
+                    f.write("earlier backup")
+                output = self._start(config_dir)
+                self.assertIn("Failed to load config (", output[0])
+                self.assertIn(f"{reason})", output[0])
+                # configparser lowercases option names
+                self.assertNotIn("s3cret", "\n".join(output).lower())
+                with open(f"{config_path}.1.bak") as f:
+                    self.assertEqual("earlier backup", f.read())
+                with open(f"{config_path}.2.bak", encoding="latin-1") as f:
+                    self.assertEqual(content, f.read())
+                self.assertEqual(good, Config.from_file(config_path).to_str())
+
+    def test_other_files_that_are_not_utf8_are_backed_up(self):
+        content = b'{"key": "S3CRET\xe9"}'
+        for name in ("path_pairs.json", "integrations.json", "controller.persist", "autoqueue.persist"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as config_dir:
+                Seedsync._create_default_config().to_file(os.path.join(config_dir, "settings.cfg"))
+                file_path = os.path.join(config_dir, name)
+                with open(file_path, "wb") as f:
+                    f.write(content)
+                output = "\n".join(self._start(config_dir))
+                self.assertIn(f"{file_path} is not valid utf-8", output)
+                self.assertNotIn("S3CRET", output)
+                with open(f"{file_path}.1.bak", "rb") as f:
+                    self.assertEqual(content, f.read())
 
 
 class TestLoadIntegrationsConfig(unittest.TestCase):

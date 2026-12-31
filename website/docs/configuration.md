@@ -299,4 +299,6 @@ Webhook requests are `POST` with `Content-Type: application/json`:
 
 ## Advanced config file
 
-SeedSync reads settings from `/config/settings.cfg`. You can edit it directly if needed, but the UI is preferred for most setups.
+SeedSync reads settings from `/config/settings.cfg`. You can edit it directly if needed, but the UI is preferred for most setups. Stop the container before editing: SeedSync writes its settings back to this file while running and when it exits.
+
+If SeedSync can't read `settings.cfg` at startup (for example a setting or section appears twice, or the file isn't saved as UTF-8), it copies the file to `settings.cfg.1.bak` in the same folder (`.2.bak` and so on if that exists), starts with default settings, and logs the reason. To recover, stop the container, fix the problem in the copy, and put it back as `settings.cfg`. The other files SeedSync keeps in `/config` are backed up the same way if they aren't valid UTF-8.

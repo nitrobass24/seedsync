@@ -7,7 +7,7 @@ import unittest
 from typing import override
 from unittest.mock import patch
 
-from common import AppError, Localization, Persist
+from common import AppError, Localization, Persist, PersistError
 from common.persist import _BACKUP_DIR_NAME, _MAX_BACKUPS
 
 
@@ -50,6 +50,14 @@ class TestPersist(unittest.TestCase):
         with self.assertRaises(AppError) as context:
             DummyPersist.from_file(file_path)
         self.assertEqual(Localization.Error.MISSING_FILE.format(file_path), str(context.exception))
+
+    def test_from_file_not_utf8(self):
+        file_path = os.path.join(self.temp_dir, "persist")
+        with open(file_path, "wb") as f:
+            f.write(b"S3CRET\xe9")
+        with self.assertRaises(PersistError) as context:
+            DummyPersist.from_file(file_path)
+        self.assertEqual(f"{file_path} is not valid utf-8: bad byte at position 6", str(context.exception))
 
     def test_to_file_non_existing(self):
         file_path = os.path.join(self.temp_dir, "persist")
