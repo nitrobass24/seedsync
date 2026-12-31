@@ -958,6 +958,7 @@ class CommandPipeline:
         """Why root `name` can't be validated yet, or None. The check would read its copy in
         staging while its row still shows the one in local_path, so this has it scanned there."""
         if dir_to_validate(name, pc) == pc.local_path or pc.model_builder.has_active_root(name):
+            pc.unreadable_in_staging.pop(name, None)
             return None
         moving = self.find_overlapping_move(name, pc)
         if moving is not None:
@@ -967,12 +968,19 @@ class CommandPipeline:
             if nested.startswith(name + "/"):
                 return f"Cannot validate '{name}' while '{nested}' is in staging"
         if name not in pc.staging_scan_requests:
+            unreadable = f"The staging copy of '{name}' can't be read"
+            # Until the next scan, so a big tree isn't walked every cycle
+            if pc.unreadable_in_staging.get(name) == pc.active_scan_began:
+                return unreadable
             scanner = SystemScanner(pc.effective_local_path)
             scanner.set_lftp_temp_suffix(Constants.LFTP_TEMP_FILE_SUFFIX)
             try:
                 scanner.scan_single(name)
-            except (OSError, SystemScannerError):  # such an OSError would end the active scanner
-                return f"The staging copy of '{name}' can't be read"
+            except (OSError, SystemScannerError) as e:  # such an OSError would end the active scanner
+                if name not in pc.unreadable_in_staging:
+                    self._logger.warning(f"Not validating '{name}': its staging copy can't be read: {e!s}")
+                pc.unreadable_in_staging[name] = pc.active_scan_began
+                return unreadable
             pc.staging_scan_requests.add(name)
         return f"The staging copy of '{name}' has not been scanned yet, try again in a moment"
 
@@ -1243,6 +1251,8 @@ class CommandPipeline:
         # join()/close_queues() it and raise AssertionError).
         process.start()
         self.moved_file_keys.add(move_key)
+        # What a scan still finds there is half moved, or a nested download left behind
+        pc.staging_scan_requests.discard(file_name)
         self.active_move_processes.append(process)
         self._logger.info(f"Spawned move process for {file_name} (staging -> local)")
         return True

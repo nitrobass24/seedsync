@@ -30,7 +30,7 @@ from controller.scan.scanner_process import ScannerResult
 from controller.validate.validate_process import ValidateCompletedResult, ValidateFailedResult
 from lftp import LftpError, LftpJobStatus
 from model import Model, ModelError, ModelFile
-from system import SystemFile
+from system import SystemFile, SystemScanner
 from tests.unittests.test_controller.test_controller_lftp_wiring import _make_context
 
 S = ModelFile.State
@@ -1812,6 +1812,55 @@ class TestValidationBeforeTheStagingScan(_StagingHarness):
             self.cycle(3)
             self.assertNotIn("Top", self.active_names)
         self.assertEqual(set(), self.persist.corrupt_file_names)
+
+    def test_unreadable_staged_copy_is_logged_once_and_read_once_per_scan(self):
+        self.write(self.F)
+        self.chmod(os.path.join(self.staging, "Top/Sub"), 0)
+        self.start()
+        with (
+            patch.object(SystemScanner, "scan_single", side_effect=PermissionError("denied")) as read,
+            patch.object(self.pipeline._logger, "warning") as warning,
+        ):
+            with patch.object(self, "scan_staging", return_value=None):
+                self.cycle(5)
+            read.assert_called_once_with("Top")
+            self.cycle(3)
+            self.assertEqual(4, read.call_count)
+            warning.assert_called_once_with("Not validating 'Top': its staging copy can't be read: denied")
+
+    def test_row_does_not_show_the_half_moved_copy(self):
+        for name in self.remote:
+            self.write(name)
+        self.restart_before_the_staging_scan()
+        self.cycle()
+        self.assertEqual({"Top"}, self.pc.staging_scan_requests)
+        self.validate.finish()
+        with (
+            patch.object(_InlineMoveProcess, "start"),
+            patch.object(_InlineMoveProcess, "is_alive", return_value=True),
+        ):
+            self.cycle(2)
+            self.assertEqual(1, len(self.pipeline.active_move_processes))
+            os.remove(os.path.join(self.staging, self.G))  # as the move deletes its source
+            for _ in range(3):
+                self.cycle()
+                self.assertEqual(S.VALIDATED, self.state())
+
+    def test_nested_partial_left_by_the_move_does_not_hide_the_rest(self):
+        self.settle_then_stage("extract_failed_file_names")
+        self.pipeline.moved_file_keys.clear()
+        self.assert_manual_validate_is_rejected()
+        self.cycle(2)
+        self.queue(self.F)
+        self.stop(self.F)
+        self.persist.extract_failed_file_names.clear()
+        self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Top", True, PAIR)]
+        self.cycle()
+        self.extract.pop_completed.return_value = []
+        self.cycle(4)
+        self.assertEqual({self.F}, self.files(self.staging))
+        row = self.registry.resolve_full_path(self.G, pair_id=PAIR)
+        self.assertEqual((S.DOWNLOADED, SIZE), (row.state, row.local_size))
 
     def test_nested_partial_whose_remote_file_is_gone(self):
         self.write(self.F, SIZE // 2)
