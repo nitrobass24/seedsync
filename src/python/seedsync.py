@@ -69,7 +69,7 @@ class Seedsync:
     __FILE_INTEGRATIONS = "integrations.json"
     __FILE_AUTO_QUEUE_PERSIST = "autoqueue.persist"
     __FILE_CONTROLLER_PERSIST = "controller.persist"
-    __CONFIG_DUMMY_VALUE = "<replace me>"
+    __CONFIG_DUMMY_VALUE = Config.DUMMY_VALUE
 
     # This logger is used to print any exceptions caught at top module
     logger = None
@@ -545,6 +545,9 @@ class Seedsync:
             section = getattr(config, section_attr)
             default_section = getattr(defaults, section_attr)
             for key in section.as_dict():
+                # A blank password is a valid setting for key login (#942)
+                if key == "remote_password" and not config.lftp.requires_password():
+                    continue
                 if getattr(section, key) is None:
                     default_value = getattr(default_section, key)
                     if default_value is not None:
@@ -662,6 +665,8 @@ class Seedsync:
         config_dict = config.as_dict()
         for sec_name in config_dict:
             for key in config_dict[sec_name]:
+                if key == "remote_password" and not config.lftp.requires_password():
+                    continue
                 if config_dict[sec_name][key] == Seedsync.__CONFIG_DUMMY_VALUE:
                     return True
         return False
