@@ -73,7 +73,7 @@ class TestSshcpRunCommand(unittest.TestCase):
         for password in ("S3CRET", None):
             with self.subTest(password=password):
                 _, expect_calls = self._run(password=password)
-                self.assertEqual(4096, expect_calls[-1].kwargs.get("searchwindowsize"))
+                self.assertEqual(16384, expect_calls[-1].kwargs.get("searchwindowsize"))
 
     def test_shell_extra_timeout_extends_only_the_output_wait(self):
         sshcp = self._make_sshcp("secret")

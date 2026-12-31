@@ -19,7 +19,7 @@ _PASSWORD_PROMPT_RE = r"[\r\n](?:(?:Enter )?[^\s/]+@\S+'s (?:old )?|\([^\s/]+@\S
 
 # How much of the latest output to search for a prompt. Without a limit pexpect searches all
 # output so far on every read, which takes minutes for a large scan.
-_PROMPT_SEARCH_BYTES = 4096
+_PROMPT_SEARCH_BYTES = 16384
 
 _CONNECTION_ERROR_RE = re.compile("lost connection|Could not resolve hostname|Connection refused")
 
