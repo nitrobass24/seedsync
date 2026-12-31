@@ -190,14 +190,14 @@ class ModelUpdater:
 
         # When multiple pairs share the same local directory, a file that
         # exists only locally (no remote counterpart) would appear in every
-        # pair's model.  Deduplicate by scoping per normalized local path:
+        # pair's model.  Deduplicate by scoping per local path, symlinks resolved:
         #   1) adding all "managed" files first (have a remote, or non-DEFAULT state),
         #   2) then adding local-only files only if no other pair with the
         #      same local directory already claims a file with that name.
         seen_names_by_path: dict[str, set[str]] = {}
         deferred_local_only: list[tuple[ModelFile, str]] = []
         for pc in self._pair_contexts:
-            norm_path = os.path.normpath(os.path.abspath(pc.local_path))
+            norm_path = os.path.realpath(pc.local_path)
             if norm_path not in seen_names_by_path:
                 seen_names_by_path[norm_path] = set()
             pair_model = pc.model_builder.build_model()
