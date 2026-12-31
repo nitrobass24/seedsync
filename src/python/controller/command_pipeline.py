@@ -181,10 +181,10 @@ class CommandPipeline:
         # validate worker is surfaced once at ERROR rather than every cycle.
         self.__reported_dead_workers: set[int] = set()
 
-        # (pair_id, full_path) of every Queue accepted in the current step().
-        # The model only shows a new job after the next update, so commands
-        # drained in the same step can't see it there.
-        self._queued_this_step: list[tuple[str | None, str]] = []
+        # (pair, full_path) of every accepted Queue that lftp has not answered a status
+        # call since. The model can't show the new job before that, so commands
+        # can't see it there.
+        self._unconfirmed_queues: list[tuple[PairContext, str]] = []
 
     def queue(self, command: Command) -> None:
         """Put a command on the queue for processing."""
@@ -199,7 +199,7 @@ class CommandPipeline:
                 _callback.on_failure(_msg)
 
         deferred: list[Command] = []
-        self._queued_this_step.clear()
+        self._unconfirmed_queues = [(pc, path) for pc, path in self._unconfirmed_queues if pc.lftp_job_names is None]
 
         while not self.command_queue.empty():
             command = self.command_queue.get()
@@ -282,7 +282,7 @@ class CommandPipeline:
         handlers = {
             Action.QUEUE: lambda: self._handle_queue(command, file, pc, _notify_failure),
             Action.STOP: lambda: self._handle_stop(command, file, pc, _notify_failure),
-            Action.EXTRACT: lambda: self._handle_extract(command, file, pc, _notify_failure),
+            Action.EXTRACT: lambda: self._handle_extract(command, file, pc, deferred, _notify_failure),
             Action.DELETE_LOCAL: lambda: self._handle_delete_local(command, file, pc, deferred, _notify_failure),
             Action.DELETE_REMOTE: lambda: self._handle_delete_remote(command, file, pc, deferred, _notify_failure),
             Action.VALIDATE: lambda: self._handle_validate(command, file, pc, _notify_failure),
@@ -358,7 +358,7 @@ class CommandPipeline:
             for name in pc.nested_moving_with_root
             if not (name + "/").startswith(queued) and not queued.startswith(name + "/")
         }
-        self._queued_this_step.append((pc.pair_id, file.full_path))
+        self._unconfirmed_queues.append((pc, file.full_path))
         return True
 
     @property
@@ -433,16 +433,14 @@ class CommandPipeline:
         return self.find_overlapping_local_delete(name, pc) is not None
 
     def _job_conflict(self, file: ModelFile, pc: PairContext) -> str | None:
-        """`_find_active_job_conflict`, plus Queues accepted earlier in this
-        step() that the model doesn't show as active yet."""
+        """`_find_active_job_conflict`, plus accepted Queues that the model
+        can't show as active yet."""
         conflict = self._find_active_job_conflict(file)
         if conflict is not None:
             return conflict
         path = file.full_path
-        for pair_id, queued in self._queued_this_step:
-            if pair_id == pc.pair_id and (
-                path == queued or path.startswith(queued + "/") or queued.startswith(path + "/")
-            ):
+        for pair, queued in self._unconfirmed_queues:
+            if pair is pc and _overlaps(path, queued):
                 return f"'{queued}' was just queued, which overlaps '{path}'"
         return None
 
@@ -572,9 +570,10 @@ class CommandPipeline:
         command: Command,
         file: ModelFile,
         pc: PairContext,
+        deferred: list[Command],
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
-        """Handle the EXTRACT action. Returns True on success, False on failure."""
+        """Handle the EXTRACT action. Returns True on success, False on failure/deferred."""
         if file.state not in (
             ModelFile.State.DEFAULT,
             ModelFile.State.DOWNLOADED,
@@ -582,12 +581,15 @@ class CommandPipeline:
             ModelFile.State.EXTRACT_FAILED,
             ModelFile.State.VALIDATED,
             ModelFile.State.CORRUPT,
-        ):
+        ) or (command.auto and file.state == ModelFile.State.DEFAULT):  # sent again once it is Downloaded
             _notify_failure(command, f"File '{command.filename}' in state {file.state!s} cannot be extracted")
             return False
         # Extraction overwrites files in the folder a nested job is writing to
         conflict = self._job_conflict(file, pc)
         if conflict is not None:
+            if command.auto:  # AutoQueue sends it once, when the row turns Downloaded
+                deferred.append(command)
+                return False
             _notify_failure(command, conflict)
             return False
         if file.local_size is None:
@@ -1424,4 +1426,6 @@ class CommandPipeline:
             pair_id=pc.pair_id,
             local_path_fallback=local_path_fallback,
             out_dir_path_fallback=out_dir_path_fallback,
+            # Perhaps partial, with no remote copy to finish it from: it would fail the rest
+            skip_paths=pc.model_builder.staged_only_paths(),
         )

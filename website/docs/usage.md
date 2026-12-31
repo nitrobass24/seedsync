@@ -49,6 +49,8 @@ The Dashboard lists files and folders on the remote server and the local machine
 - **Delete Remote** — remove the item from the seedbox.
 - **Multi-select** files using checkboxes, then apply bulk actions (queue, stop, delete).
 
+While an item is queued or downloading, Extract, Delete and Cleanup of it are refused. This already applies in the moment before the Dashboard shows the new transfer (about a second, longer while lftp is not responding): these commands, and another Queue, are then refused with a "was just queued" message, also for anything inside or above the item.
+
 ### Cleanup Local vs Delete Local
 
 | | Delete Local | Cleanup Local |
@@ -85,7 +87,19 @@ With it on:
 
 **Extract** and **Validate** are not available on nested items; use them on the top-level folder.
 
-With the [staging directory](./configuration.md#staging-directory) on, a nested download lands in staging and is moved to the final folder once all of its files are complete. A stopped nested download stays in staging until it is queued again or deleted.
+With the [staging directory](./configuration.md#staging-directory) on, a nested download lands in staging and is moved to the final folder once all of its files are complete. A stopped nested download stays in staging until it is queued again or deleted. So does one, stopped or finished, whose remote copy is gone before it is moved: it stays listed, and Delete Local on it removes it.
+
+Extracting the top-level folder leaves such an item out, except in two cases. Extraction then tries an archive in it, and fails if that is only partly downloaded:
+
+- The top-level folder was queued too, and its own download is still in staging.
+- The archive is in a folder that was itself queued as a nested download, and the final folder or the remote still has that folder too.
+
+There are cases where the item can't be removed from the Dashboard directly:
+
+- **Its folders** can be used to remove it too, but not one that is still on the remote and has nothing in the final folder: Delete Local and Cleanup Local are refused there with "does not exist locally". Delete the item itself. With nested folder navigation off, turn it on for that, or delete the item from the staging folder by hand.
+- **If its top-level folder was downloaded earlier** and is by now gone from both the final folder and the remote, the item can be hidden until SeedSync is restarted.
+
+Cleanup Local on a folder that is in both places removes it along with the other local-only content.
 
 ## AutoQueue
 

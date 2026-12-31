@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
+import pexpect
+
 from controller.command_pipeline import CommandPipeline, _find_local_only_paths
 from controller.commands import MAX_CONCURRENT_COMMAND_PROCESSES, Command
 from controller.exclude_patterns import filter_excluded_files
@@ -15,6 +17,7 @@ from controller.persist_keys import persist_key
 from lftp import LftpError
 from model import Model, ModelError, ModelFile
 from system import SystemFile, SystemScanner
+from tests.unittests.test_lftp.test_lftp_spawn import make_lftp
 
 
 class TestCommandPipelineHelpers(unittest.TestCase):
@@ -1157,6 +1160,33 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(1, len(calls))
 
+    def test_queue_and_stop_fail_cleanly_when_lftp_dies(self):
+        """The real Lftp, dying while the command waits for its prompt (#919)"""
+        for action, state in (
+            (Command.Action.QUEUE, ModelFile.State.DEFAULT),
+            (Command.Action.STOP, ModelFile.State.DOWNLOADING),
+        ):
+            with self.subTest(action=action):
+                pc = self._make_pair_context()
+                pc.lftp, fake = make_lftp(address="h", port=22, user="u", password=None)
+                pipeline = self._make_pipeline([pc])
+                pipeline._context.config.general.exclude_patterns = ""
+                file = ModelFile("a.mkv", False)
+                file.state = state
+                file.remote_size = 1
+                pipeline._registry.get_file.return_value = file
+                command = Command(action, "a.mkv")
+                callback = MagicMock()
+                command.add_callback(callback)
+                pipeline.queue(command)
+
+                with patch.object(fake, "expect", side_effect=pexpect.EOF("End Of File (EOF).")):
+                    pipeline.step()
+
+                callback.on_success.assert_not_called()
+                callback.on_failure.assert_called_once()
+                self.assertIn("Lftp error: ", callback.on_failure.call_args.args[0])
+
     def test_handle_stop_top_level_no_own_job_and_no_active_descendants_fails_with_original_message(self):
         pc = self._make_pair_context("pair-1")
         pipeline = self._make_pipeline([pc], nested_enabled=True)
@@ -1612,7 +1642,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         command = Command(Command.Action.EXTRACT, "Top", pair_id="pair-1")
         calls, notify = self._make_notify()
 
-        result = pipeline._handle_extract(command, top, pc, notify)
+        result = pipeline._handle_extract(command, top, pc, [], notify)
 
         self.assertFalse(result)
         self.assertEqual(1, len(calls))
