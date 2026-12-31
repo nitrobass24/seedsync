@@ -67,6 +67,8 @@ class Command:
         self.auto = auto
         # Must still hold for the file when the command runs, which can be cycles later
         self.recheck = recheck
+        # Its process could not be started: logged, and not again for each retry
+        self.start_failed = False
         self.callbacks: list[Command.ICallback] = []
 
     def add_callback(self, callback: ICallback):

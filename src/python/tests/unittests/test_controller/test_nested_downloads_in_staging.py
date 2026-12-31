@@ -1184,9 +1184,12 @@ class TestEmptyStagingDirs(_StagingHarness):
         self.write(self.F, SIZE // 2)  # downloaded again, partway
         self.chmod(os.path.join(self.staging, "Top", "Sub"), 0)
         self.assertEqual(self.staging, dir_to_validate("Top", self.pc))
-        self.pipeline.queue(Command(Action.DELETE_LOCAL, "Top", PAIR))
-        with self.assertRaises(PermissionError):  # deleting the staged copy
-            self.pipeline.step()
+        command = Command(Action.DELETE_LOCAL, "Top", PAIR)
+        callback = MagicMock()
+        command.add_callback(callback)
+        self.pipeline.queue(command)
+        self.pipeline.step()  # the inline process deletes in start(): the staged copy
+        self.assertIn("Permission denied", callback.on_failure.call_args[0][0])
         self.assertEqual(set(self.remote), self.files(self.local))
 
     def test_folder_of_empty_dirs_is_validated_in_staging(self):

@@ -1,6 +1,8 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
+import errno
 import logging
+import multiprocessing
 import os
 import tempfile
 import unittest
@@ -10,6 +12,7 @@ from unittest.mock import MagicMock, patch
 from common import Config, PathPairsConfig, Status
 from controller import AutoQueue, AutoQueuePersist, Controller
 from controller.command_pipeline import CommandPipeline
+from controller.commands import MAX_CONCURRENT_COMMAND_PROCESSES
 from controller.controller_persist import ControllerPersist
 from controller.extract import ExtractCompletedResult
 from controller.model_builder import ModelBuilder
@@ -903,6 +906,99 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
             self._command(Action.DELETE_REMOTE, "Show").on_success.assert_called_once_with()
         delete_process.return_value.start.assert_called_once_with()
+
+    # What the system refuses when it is out of file descriptors, processes or memory: the
+    # pipes the process object opens, or the process itself (#975)
+    _REFUSED = (
+        ("common.app_process.PipeFlag", OSError(errno.EMFILE, "Too many open files")),
+        ("multiprocessing.process.BaseProcess.start", BlockingIOError(errno.EAGAIN, "try again")),
+        ("multiprocessing.process.BaseProcess.start", OSError(errno.ENOMEM, "Out of memory")),
+    )
+
+    def _build_for_start_failure(self):
+        self._build(auto_validate=False)
+        self.config.lftp.remote_address = "host"
+        self.config.lftp.remote_username = "user"
+        self.config.lftp.remote_port = 22
+        self.other_pc.local_path = "/elsewhere"  # or Cleanup Local waits for its remote listing
+        self.assertTrue(self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10, extra=5)])[2])
+
+    def _fill_command_processes(self):
+        self.pipeline.active_command_processes = [MagicMock() for _ in range(MAX_CONCURRENT_COMMAND_PROCESSES)]
+
+    def _assert_nothing_started(self):
+        self.assertEqual([], self.pipeline.active_command_processes)
+        self.assertEqual({}, self.pc.deleted_since_scan)
+        self.assertEqual(set(), self.persist.validated_until_restart)
+
+    def test_process_that_cannot_be_started_fails_the_command(self):
+        for action, description in (
+            (Action.DELETE_LOCAL, "local delete"),
+            (Action.DELETE_REMOTE, "remote delete"),
+            (Action.CLEANUP_LOCAL, "local cleanup"),
+        ):
+            for target, error in self._REFUSED:
+                for at_cap in (False, True):
+                    with self.subTest(action=action, error=error, at_cap=at_cap):
+                        self._build_for_start_failure()
+                        with patch(target, side_effect=error):
+                            if at_cap:
+                                self._fill_command_processes()
+                                callback = self._command(action, "Show")
+                                self.assertEqual([], callback.mock_calls)
+                                self.pipeline.active_command_processes = []
+                                self.pipeline.step()
+                            else:
+                                callback = self._command(action, "Show")
+                        callback.on_failure.assert_called_once_with(
+                            f"Failed to start {description} for 'Show': {error}"
+                        )
+                        callback.on_success.assert_not_called()
+                        self._assert_nothing_started()
+                        self.assertTrue(self.pipeline.command_queue.empty())
+
+                        with patch("multiprocessing.process.BaseProcess.start"):
+                            self._command(action, "Show").on_success.assert_called_once_with()
+                        self.assertEqual(1, len(self.pipeline.active_command_processes))
+
+    def test_process_that_cannot_be_started_leaves_no_pipe_open(self):
+        for action in (Action.DELETE_LOCAL, Action.DELETE_REMOTE, Action.CLEANUP_LOCAL):
+            with self.subTest(action=action):
+                self._build_for_start_failure()
+                opened = []
+
+                def open_pipe(duplex, opened=opened, pipe=multiprocessing.Pipe):
+                    ends = pipe(duplex)
+                    opened.extend(ends)
+                    return ends
+
+                with (
+                    patch("multiprocessing.Pipe", open_pipe),
+                    patch("multiprocessing.process.BaseProcess.start", side_effect=OSError(errno.EAGAIN, "try again")),
+                ):
+                    self._command(action, "Show").on_failure.assert_called_once()
+                self.assertEqual([True] * 4, [end.closed for end in opened])
+
+    def test_auto_delete_that_cannot_be_started_is_retried(self):
+        """AutoQueue sends it once"""
+        for target, error in self._REFUSED:
+            for at_cap in (False, True):
+                with self.subTest(error=error, at_cap=at_cap):
+                    self._build_for_start_failure()
+                    self.pipeline.queue(self.queue_command.call_args[0][0])
+                    if at_cap:
+                        self._fill_command_processes()
+                        self.pipeline.step()
+                        self.pipeline.active_command_processes = []
+                    with patch(target, side_effect=error):
+                        for _ in range(3):
+                            self.pipeline.step()
+                            self._assert_nothing_started()
+                    self.logger.error.assert_called_once_with("Failed to start remote delete for 'Show'", exc_info=True)
+
+                    self.assertFalse(self._cycle()[2])
+                    self.assertTrue(self._run_auto_commands())
+                    self.assertTrue(self.pipeline.command_queue.empty())
 
     def test_auto_queue_waits_for_the_roots_validation(self):
         self._build(auto_queue=True)
