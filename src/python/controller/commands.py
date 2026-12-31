@@ -78,7 +78,8 @@ class CommandProcessWrapper:
     Wraps any one-shot command processes launched by the controller
 
     ``deletes_local_of`` is the pair whose local copy of ``filename`` the process
-    deletes from, None when it deletes nothing locally.
+    deletes from, None when it deletes nothing locally. ``deletes_all`` tells a
+    Delete Local, which removes all of ``filename``, from a Cleanup Local.
     """
 
     def __init__(
@@ -87,11 +88,13 @@ class CommandProcessWrapper:
         post_callback: Callable[[], None],
         filename: str,
         deletes_local_of: PairContext | None = None,
+        deletes_all: bool = False,
     ):
         self.process = process
         self.post_callback = post_callback
         self.filename = filename
         self.deletes_local_of = deletes_local_of
+        self.deletes_all = deletes_all
 
 
 MAX_CONCURRENT_COMMAND_PROCESSES = 8

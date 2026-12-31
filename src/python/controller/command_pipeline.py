@@ -182,8 +182,6 @@ class CommandPipeline:
         # The model only shows a new job after the next update, so commands
         # drained in the same step can't see it there.
         self._queued_this_step: list[tuple[str | None, str]] = []
-        # (pair_id, name) of every Delete Local accepted in the current step()
-        self._deleted_this_step: set[tuple[str | None, str]] = set()
 
     def queue(self, command: Command) -> None:
         """Put a command on the queue for processing."""
@@ -199,7 +197,6 @@ class CommandPipeline:
 
         deferred: list[Command] = []
         self._queued_this_step.clear()
-        self._deleted_this_step.clear()
 
         while not self.command_queue.empty():
             command = self.command_queue.get()
@@ -226,12 +223,17 @@ class CommandPipeline:
                 callback.on_success()
 
         # A held AutoQueue Queue would download again what the user just deleted
-        self._deferred = [
-            cmd
-            for cmd in deferred
-            if cmd.action != Command.Action.QUEUE or (cmd.pair_id, cmd.filename) not in self._deleted_this_step
-        ]
-        for cmd in self._deferred:
+        deleting = {
+            (wrapper.deletes_local_of.pair_id, wrapper.filename)
+            for wrapper in self.active_command_processes
+            if wrapper.deletes_local_of is not None and wrapper.deletes_all
+        }
+        self._deferred = []
+        for cmd in deferred:
+            if cmd.action == Command.Action.QUEUE and (cmd.pair_id, cmd.filename) in deleting:
+                self._logger.info(f"Dropping queue of '{cmd.filename}': a local delete of it is running")
+                continue
+            self._deferred.append(cmd)
             self.command_queue.put(cmd)
 
     def _resolve_command_file(self, filename: str, pair_id: str | None) -> ModelFile:
@@ -353,10 +355,15 @@ class CommandPipeline:
         return any(os.path.exists(path) or os.path.exists(path + Constants.LFTP_TEMP_FILE_SUFFIX) for path in paths)
 
     def _queue_blocked_reason(self, name: str, pc: PairContext) -> str | None:
-        """Why `name` can't be queued until a staging move or a validation ends, or None."""
+        """Why `name` can't be queued until a staging move, a local delete or a validation
+        ends, or None."""
         moving = self.find_overlapping_move(name, pc)
         if moving is not None:
             return f"A staging move is in progress for '{moving}'"
+        # It would remove files of the new download too (#896)
+        deleting = self.find_overlapping_local_delete(name, pc)
+        if deleting is not None:
+            return f"A local delete or cleanup is in progress for '{deleting}'"
         # The result would be recorded for the root, new files included (#881)
         root = name.split("/", 1)[0]
         if persist_key(pc.pair_id, root) in self.pending_validation_keys:
@@ -365,7 +372,7 @@ class CommandPipeline:
 
     def _hold_queue(self, command: Command, pc: PairContext, deferred: list[Command]) -> bool:
         """Defer an AutoQueue Queue that is blocked for now. True if it was. A
-        validation can start the root's staging move, so both are waited out."""
+        validation can start the root's staging move, so all are waited out."""
         blocked = self._queue_blocked_reason(command.filename, pc)
         if blocked is None:
             return False
@@ -389,13 +396,17 @@ class CommandPipeline:
                 return moving
         return None
 
+    def find_overlapping_local_delete(self, name: str, pc: PairContext) -> str | None:
+        """Name of what a running Delete Local or Cleanup Local of this pair works
+        on, if `name` is it, lies inside it, or contains it, or None."""
+        for wrapper in self.active_command_processes:
+            if wrapper.deletes_local_of is pc and _overlaps(name, wrapper.filename):
+                return wrapper.filename
+        return None
+
     def local_delete_overlaps(self, name: str, pc: PairContext) -> bool:
-        """True while a Delete Local or Cleanup Local of this pair runs on
-        something `name` is, lies inside, or contains. A move must wait for it."""
-        return any(
-            wrapper.deletes_local_of is pc and _overlaps(name, wrapper.filename)
-            for wrapper in self.active_command_processes
-        )
+        """True while find_overlapping_local_delete finds one. A move must wait for it."""
+        return self.find_overlapping_local_delete(name, pc) is not None
 
     def _job_conflict(self, file: ModelFile, pc: PairContext) -> str | None:
         """`_find_active_job_conflict`, plus Queues accepted earlier in this
@@ -627,7 +638,11 @@ class CommandPipeline:
                 self.sweep_staged_nested(_pc)
 
         command_wrapper = CommandProcessWrapper(
-            process=process, post_callback=post_callback, filename=command.filename, deletes_local_of=pc
+            process=process,
+            post_callback=post_callback,
+            filename=command.filename,
+            deletes_local_of=pc,
+            deletes_all=True,
         )
         self.active_command_processes.append(command_wrapper)
         command_wrapper.process.start()
@@ -638,7 +653,6 @@ class CommandPipeline:
             checked.deleted_since_scan[command.filename] = (datetime.max, touched)
             root_key = persist_key(checked.pair_id, command.filename.split("/", 1)[0])
             self._persist.validated_until_restart.add(root_key)
-        self._deleted_this_step.add((pc.pair_id, command.filename))
         return True
 
     def _pairs_with_checked_copy(self, name: str, delete_path: str, pc: PairContext) -> list[PairContext]:
