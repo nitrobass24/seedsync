@@ -87,6 +87,8 @@ To configure, go to **Settings → Path Pairs** and add entries. Each pair suppo
 
 When path pairs are active, the legacy Remote Path and Local Path fields in the main settings are disabled.
 
+Two enabled pairs can use the same Local Path, also when one reaches it through a symlink. A file there that neither pair has on its remote or has downloaded is shown once. Using **Delete Local** on an item in one pair holds the other pair's automatic remote delete of the same item until that pair's local folder has been scanned again, and **Cleanup Local** is refused for a folder the other pair has or had (see [Cleanup Local vs Delete Local](./usage.md#cleanup-local-vs-delete-local)).
+
 :::tip
 Each path pair runs its own LFTP and scanner instance, so downloads and scanning happen independently per pair.
 :::
