@@ -107,8 +107,8 @@ def is_local_folder_unavailable(pc: PairContext) -> bool:
     return pc.latest_local_scan is not None and pc.latest_local_scan.failed is True
 
 
-def can_move_to_local_folder(pc: PairContext) -> bool:
-    """False also until the first local scan, which is what shows that it is there."""
+def is_local_folder_ready(pc: PairContext) -> bool:
+    """True if the last local scan worked. False also before the first one."""
     return pc.local_scan_received and not is_local_folder_unavailable(pc)
 
 

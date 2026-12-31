@@ -251,6 +251,21 @@ class Controller:
                 for names in (self.__persist.validated_file_names, self.__persist.extracted_file_names):
                     names.difference_update([key for key in names if strip_persist_key(key, pair.id) != key])
 
+    def _may_be_unmounted(self, pair_id: str | None, local_path: str) -> bool:
+        """True if a pair with records has its folder at, above or below local_path. Missing,
+        it may be on an unmounted disk: created, it would scan as empty and lose them (#916).
+        A new pair's folder may just not exist yet."""
+        records = set[str]().union(*self.__persist.all_sets().values())
+        target = os.path.realpath(local_path)
+        pairs = [(pair.id, pair.local_path) for pair in self.__context.path_pairs_config.pairs]
+        for other_id, other_path in [(pair_id, local_path), *pairs]:
+            folder = os.path.realpath(other_path)
+            if os.path.commonpath([target, folder]) in (target, folder) and any(
+                other_id is None or strip_persist_key(key, other_id) != key for key in records
+            ):
+                return True
+        return False
+
     def _create_pair_context(self, pair_id: str | None, name: str, remote_path: str, local_path: str) -> PairContext:
         """
         Create a fully wired PairContext with its own LFTP, scanners, and model builder.
@@ -269,10 +284,7 @@ class Controller:
         else:
             effective_local_path = local_path
 
-        # A new pair's folder may not exist yet. With records it may be on an unmounted
-        # disk instead: created here, it would scan as empty and lose them (#916).
-        downloaded = self.__persist.downloaded_file_names
-        if not any(pair_id is None or strip_persist_key(key, pair_id) != key for key in downloaded):
+        if not self._may_be_unmounted(pair_id, local_path):
             with contextlib.suppress(OSError):  # the local scan reports it
                 os.makedirs(local_path, exist_ok=True)
 

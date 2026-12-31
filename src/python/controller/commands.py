@@ -67,6 +67,8 @@ class Command:
         self.auto = auto
         # Must still hold for the file when the command runs, which can be cycles later
         self.recheck = recheck
+        # A Queue is rechecked only after this wait, which can show the file is complete
+        self.waited_for_local_folder = False
         self.callbacks: list[Command.ICallback] = []
 
     def add_callback(self, callback: ICallback):

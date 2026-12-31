@@ -26,7 +26,7 @@ from .controller_persist import ControllerPersist
 from .exclude_patterns import filter_excluded_files
 from .extract import ExtractCompletedResult, ExtractFailedResult, ExtractProcess, ExtractStatus, ExtractStatusResult
 from .model_registry import ModelRegistry
-from .pair_context import PairContext, can_move_to_local_folder, is_local_folder_unavailable
+from .pair_context import PairContext, is_local_folder_ready, is_local_folder_unavailable
 from .persist_keys import KEY_SEP, persist_key, strip_persist_key
 from .persist_sync import PersistSync
 from .scan.scanner_process import ScannerResult
@@ -119,6 +119,7 @@ class ModelUpdater:
 
         # Process each pair context's scan results and LFTP status
         first_scans_before = [(pc, pc.active_scan_received, pc.remote_scan_received) for pc in self._pair_contexts]
+        not_ready_before = [pc for pc in self._pair_contexts if not is_local_folder_ready(pc)]
         for pc in self._pair_contexts:
             self._update_pair_model_state(pc, latest_extract_statuses, latest_validate_statuses)
 
@@ -153,6 +154,10 @@ class ModelUpdater:
                 pc.remote_scan_received,
             ):
                 self._recheck_pending_completion(pc)
+
+        for pc in not_ready_before:
+            if is_local_folder_ready(pc):
+                self._drop_kept_pending(pc)
 
         self._prune_stale_persist()
         self._process_extraction_failures(latest_failed_extractions)
@@ -353,7 +358,7 @@ class ModelUpdater:
         The move was already due when it was held, so the row's state doesn't
         matter: a partial delete can leave the root incomplete."""
         for pc in self._pair_contexts:
-            if not can_move_to_local_folder(pc):
+            if not is_local_folder_ready(pc):
                 continue
             for name in list(pc.held_moves):
                 if (
@@ -374,6 +379,15 @@ class ModelUpdater:
                     continue
                 # The move may bring no diff to drop the pending name on
                 self._handle_pending_completion(file, pc)
+
+    def _drop_kept_pending(self, pc: PairContext) -> None:
+        """Re-check the names kept pending until a local scan could list them: that brings no diff."""
+        for name in list(pc.pending_completion):
+            try:
+                file = self._registry.get_file(name, pair_id=pc.pair_id)
+            except ModelError:
+                continue
+            self._handle_pending_completion(file, pc)
 
     def _recheck_pending_completion(self, pc: PairContext) -> None:
         """Re-check each pending name once the first active scan is in the model,
@@ -451,6 +465,8 @@ class ModelUpdater:
                 and not (self._is_waiting_for_validation(file.name, pc) and self._will_leave_staging(file.name, pc))
             ):
                 pc.pending_completion.discard(file.name)
+        elif not is_local_folder_ready(pc):
+            return  # only the active scan can show it: without that it would read Deleted
         elif file.state == ModelFile.State.DOWNLOADED or file.state in _SETTLED_STATES:
             pc.pending_completion.discard(file.name)
 
@@ -464,8 +480,8 @@ class ModelUpdater:
         remove_extracted_keys: set[str] = set()
         for pkey in self._persist.extracted_file_names:
             for _pc in self._pair_contexts:
-                if not _pc.local_scan_received:
-                    continue  # it reads Deleted only because it wasn't looked for yet (#916)
+                if not is_local_folder_ready(_pc):
+                    continue  # it reads Deleted only because it couldn't be looked for (#916)
                 bare_name = strip_persist_key(pkey, _pc.pair_id)
                 if bare_name != pkey or _pc.pair_id is None:
                     try:
@@ -636,7 +652,7 @@ class ModelUpdater:
             if bare_name == fail_key and pc.pair_id is not None:
                 continue
             if (
-                not can_move_to_local_folder(pc)
+                not is_local_folder_ready(pc)
                 or self._pipeline.local_delete_overlaps(bare_name, pc)
                 or self._pipeline.would_overwrite_with_partial(bare_name, pc)
             ):
@@ -889,7 +905,7 @@ class ModelUpdater:
                 pc.nested_moving_with_root.add(name)
                 self._persist.staged_nested_file_names.discard(persist_key(pc.pair_id, name))
             elif (
-                can_move_to_local_folder(pc)
+                is_local_folder_ready(pc)
                 and not self._pipeline.local_delete_overlaps(name, pc)
                 and not any(name.startswith(job + "/") for job in pc.jobs_ended_since_scan)
                 and not self._pipeline.would_overwrite_with_partial(name, pc)
