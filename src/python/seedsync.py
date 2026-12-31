@@ -69,7 +69,7 @@ class Seedsync:
     __FILE_INTEGRATIONS = "integrations.json"
     __FILE_AUTO_QUEUE_PERSIST = "autoqueue.persist"
     __FILE_CONTROLLER_PERSIST = "controller.persist"
-    __CONFIG_DUMMY_VALUE = "<replace me>"
+    __CONFIG_DUMMY_VALUE = Config.DUMMY_VALUE
 
     # This logger is used to print any exceptions caught at top module
     logger = None
@@ -439,6 +439,8 @@ class Seedsync:
                         log_path,
                         maxBytes=Constants.MAX_LOG_SIZE_IN_BYTES,
                         backupCount=Constants.LOG_BACKUP_COUNT,
+                        # A file name that isn't UTF-8 would otherwise drop the whole line
+                        errors="backslashreplace",
                     )
                 )
             except OSError as e:
@@ -545,6 +547,9 @@ class Seedsync:
             section = getattr(config, section_attr)
             default_section = getattr(defaults, section_attr)
             for key in section.as_dict():
+                # A blank password is a valid setting for key login (#942)
+                if key == "remote_password" and not config.lftp.requires_password():
+                    continue
                 if getattr(section, key) is None:
                     default_value = getattr(default_section, key)
                     if default_value is not None:
@@ -652,7 +657,7 @@ class Seedsync:
         remote_path = config.lftp.remote_path if config.lftp.remote_path != dummy else ""
         local_path = config.lftp.local_path if config.lftp.local_path != dummy else ""
         if remote_path and local_path:
-            ppc = PathPairsConfig.migrate_from_legacy(remote_path, local_path)
+            ppc = PathPairsConfig.migrate_from_legacy(remote_path, local_path, bool(config.autoqueue.enabled))
             ppc.to_file(file_path)
             return ppc
         return PathPairsConfig()
@@ -662,6 +667,8 @@ class Seedsync:
         config_dict = config.as_dict()
         for sec_name in config_dict:
             for key in config_dict[sec_name]:
+                if key == "remote_password" and not config.lftp.requires_password():
+                    continue
                 if config_dict[sec_name][key] == Seedsync.__CONFIG_DUMMY_VALUE:
                     return True
         return False

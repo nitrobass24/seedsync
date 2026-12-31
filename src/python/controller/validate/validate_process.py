@@ -8,7 +8,7 @@ import multiprocessing
 import os
 import queue
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, override
 
@@ -72,12 +72,16 @@ class ValidateFailedResult:
     pair_id: str | None = None
     error_message: str | None = None
     is_checksum_mismatch: bool = False
+    # Set if the mismatch is only that the local copy lacks these files
+    missing_files: list[str] = field(default_factory=list[str])
 
 
 class ChecksumMismatchError(ValueError):
     """Raised when local and remote checksums don't match."""
 
-    pass
+    def __init__(self, message: str, missing_files: list[str] | None = None):
+        super().__init__(message)
+        self.missing_files = missing_files or []
 
 
 _ALLOWED_ALGORITHMS = frozenset({"md5", "sha1", "sha256"})
@@ -158,6 +162,7 @@ class ValidateProcess(AppProcess):
                     pair_id=req.pair_id,
                     error_message=str(e),
                     is_checksum_mismatch=True,
+                    missing_files=e.missing_files,
                 )
                 self.__failed_result_queue.put(failed)
             except Exception as e:
@@ -234,13 +239,14 @@ class ValidateProcess(AppProcess):
 
         # List from inside the directory: the shell may expand a leading ~ (#519), so
         # the prefix of absolute paths wouldn't be known here. NUL-separated, so names that
-        # differ only in whitespace stay distinct.
+        # differ only in whitespace stay distinct. fsdecode is what os.walk names files with: it
+        # keeps bytes that aren't UTF-8, and they turn back into the same bytes in the hash command.
         remote_dir = os.path.join(req.remote_path, req.name)
         # cd would look a relative path up in the remote user's CDPATH too
         cd_path = remote_dir if remote_dir.startswith(("/", "~/")) else f"~/{remote_dir}"
         find_cmd = f"cd {self._escape_remote(cd_path)} && find . -type f -print0"
         try:
-            listing = sshcp.shell(find_cmd).decode()
+            listing = os.fsdecode(sshcp.shell(find_cmd))
         except Exception as e:
             raise ValueError(f"Failed to list remote directory {remote_dir}: {e!s}") from e
         remote_paths = {path.removeprefix("./") for path in listing.split("\0") if path}
@@ -257,10 +263,12 @@ class ValidateProcess(AppProcess):
             self.logger.debug(f"Not validated, local-only: {os.path.join(req.name, path)}")
 
         mismatches: list[str] = []
+        missing_files: list[str] = []
         for path in sorted(remote_paths):
             rel_path = os.path.join(req.name, path)
             if path not in local_paths:
                 mismatches.append(f"Remote-only file: {rel_path}")
+                missing_files.append(rel_path)
                 continue
 
             local_hash = self._hash_local_file(os.path.join(req.local_path, rel_path), req.algorithm)
@@ -272,7 +280,8 @@ class ValidateProcess(AppProcess):
 
         if mismatches:
             raise ChecksumMismatchError(
-                "Directory validation failed for {}: {}".format(req.name, "; ".join(mismatches))
+                "Directory validation failed for {}: {}".format(req.name, "; ".join(mismatches)),
+                missing_files=missing_files if len(missing_files) == len(mismatches) else None,
             )
         self.logger.info(f"Validated directory {req.name}")
 
@@ -332,8 +341,8 @@ class ValidateProcess(AppProcess):
         # validation can't pass anyway.
         size = os.path.getsize(os.path.join(req.local_path, rel_path))
         output = sshcp.shell(cmd, extra_timeout=size / _MIN_HASH_BYTES_PER_SEC)
-        # Output format: "<hash>  <filename>\n"
-        decoded = output.decode().strip()
+        # Output format: "<hash>  <filename>\n"; the name may not be UTF-8 and isn't used
+        decoded = output.decode(errors="replace").strip()
         parts = decoded.split()
         if not parts:
             raise ValueError(f"Empty or unexpected output from remote hash command for {rel_path}: {decoded!r}")

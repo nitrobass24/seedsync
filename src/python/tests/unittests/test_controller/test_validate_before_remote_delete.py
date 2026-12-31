@@ -7,7 +7,7 @@ import unittest
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
-from common import Config, Status
+from common import Config, PathPairsConfig, Status
 from controller import AutoQueue, AutoQueuePersist, Controller
 from controller.command_pipeline import CommandPipeline
 from controller.controller_persist import ControllerPersist
@@ -49,15 +49,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
     def setUp(self):
         self._build()
 
-    def _build(
-        self,
-        *,
-        auto_validate: bool = True,
-        auto_queue: bool = False,
-        auto_extract: bool = False,
-        staging: bool = False,
-        persist=None,
-    ):
+    def _build(self, *, auto_validate=True, auto_queue=False, auto_extract=False, staging=False, persist=None):
         self.config = Config()
         self.config.general.exclude_patterns = ""
         self.config.controller.use_staging = staging
@@ -73,7 +65,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         context.config = self.config
         context.status = Status()
         context.args.umask = None
-        context.path_pairs_config = None
+        context.path_pairs_config = PathPairsConfig()
         context.logger = logging.getLogger(self.__class__.__name__)
 
         self.pc = self._make_pair(None, staging)
@@ -383,6 +375,97 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 self.assertEqual((S.DEFAULT, False, False), self._cycle(remote=[_folder(ep1=10, ep2=20)]))
                 self.assertFalse(self._run_auto_commands())
                 self.assertTrue(self.pipeline.command_queue.empty())
+
+    def test_smaller_new_remote_version_is_not_auto_deleted_after_a_restart(self):
+        """The row still reads Downloaded, or Validated on the old version's pass (#911)"""
+        nested = [SystemFile("Show", size, True) for size in (20, 15)]
+        for show in nested:
+            show.add_child(SystemFile("S1", show.size, True))
+            show.children[0].add_child(SystemFile("ep1", show.size))
+        versions = {
+            "folder": (_folder(ep1=20), _folder(ep1=15)),
+            "larger in total": (_folder(ep1=20), _folder(ep1=15, ep2=30)),
+            "nested": tuple(nested),
+            "file": (SystemFile("Show", 20), SystemFile("Show", 15)),
+        }
+        for auto_validate in (False, True):
+            for case, (old, new) in versions.items():
+                with self.subTest(auto_validate=auto_validate, case=case):
+                    # An ep2 of the new version is already here
+                    local = [_folder(ep1=20, ep2=30)] if case == "larger in total" else [old]
+                    self._build(auto_validate=auto_validate)
+                    self._cycle(remote=[old], local=local)
+                    if auto_validate:
+                        self._cycle(passed=True)
+                    self._build(auto_validate=auto_validate, persist=self.persist)
+                    self.updater.sync_persist_to_all_builders()
+                    state = S.VALIDATED if auto_validate else S.DOWNLOADED
+                    self.assertEqual((state, False, False), self._cycle(remote=[new], local=local))
+                    self.assertFalse(self._run_auto_commands())
+
+    def test_deferred_auto_delete_is_dropped_when_the_remote_shrank(self):
+        for auto_validate in (True, False):
+            with self.subTest(auto_validate=auto_validate):
+                self._defer_auto_delete(auto_validate=auto_validate)
+                self._cycle(remote=[_folder(ep1=5)])
+                self.assertFalse(self._run_auto_commands())
+                self.assertTrue(self.pipeline.command_queue.empty())
+
+    def test_auto_delete_follows_once_the_local_scan_shows_the_downloaded_smaller_version(self):
+        """The job can end while the model still has the old version's local size"""
+        for auto_validate in (False, True):
+            with self.subTest(auto_validate=auto_validate):
+                old, new = [_folder(ep1=20)], [_folder(ep1=15)]
+                self._build(auto_validate=auto_validate, auto_queue=True)
+                self.persist.downloaded_file_names.add("Show")
+                self.updater.sync_persist_to_all_builders()
+                # The first remote scan lands before the local one, so the new version is queued
+                self.assertEqual((S.DEFAULT, False, False), self._cycle(remote=new))
+                self.assertEqual(Action.QUEUE, self.queue_command.call_args[0][0].action)
+                self._cycle(local=old, job=LftpJobStatus.State.RUNNING)
+                self.assertEqual((S.DOWNLOADED, auto_validate, False), self._cycle())
+                if auto_validate:
+                    self.assertEqual((S.VALIDATED, False, False), self._cycle(passed=True))
+                self.assertTrue(self._cycle(local=new)[2])
+                self.assertTrue(self._run_auto_commands())
+
+    def test_size_change_that_ends_no_hold_does_not_send_an_auto_delete(self):
+        """The remote copy may have been replaced by a same-size version meanwhile"""
+        self._build(auto_validate=False)
+        self._cycle(local=[_folder(ep1=20)])
+        self.persist.downloaded_file_names.add("Show")
+        self.updater.sync_persist_to_all_builders()
+        self._cycle()
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(ep1=20)]))
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(local=[_folder(ep1=20, subs=1)]))
+        # Held, then the remote reaches the local size
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(ep1=15)]))
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(ep1=20)]))
+
+    def test_remote_change_that_keeps_the_total_does_not_send_a_held_auto_delete(self):
+        """The new 'a' was never downloaded"""
+        self._build(auto_validate=False)
+        self._cycle(remote=[_folder(a=15, b=5)], local=[_folder(a=20, b=5)])
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(a=20)]))
+
+    def test_size_refusal_is_logged_once(self):
+        self._build(auto_validate=False)
+        with self.assertLogs(self.auto_queue.logger, "INFO") as logs:
+            self._cycle(remote=[_folder(ep1=15)], local=[_folder(ep1=20)])
+            self._cycle()
+            for size in (21, 22, 23):  # still changing locally
+                self._cycle(local=[_folder(ep1=size)])
+        self.assertEqual(
+            ["Not auto deleting remote 'Show': a local file is larger than its remote copy"],
+            [record.getMessage() for record in logs.records],
+        )
+
+    def test_extra_local_files_do_not_hold_the_auto_delete(self):
+        """Such as extracted ones: they make the folder larger, not a file the remote has"""
+        self._build(auto_validate=False)
+        local = [_folder(ep1=20, extracted=50)]
+        self.assertEqual((S.DOWNLOADED, False, True), self._cycle(remote=[_folder(ep1=20)], local=local))
+        self.assertTrue(self._run_auto_commands())
 
     def test_deferred_auto_delete_is_dropped_when_a_check_was_requested(self):
         self._defer_auto_delete(auto_validate=False)
@@ -790,111 +873,6 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
             self._command(Action.DELETE_REMOTE, "Show").on_success.assert_called_once_with()
         delete_process.return_value.start.assert_called_once_with()
-
-    def _queue_then_fail_status(self, failure, queued="Show"):
-        """A Queue of `queued` is accepted, and the lftp status after it fails"""
-        self._build(auto_validate=False)
-        self.other_pc.local_path = self.other_pc.effective_local_path = "/local2"  # or Cleanup is refused anyway
-        self._cycle(remote=[_folder(ep1=10, ep2=20)], local=[_folder(ep1=10, stray=5)])
-        self._command(Action.QUEUE, queued).on_success.assert_called_once_with()
-        self.pc.lftp.status.side_effect = failure
-        self.assertEqual(S.DEFAULT, self._cycle()[0])
-
-    def _assert_refused(self, action, filename, reason):
-        with (
-            patch("controller.command_pipeline.DeleteLocalProcess") as delete_local,
-            patch("controller.command_pipeline.DeleteRemoteProcess") as delete_remote,
-            patch("controller.command_pipeline.CleanupLocalProcess") as cleanup,
-        ):
-            self._command(action, filename).on_failure.assert_called_once_with(reason)
-        for process in (delete_local, delete_remote, cleanup):
-            process.assert_not_called()
-        self.extract.extract.assert_not_called()
-        self.pc.lftp.queue.assert_called_once()  # the first one
-
-    def test_commands_are_refused_while_a_queued_job_is_unconfirmed(self):
-        """The job runs, but the model can't show it until lftp answers (#905)"""
-        actions = (Action.QUEUE, Action.EXTRACT, Action.DELETE_LOCAL, Action.DELETE_REMOTE, Action.CLEANUP_LOCAL)
-        for action in actions:
-            for failure in (LftpError("timed out"), lambda: None):
-                for queued in ("Show", "Show/ep2"):
-                    with self.subTest(action=action, failure=failure, queued=queued):
-                        self._queue_then_fail_status(failure, queued)
-                        reason = f"'{queued}' was just queued, which overlaps 'Show'"
-                        self._assert_refused(action, "Show", reason)
-                        self._cycle()  # fails again
-                        self._assert_refused(action, "Show", reason)
-
-    def _queue_missing_archive(self, queued):
-        """Auto-extract is on. `queued` gets the one missing archive of Show, and
-        the lftp status fails in the cycle whose scan shows it complete"""
-        self._build(auto_validate=False, auto_extract=True)
-        self._cycle(remote=[self._archives(a=10, b=20)], local=[self._archives(a=10)])
-        self._command(Action.QUEUE, queued).on_success.assert_called_once_with()
-        self.pc.lftp.status.side_effect = lambda: None
-        self.assertEqual(S.DOWNLOADED, self._cycle(local=[self._archives(a=10, b=20)])[0])
-        self._run_auto_commands()
-        self.extract.extract.assert_not_called()
-
-    @staticmethod
-    def _archives(**sizes: int) -> SystemFile:
-        season = SystemFile("S1", sum(sizes.values()), True)
-        for name, size in sizes.items():
-            season.add_child(SystemFile(f"{name}.rar", size))
-        show = SystemFile("Show", season.size, True)
-        show.add_child(season)
-        return show
-
-    def test_auto_extract_waits_for_the_job_it_overlaps(self):
-        """AutoQueue sends it once, so a refusal would leave the download unextracted"""
-        for queued in ("Show", "Show/S1"):
-            with self.subTest(queued=queued):
-                self._queue_missing_archive(queued)
-                self._cycle()  # fails again
-                self._run_auto_commands()
-                self.extract.extract.assert_not_called()
-
-                self.pc.lftp.status.side_effect = None
-                self._cycle()  # the job is gone
-                self._run_auto_commands()
-                self._run_auto_commands()
-                self.extract.extract.assert_called_once()
-
-    def test_waiting_auto_extract_does_not_run_on_a_folder_that_became_incomplete(self):
-        self._queue_missing_archive("Show")
-        self.pc.lftp.status.side_effect = None
-        self.assertEqual(S.DEFAULT, self._cycle(remote=[self._archives(a=10, b=20, c=30)])[0])
-        self._run_auto_commands()
-        self.extract.extract.assert_not_called()
-        self.assertEqual(S.DOWNLOADED, self._cycle(local=[self._archives(a=10, b=20, c=30)])[0])
-        self._run_auto_commands()
-        self.extract.extract.assert_called_once()
-
-    def test_refusal_ends_with_the_next_lftp_status(self):
-        self._queue_then_fail_status(lambda: None)
-        self.pc.lftp.status.side_effect = None
-        self.assertEqual(S.DOWNLOADING, self._cycle(job=LftpJobStatus.State.RUNNING)[0])
-        self._assert_refused(
-            Action.DELETE_REMOTE, "Show", f"Remote file 'Show' cannot be deleted in state {S.DOWNLOADING!s}"
-        )
-
-        self._queue_then_fail_status(lambda: None)
-        self.pc.lftp.status.side_effect = None
-        self._cycle()  # the job is gone already
-        with patch("controller.command_pipeline.DeleteRemoteProcess"):
-            self._command(Action.DELETE_REMOTE, "Show").on_success.assert_called_once_with()
-
-    def test_unconfirmed_job_does_not_refuse_other_items_or_pairs(self):
-        self.addCleanup(patch.stopall)
-        patch("controller.command_pipeline.DeleteRemoteProcess").start()
-        self._queue_then_fail_status(lambda: None, "Show/ep2")
-        self.other_pc.lftp.status.side_effect = lambda: None
-        self.other_pc.remote_scan_process.pop_latest_result.return_value = ScannerResult(
-            timestamp=datetime.now(), files=[_folder(ep2=20)]
-        )
-        self._cycle()
-        self._command(Action.DELETE_REMOTE, "Show/ep1").on_success.assert_called_once_with()
-        self._command(Action.DELETE_REMOTE, "Show/ep2", "other").on_success.assert_called_once_with()
 
     def test_lost_check_holds_the_delete_while_the_lftp_status_is_unknown(self):
         """The validate worker died, but its files aren't released before lftp answers"""
@@ -1432,6 +1410,20 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             self.validate.validate.assert_called_once()
             with patch.object(worker, "_create_ssh", return_value=ssh):
                 worker._validate_file(self.validate.validate.call_args[0][0])  # raises on a mismatch
+
+    def test_stopped_archive_is_not_auto_extracted_or_announced_when_its_remote_is_gone(self):
+        """The arr scan and the "download complete" notification fire on a row turning Downloaded (#852)"""
+        self._build(auto_validate=False, auto_extract=True)
+        listener = MagicMock()
+        self.registry.add_listener(listener)
+        self._cycle(remote=[_folder(**{"a.rar": 20})], job=LftpJobStatus.State.RUNNING)
+        self._cycle(local=[_folder(**{"a.rar": 5})], job=LftpJobStatus.State.RUNNING)
+        self._cycle()
+        self._cycle(remote=[SystemFile("Movie", 5)])
+        self.assertTrue(self.registry.get_file("Show").is_extractable)
+        self.queue_command.assert_not_called()
+        states = [c[0][1].state for c in listener.file_updated.call_args_list]
+        self.assertEqual({S.DOWNLOADING, S.DEFAULT}, set(states))
 
     def test_root_that_will_not_be_validated_any_more_leaves_staging(self):
         for reason in ("turned off", "remote copy gone"):

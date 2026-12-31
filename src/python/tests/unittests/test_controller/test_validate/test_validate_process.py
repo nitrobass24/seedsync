@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from controller.validate import (
+    ChecksumMismatchError,
     ValidateProcess,
     ValidateRequest,
 )
@@ -541,6 +542,84 @@ class TestValidateProcess(unittest.TestCase):
                 self.assertIsNone(self._validate_trees(remote, remote))
                 error = self._validate_trees(remote, {"a": "same", name: "broken"})
                 self.assertIn(f"Checksum mismatch for mydir/{name}:", error or "")
+
+    def _validate_raw_names(self, remote: dict[bytes, str], local: dict[bytes, str]):
+        """Validate directory 'mydir' built from {raw name: hash} maps without creating the
+        files, which macOS can't. The remote only knows a file by its exact bytes."""
+
+        def shell(cmd, **_):
+            if "find ." in cmd:
+                return b"".join(b"./" + name + b"\0" for name in remote)
+            # What exec would put on the ssh command line
+            hashes = {b"md5sum '/remote/mydir/" + name + b"'": (name, h) for name, h in remote.items()}
+            name, remote_hash = hashes[os.fsencode(cmd)]
+            return remote_hash.encode() + b"  /remote/mydir/" + name + b"\n"
+
+        ssh_mock = MagicMock()
+        ssh_mock.shell.side_effect = shell
+        with (
+            patch("controller.validate.validate_process.os.path.exists", return_value=True),
+            patch("controller.validate.validate_process.os.path.isdir", return_value=True),
+            patch("controller.validate.validate_process.os.path.getsize", return_value=1),
+            patch(
+                "controller.validate.validate_process.os.walk",
+                return_value=[("/local/mydir", [], [os.fsdecode(name) for name in local])],
+            ),
+            patch.object(self.process, "_create_ssh", return_value=ssh_mock),
+            patch.object(
+                self.process, "_hash_local_file", side_effect=lambda path, _: local[os.path.basename(os.fsencode(path))]
+            ),
+        ):
+            self.process.validate(self._make_request(name="mydir", is_dir=True))
+            self.process.run_loop()
+
+        failed = self.process.pop_failed()
+        self.assertEqual(1, len(failed) + len(self.process.pop_completed()))
+        return failed[0] if failed else None
+
+    def test_non_utf8_name_that_matches_passes(self):
+        """#955"""
+        tree = {b"a.mkv": "aa", b"caf\xe9.txt": "bb"}
+        self.assertIsNone(self._validate_raw_names(tree, tree))
+
+    def test_non_utf8_name_with_wrong_checksum_is_corrupt(self):
+        failed = self._validate_raw_names({b"caf\xe9.txt": "aa"}, {b"caf\xe9.txt": "bb"})
+        self.assertTrue(failed and failed.is_checksum_mismatch)
+        self.assertIn("Checksum mismatch for mydir/caf\udce9.txt:", failed.error_message)
+
+    def test_names_differing_only_in_undecodable_bytes_are_each_compared(self):
+        remote = {b"caf\xe8.txt": "aa", b"caf\xe9.txt": "bb"}
+        self.assertIsNone(self._validate_raw_names(remote, remote))
+
+        failed = self._validate_raw_names(remote, {b"caf\xe8.txt": "bb", b"caf\xe9.txt": "aa"})
+        self.assertTrue(failed and failed.is_checksum_mismatch)
+        self.assertEqual(2, failed.error_message.count("Checksum mismatch for"))
+
+        # Nor does one stand in for the other, or for its lossy or UTF-8 spelling
+        for other in (b"caf\xe8.txt", "caf\ufffd.txt".encode(), "caf\xe9.txt".encode()):
+            with self.subTest(other=other):
+                failed = self._validate_raw_names({b"caf\xe9.txt": "aa"}, {other: "aa"})
+                self.assertTrue(failed and failed.is_checksum_mismatch)
+                self.assertIn("Remote-only file: mydir/caf\udce9.txt", failed.error_message)
+
+    @unittest.skipUnless(sys.platform == "linux", "macOS can't create such a name")
+    def test_non_utf8_names_with_real_files_and_commands(self):
+        names = [b"caf\xe8.txt", b"caf\xe9.txt", b"it's \xe9 $HOME.txt"]
+        with tempfile.TemporaryDirectory() as tmp:
+            for side in ("remote", "local"):
+                os.makedirs(os.path.join(tmp, side, "mydir"))
+                for name in names:
+                    with open(os.path.join(os.fsencode(tmp), side.encode(), b"mydir", name), "wb") as f:
+                        f.write(name)
+            ssh_mock = MagicMock()
+            ssh_mock.shell.side_effect = lambda cmd, **_: subprocess.check_output(["sh", "-c", cmd])
+            req = self._make_request("mydir", True, None, os.path.join(tmp, "local"), os.path.join(tmp, "remote"))
+            with patch.object(self.process, "_create_ssh", return_value=ssh_mock):
+                self.process._validate_file(req)
+                with open(os.path.join(os.fsencode(tmp), b"local/mydir", names[1]), "wb") as f:
+                    f.write(b"broken")
+                with self.assertRaisesRegex(ChecksumMismatchError, "Checksum mismatch for mydir/caf\udce9.txt:"):
+                    self.process._validate_file(req)
 
     def test_same_named_subfolder_passes(self):
         tree = {"a.mkv": "a", "mydir/a.mkv": "nested", "mydir/mydir/b.mkv": "b"}

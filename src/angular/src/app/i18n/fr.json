@@ -88,7 +88,7 @@
       },
       "remote_password": {
         "label": "Mot de passe du serveur",
-        "description": "Obligatoire, sauf si l'authentification par clé SSH est activée"
+        "description": "Obligatoire, sauf si l'authentification par clé SSH est activée. Toujours nécessaire pour les transferts FTPS."
       },
       "use_ssh_key": {
         "label": "Utiliser l'authentification par clé, sans mot de passe"
