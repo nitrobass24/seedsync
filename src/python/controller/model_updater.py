@@ -21,7 +21,7 @@ from model import Model, ModelDiff, ModelError, ModelFile, is_nested_name
 from system import apply_umask_modes
 
 from .auto_validator import AutoValidator
-from .command_pipeline import CommandPipeline, is_local_copy_deleted
+from .command_pipeline import CommandPipeline, dir_to_validate, is_local_copy_deleted
 from .controller_persist import ControllerPersist
 from .exclude_patterns import filter_excluded_files
 from .extract import ExtractCompletedResult, ExtractFailedResult, ExtractProcess, ExtractStatus, ExtractStatusResult
@@ -727,6 +727,10 @@ class ModelUpdater:
         # only local_path, so this is the only scan that sees them. The builder
         # puts each on its nested row, not at the top level.
         active_files += list(pc.staged_nested)
+        pc.staging_scan_requests = {
+            name for name in pc.staging_scan_requests if dir_to_validate(name, pc) != pc.local_path
+        }
+        active_files += list(pc.staging_scan_requests - pc.pending_completion)
         pc.active_scanner.set_active_files(active_files)
 
         pc.model_builder.set_auto_delete_remote(bool(self._context.config.autoqueue.auto_delete_remote))

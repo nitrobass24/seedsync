@@ -1659,6 +1659,7 @@ class TestValidationBeforeTheStagingScan(_StagingHarness):
     has shown yet: its row is the local_path copy, so the partial one isn't checked (#908)."""
 
     KEY = persist_key(PAIR, "Top")
+    NOT_SCANNED = "The staging copy of 'Top' has not been scanned yet, try again in a moment"
 
     @override
     def setUp(self):
@@ -1743,14 +1744,98 @@ class TestValidationBeforeTheStagingScan(_StagingHarness):
                 self.assertEqual(set(), self.persist.corrupt_file_names)
                 self.assertEqual(S.DEFAULT, self.state())
 
-    def assert_manual_validate_is_rejected(self):
+    def click_validate(self):
+        """The error, or None if it was accepted"""
         command, callback = Command(Action.VALIDATE, "Top", PAIR), MagicMock()
         command.add_callback(callback)
         self.pipeline.queue(command)
         self.pipeline.step()
-        callback.on_failure.assert_called_once_with(
-            "The staging copy of 'Top' has not been scanned yet, try again in a moment"
-        )
+        return callback.on_failure.call_args[0][0] if callback.on_failure.called else None
+
+    def assert_manual_validate_is_rejected(self, error=NOT_SCANNED):
+        self.assertEqual(error, self.click_validate())
+        self.assertEqual([], self.validate.requests)
+
+    def settle_then_stage(self, record):
+        """Full-size files with other bytes turn up in staging, with the scans settled"""
+        self.context.config.validate.auto_validate = False
+        self.persist = ControllerPersist()
+        self.persist.downloaded_file_names.add(self.KEY)
+        if record:
+            getattr(self.persist, record).add(self.KEY)
+        self.start()
+        self.cycle(3)
+        for name in self.remote:
+            self.write(name)
+            with open(os.path.join(self.staging, name), "w") as f:
+                f.write("B" * SIZE)
+
+    def test_rejected_validate_does_not_move_the_unchecked_copy(self):
+        for record in (None, "validated_file_names", "corrupt_file_names"):
+            with self.subTest(record=record):
+                self.setUp()
+                self.settle_then_stage(record)
+                self.pipeline.moved_file_keys.add(self.KEY)
+                saved = self.persist.to_str()
+                self.assert_manual_validate_is_rejected()
+                self.assertEqual({self.KEY}, self.pipeline.moved_file_keys)
+                self.assertEqual(set(), self.pc.pending_completion)
+                self.cycle(5)
+                for name in self.remote:
+                    with open(os.path.join(self.local, name)) as f:
+                        self.assertEqual("x" * SIZE, f.read())
+                self.assertEqual(set(self.remote), self.files(self.staging))
+                self.assertEqual(saved, self.persist.to_str())
+
+    def test_validate_is_accepted_whenever_it_is_tried_again(self):
+        """Extract Failed settles a root, so nothing else keeps it in the staging scan"""
+        for cycles in (2, 6, 10, 20):
+            with self.subTest(cycles=cycles):
+                self.setUp()
+                self.settle_then_stage("extract_failed_file_names")
+                self.assertEqual(S.EXTRACT_FAILED, self.state())
+                self.assert_manual_validate_is_rejected()
+                for _ in range(3):
+                    self.cycle(cycles)
+                    self.assertEqual(S.EXTRACT_FAILED, self.state())
+                    self.assertIsNone(self.click_validate())
+                self.assertEqual([self.staging], [request.local_path for request in self.validate.requests])
+
+    def test_unreadable_staged_copy_is_not_scanned(self):
+        """A scan of it would end the active scanner, and the app with it"""
+        self.write(self.F)
+        self.chmod(os.path.join(self.staging, "Top/Sub"), 0)
+        for _ in range(3):
+            self.start()
+            self.cycle(3)
+            self.assert_manual_validate_is_rejected("The staging copy of 'Top' can't be read")
+            self.cycle(3)
+            self.assertNotIn("Top", self.active_names)
+        self.assertEqual(set(), self.persist.corrupt_file_names)
+
+    def test_nested_partial_whose_remote_file_is_gone(self):
+        self.write(self.F, SIZE // 2)
+        self.persist.staged_nested_file_names.add(persist_key(PAIR, self.F))
+        self.remote.remove(self.F)
+        self.start()
+        for _ in range(3):
+            self.cycle(2)
+            self.assertEqual(S.DOWNLOADED, self.state())
+            self.assert_manual_validate_is_rejected("Cannot validate 'Top' while 'Top/Sub/f' is in staging")
+        self.command(Action.DELETE_LOCAL, self.F)
+        self.cycle(2)
+        self.assertEqual([self.local], [request.local_path for request in self.validate.requests])
+
+    def test_staging_turned_off_without_a_restart(self):
+        self.write(self.F, SIZE // 2)
+        self.start()
+        self.context.config.controller.use_staging = False
+        with patch.object(self, "scan_staging", return_value=None):
+            self.cycle()
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual([], self.validate.requests)
+        self.cycle(2)
+        self.assertEqual(S.DEFAULT, self.state())
         self.assertEqual([], self.validate.requests)
 
     def test_manual_validate_is_rejected_until_the_staged_copy_is_scanned(self):

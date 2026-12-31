@@ -1062,6 +1062,7 @@ class TestFinishedValidationIsNotRepeated(unittest.TestCase):
         pipeline.moved_file_keys = set()
         pipeline.get_pair_context_for_file.return_value = pc
         pipeline.has_active_command.return_value = False
+        pipeline.request_staging_scan.return_value = None
         registry = ModelRegistry(Model())
         extract_process = MagicMock()
         extract_process.worker.pop_latest_statuses.return_value = None

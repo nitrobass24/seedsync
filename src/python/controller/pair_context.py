@@ -81,6 +81,9 @@ class PairContext:
     # staging (finished or not). A top-level move leaves the incomplete ones
     # behind (see CommandPipeline.spawn_move_process).
     staged_nested: set[str] = field(default_factory=set[str])
+    # Roots scanned in staging because a validation would read them there, until they
+    # leave it. Unlike pending_completion, this never starts a move
+    staging_scan_requests: set[str] = field(default_factory=set[str])
     # Downloaded roots whose validation/move waits for an overlapping move (see
     # ModelUpdater._handle_downloaded_file)
     deferred_post_download: set[str] = field(default_factory=set[str])

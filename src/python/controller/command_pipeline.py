@@ -20,6 +20,7 @@ from queue import Queue
 from common import Constants, Context, MultiprocessingLogger, UnrecoverableError
 from lftp import LftpError
 from model import ModelError, ModelFile, is_nested_name
+from system import SystemScanner, SystemScannerError
 
 from .commands import MAX_CONCURRENT_COMMAND_PROCESSES, Command, CommandProcessWrapper
 from .controller_persist import ControllerPersist
@@ -926,11 +927,9 @@ class CommandPipeline:
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
-        if self.awaits_staging_scan(file.name, pc):
-            _notify_failure(
-                command,
-                f"The staging copy of '{command.filename}' has not been scanned yet, try again in a moment",
-            )
+        unscanned = self.request_staging_scan(file.name, pc)
+        if unscanned is not None:
+            _notify_failure(command, unscanned)
             return False
         pkey = persist_key(pc.pair_id, file.name)
         # Corrupt stays until the check passes: if it errors, nothing vouches for the file
@@ -955,19 +954,27 @@ class CommandPipeline:
             self.validation_requested(pkey)
         return True
 
-    def awaits_staging_scan(self, name: str, pc: PairContext) -> bool:
-        """True if root `name` can't be validated yet: that would check its copy in staging,
-        while its row still shows the one in local_path. Also has the root scanned there."""
+    def request_staging_scan(self, name: str, pc: PairContext) -> str | None:
+        """Why root `name` can't be validated yet, or None. The check would read its copy in
+        staging while its row still shows the one in local_path, so this has it scanned there."""
         if dir_to_validate(name, pc) == pc.local_path or pc.model_builder.has_active_root(name):
-            return False
-        # Not beside a nested download still to move on its own: the root's copy in staging
-        # would hide its files in local_path. A move that is running takes the copy away.
-        apart = pc.staged_nested - pc.nested_moving_with_root
-        if not any(nested.startswith(name + "/") for nested in apart) and self.find_overlapping_move(name, pc) is None:
-            # As moved, it would be dropped from the scans again
-            self.moved_file_keys.discard(persist_key(pc.pair_id, name))
-            pc.pending_completion.add(name)
-        return True
+            return None
+        moving = self.find_overlapping_move(name, pc)
+        if moving is not None:
+            return f"A staging move is in progress for '{moving}'"
+        # The root's copy in staging would hide its files in local_path, beside this one
+        for nested in sorted(pc.staged_nested - pc.nested_moving_with_root):
+            if nested.startswith(name + "/"):
+                return f"Cannot validate '{name}' while '{nested}' is in staging"
+        if name not in pc.staging_scan_requests:
+            scanner = SystemScanner(pc.effective_local_path)
+            scanner.set_lftp_temp_suffix(Constants.LFTP_TEMP_FILE_SUFFIX)
+            try:
+                scanner.scan_single(name)
+            except (OSError, SystemScannerError):  # such an OSError would end the active scanner
+                return f"The staging copy of '{name}' can't be read"
+            pc.staging_scan_requests.add(name)
+        return f"The staging copy of '{name}' has not been scanned yet, try again in a moment"
 
     def has_active_command(self, root: str) -> bool:
         """True while a delete or cleanup of `root`, or of something in it, runs. They don't
