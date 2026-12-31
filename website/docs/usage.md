@@ -69,6 +69,8 @@ Cleanup Local refuses a folder that is, or sits below, a symlink to somewhere ou
 
 When two path pairs use the same local folder, Cleanup Local is also refused, with an error message, for a folder the other pair has or had (downloaded earlier, its remote copy since deleted), and while the other pair's remote listing is not available yet: what is missing from one pair's remote may be the other's download. Delete Local still works.
 
+A path pair doesn't run in its local folder while it is disabled, or until the next restart if it is new, was just enabled or had its Local Path changed. The folder isn't scanned for it then, so SeedSync can't tell which files are its. Cleanup Local is refused, with an error message, for a folder that is inside, contains, or is the local folder of such a pair. Restart if the pair is new, was just enabled or had its Local Path changed. If you no longer need it, delete it or change its folder.
+
 ### Nested folder navigation
 
 By default the Dashboard works on top-level items only: queueing a folder transfers everything in it. Turn on **Settings → Other Settings → Enable nested folder navigation** to work inside folders.

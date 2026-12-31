@@ -862,15 +862,16 @@ class CommandPipeline:
         remote_failure_reason = _remote_listing_failure_reason(pc, file)
         if remote_failure_reason is not None:
             return f"Cannot clean up '{command.filename}': {remote_failure_reason}"
-        shared_reason = self._shared_folder_reason(command.filename.split("/", 1)[0], pc)
+        shared_reason = self._shared_folder_reason(command.filename, pc)
         if shared_reason is not None:
             return f"Cannot clean up '{command.filename}': {shared_reason}"
         return None
 
-    def _shared_folder_reason(self, root: str, pc: PairContext) -> str | None:
-        """Reason cleanup in `root` could delete another pair's files, or None. What is
+    def _shared_folder_reason(self, name: str, pc: PairContext) -> str | None:
+        """Reason cleanup of `name` could delete another pair's files, or None. What is
         missing from `pc`'s remote can be from a pair with the same local_path. One that
-        only sees `root` locally has no row (see ModelUpdater._build_aggregate_model)."""
+        only sees its root locally has no row (see ModelUpdater._build_aggregate_model)."""
+        root = name.split("/", 1)[0]
         local_path = os.path.realpath(pc.local_path)
         for pair in self._pair_contexts:
             if pair is pc or os.path.realpath(pair.local_path) != local_path:
@@ -884,6 +885,19 @@ class CommandPipeline:
                 if persist_key(pair.pair_id, root) not in self._persist.downloaded_file_names:
                     continue
             return f"'{pair.name}' uses the same local folder and has, or had, '{root}'"
+        # Nothing is known about what a pair has in its configured folder unless it runs there:
+        # not if it is disabled, or was added or changed since startup (#953)
+        cleaned = os.path.realpath(os.path.join(pc.local_path, name))
+        running = {(pair.pair_id, os.path.realpath(pair.local_path)) for pair in self._pair_contexts}
+        for pair in self._context.path_pairs_config.pairs:
+            folder = os.path.realpath(pair.local_path)
+            if pair.id == pc.pair_id or (pair.id, folder) in running:
+                continue
+            if os.path.commonpath([cleaned, folder]) in (cleaned, folder):
+                return (
+                    f"it may hold files of '{pair.name}', a path pair that is not running "
+                    "in its overlapping local folder"
+                )
         return None
 
     def _handle_validate(

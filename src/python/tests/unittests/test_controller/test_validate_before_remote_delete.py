@@ -7,7 +7,7 @@ import unittest
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
-from common import Config, Status
+from common import Config, PathPairsConfig, Status
 from controller import AutoQueue, AutoQueuePersist, Controller
 from controller.command_pipeline import CommandPipeline
 from controller.controller_persist import ControllerPersist
@@ -65,7 +65,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         context.config = self.config
         context.status = Status()
         context.args.umask = None
-        context.path_pairs_config = None
+        context.path_pairs_config = PathPairsConfig()
         context.logger = logging.getLogger(self.__class__.__name__)
 
         self.pc = self._make_pair(None, staging)
