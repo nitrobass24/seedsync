@@ -35,7 +35,7 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
         for name in self.remote:
             self.write(name, root=self.local)
         self.on_listing = lambda: None  # runs while the check waits for the remote listing
-        self.on_hash = lambda: None  # and for a remote checksum
+        self.on_hash = lambda name: None  # and for the remote checksum of `name`, with the local one done
 
         with patch("controller.validate.validate_process.multiprocessing.Queue", queue.Queue):
             validate = WorkerSupervisor(factory=ValidateProcess, logger=self.context.logger, feature="Validate")
@@ -48,8 +48,9 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
         if "find" in cmd:
             self.on_listing()
             return "".join(f"./{name.removeprefix('Show/')}\0" for name in self.remote).encode()
-        self.on_hash()
-        self.assertIn(shlex.split(cmd)[1].removeprefix("/remote/"), self.remote)
+        name = shlex.split(cmd)[1].removeprefix("/remote/")
+        self.assertIn(name, self.remote)
+        self.on_hash(name)
         return hashlib.sha256(b"x" * SIZE).hexdigest().encode()
 
     def request_check(self, auto):
@@ -98,23 +99,32 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
                         self.finish_check()
                         self.assertEqual(S.VALIDATED, self.state("Show"))
 
-    def test_deleted_while_the_check_runs(self):
-        """After the local files were listed: the check can't read the file, or passes
-        because it had. Neither says anything about what is left"""
+    def test_deleted_before_the_running_check_reads_it(self):
+        """The check has listed the file and can't read it, which is an error"""
         for auto in (False, True):
-            for hook in ("on_listing", "on_hash"):
-                with self.subTest(auto=auto, hook=hook):
-                    self.setUp()
-                    self.request_check(auto)
+            with self.subTest(auto=auto):
+                self.setUp()
+                self.request_check(auto)
+                self.on_listing = lambda: self.delete("Show/ep1")
+                self.finish_check()
+                self.assert_no_result()
+                self.assertEqual(S.DEFAULT, self.state("Show"))
 
-                    def delete_once(hook=hook):
-                        setattr(self, hook, lambda: None)
-                        self.delete("Show/ep1")
-
-                    setattr(self, hook, delete_once)
-                    self.finish_check()
-                    self.assert_no_result()
-                    self.assertEqual(S.DEFAULT, self.state("Show"))
+    def test_deleted_after_the_running_check_read_it(self):
+        """The check passes, which says nothing about what is left"""
+        for auto in (False, True):
+            with self.subTest(auto=auto):
+                self.setUp()
+                self.request_check(auto)
+                self.on_hash = lambda name: self.delete(name) if name == "Show/ep1" else None
+                self.validate.worker.run_loop()
+                self.assertEqual(1, len(passes := self.validate.pop_completed()))
+                self.validate._buffered_completed = passes  # put back
+                self.cycle()
+                self.assert_no_result()  # already now: the next scan would drop a pass anyway
+                self.cycle()
+                self.assert_no_result()
+                self.assertEqual(S.DEFAULT, self.state("Show"))
 
     def test_deleted_on_both_sides(self):
         self.request_check(auto=False)
