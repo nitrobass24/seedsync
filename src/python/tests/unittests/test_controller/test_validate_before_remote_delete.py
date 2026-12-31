@@ -879,6 +879,88 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 self._run_auto_commands()
                 self.pc.lftp.queue.assert_not_called()
 
+    def test_held_auto_queue_is_kept_during_another_pairs_local_delete(self):
+        """Also with a shared local_path, where that delete is noted for this pair too"""
+        self._build(auto_queue=True)
+        self._start()
+        self._other([_folder(ep1=10)], [_folder(ep1=10)])
+        self._cycle(remote=[_folder(ep1=10, ep2=20)])
+        self._run_auto_commands()
+        self._start_local_delete("Show", "other")
+        self.assertIn("Show", self.pc.deleted_since_scan)
+        self._cycle(passed=True)
+        self._run_auto_commands()
+        self.pc.lftp.queue.assert_called_once()
+
+    def test_auto_queue_during_a_local_delete_of_the_root_is_dropped(self):
+        # The second has no remote copy when the delete starts
+        for remote in (_folder(ep1=10), SystemFile("Other", 1)):
+            with self.subTest(remote=remote.name):
+                self._build(auto_validate=False, auto_queue=True)
+                self._cycle(remote=[remote], local=[_folder(ep1=10)])
+                process = self._start_local_delete("Show")
+                self._cycle(remote=[_folder(ep1=10, ep2=20)])
+                self.assertEqual(Action.QUEUE, self.queue_command.call_args[0][0].action)
+                self._run_auto_commands()
+                self.assertTrue(self.pipeline.command_queue.empty())
+
+                process.is_alive.return_value = False
+                self.pipeline.cleanup()
+                self._cycle(local=[SystemFile("Other", 1)])
+                self._run_auto_commands()
+                self.pc.lftp.queue.assert_not_called()
+                self.logger.warning.assert_not_called()
+
+    def _assert_auto_queue_waits_for(self, process: MagicMock):
+        """Held while `process` runs, however often the remote grows, then one job"""
+        self.logger.info.reset_mock()
+        for grown in (_folder(ep1=10, ep2=20), _folder(ep1=10, ep2=20, ep3=30), None):
+            self._cycle(remote=grown and [grown])
+            self._run_auto_commands()
+        self.pc.lftp.queue.assert_not_called()
+        holding = [c for c in self.logger.info.call_args_list if c[0][0].startswith("Holding queue")]
+        self.assertEqual(1, len(holding))
+
+        process.is_alive.return_value = False
+        self.pipeline.cleanup()
+        self._run_auto_commands()
+        self.pc.lftp.queue.assert_called_once_with("Show", True, exclude_patterns=[])
+        self.assertTrue(self.pipeline.command_queue.empty())
+        self.logger.warning.assert_not_called()
+
+    def test_auto_queue_waits_for_a_nested_local_delete(self):
+        self._build(auto_validate=False, auto_queue=True)
+        self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10)])
+        self._assert_auto_queue_waits_for(self._start_local_delete("Show/ep1"))
+
+    def test_auto_queue_waits_for_a_local_cleanup(self):
+        self._build(auto_validate=False, auto_queue=True)
+        self._set_local_paths("/local", "/local2")
+        self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10, stray=5)])
+        with patch("controller.command_pipeline.CleanupLocalProcess") as cleanup_process:
+            self._command(Action.CLEANUP_LOCAL, "Show").on_success.assert_called_once_with()
+        self._assert_auto_queue_waits_for(cleanup_process.return_value)
+
+    def test_queue_is_accepted_beside_an_unrelated_delete(self):
+        def delete_remote():
+            with patch("controller.command_pipeline.DeleteRemoteProcess"):
+                self._command(Action.DELETE_REMOTE, "Show").on_success.assert_called_once_with()
+
+        for name, start_delete, queued in (
+            ("sibling", lambda: self._start_local_delete("Show/ep1"), "Show/ep10"),
+            ("other pair", lambda: self._start_local_delete("Show", "other"), "Show"),
+            ("remote", delete_remote, "Show"),
+        ):
+            with self.subTest(name):
+                self._build(auto_validate=False)
+                self._set_local_paths("/local", "/local2")
+                self._other([_folder(ep1=10)], [_folder(ep1=10)])
+                self._cycle(remote=[_folder(ep1=10, ep10=20)], local=[_folder(ep1=10)])
+                start_delete()
+                self.assertEqual(1, len(self.pipeline.active_command_processes))
+                self._command(Action.QUEUE, queued).on_success.assert_called_once_with()
+                self.pc.lftp.queue.assert_called_once()
+
     def _requeue_corrupt_without_local_copy(self, *, validation_enabled: bool = True):
         self._validated_then_auto_validate_off(failed=self._error(mismatch=True))
         self.config.validate.enabled = validation_enabled

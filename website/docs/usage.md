@@ -44,7 +44,7 @@ The Dashboard lists files and folders on the remote server and the local machine
 - **Stop** — stop a queued or in-progress transfer.
 - **Extract** — extract a downloaded archive.
 - **Validate** — checksum-compare the local copy against the remote (needs the file on both sides).
-- **Delete Local** — remove the item **entirely** from the local machine. The remote copy is untouched, so it can be re-queued later.
+- **Delete Local** — remove the item **entirely** from the local machine. The remote copy is untouched, so it can be re-queued later. An item can't be queued while a Delete Local or Cleanup Local of it, or of something inside or above it, is still running.
 - **Cleanup Local** *(folders only)* — remove only **local-only content** inside a folder: files and subfolders that exist on the local machine but no longer exist on the seedbox (extraction leftovers, samples the remote reaped, stray files). Everything still mirrored on the remote is kept, and the folder itself is never removed.
 - **Delete Remote** — remove the item from the seedbox.
 - **Multi-select** files using checkboxes, then apply bulk actions (queue, stop, delete).

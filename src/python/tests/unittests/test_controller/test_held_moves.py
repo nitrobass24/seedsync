@@ -489,3 +489,81 @@ class TestHeldMoves(unittest.TestCase):
         self._assert_state(ModelFile.State.QUEUED)
         self.assertEqual(set(), self.pc.held_moves)
         self._assert_still_staged()
+
+    # --- Queue against a running local delete (#896) ---
+
+    def _queue(self, name):
+        queue, callback = Command(Command.Action.QUEUE, name, pair_id="pair-1"), MagicMock()
+        queue.add_callback(callback)
+        self.pipeline.queue(queue)
+        self._cycle()
+        return callback
+
+    def _assert_queue_refused(self, name, deleting):
+        callback = self._queue(name)
+        callback.on_success.assert_not_called()
+        callback.on_failure.assert_called_once_with(f"A local delete or cleanup is in progress for '{deleting}'")
+        self.pc.lftp.queue.assert_not_called()
+
+    def _stopped_download(self, *, staging=True):
+        """Show without its Sub/b.bin, in the folder lftp downloads into."""
+        if not staging:
+            shutil.move(os.path.join(self.staging, "Show"), self.local)
+            self.pc.effective_local_path = self.local
+            self.context.config.controller.use_staging = False
+        os.remove(os.path.join(self.pc.effective_local_path, "Show/Sub/b.bin"))
+        self.persist.downloaded_file_names.clear()
+        self.updater.sync_persist_to_all_builders()
+        self._cycle()
+        self._assert_state(ModelFile.State.DEFAULT)
+
+    def test_queue_is_refused_during_a_local_delete(self):
+        class LateDelete(_InlineDelete):
+            """Running from start() on; deletes only when told to."""
+
+            def start(self):
+                self.done = False
+
+        self.pc.lftp.queue.side_effect = lambda *_, **__: self._write(self.staging, "Show/Sub/b.bin")
+        self._stopped_download()
+        with patch("controller.command_pipeline.DeleteLocalProcess", LateDelete):
+            self._command(Command.Action.DELETE_LOCAL, "Show")
+            self._cycle()
+
+        callback = self._queue("Show")
+
+        self.pipeline.active_command_processes[0].process.run_once()  # the delete finishes late
+        self.assertFalse(os.path.exists(os.path.join(self.staging, "Show")))  # the new download went too
+        callback.on_success.assert_not_called()
+        self.pc.lftp.queue.assert_not_called()
+        callback.on_failure.assert_called_once_with("A local delete or cleanup is in progress for 'Show'")
+
+    def test_queue_is_refused_for_any_overlap_with_a_local_delete(self):
+        for staging in (True, False):
+            for queued in ("Show/Sub", "Show/Sub/b.bin", "Show"):
+                with self.subTest(staging=staging, queued=queued):
+                    self.setUp()
+                    self._stopped_download(staging=staging)
+                    self._command(Command.Action.DELETE_LOCAL, "Show/Sub")
+                    self._cycle()
+                    self._assert_queue_refused(queued, "Show/Sub")
+
+    def test_queue_is_refused_during_a_local_cleanup(self):
+        self._stopped_download()
+        self._start_cleanup()
+        self._cycle()
+        self._assert_queue_refused("Show", "Show")
+
+    def test_queue_is_accepted_once_the_local_delete_ended(self):
+        for error in (None, OSError("Directory not empty")):
+            with self.subTest(error=error):
+                self.setUp()
+                self._stopped_download()
+                self._command(Command.Action.DELETE_LOCAL, "Show")
+                self._cycle()
+                self._assert_queue_refused("Show", "Show")
+
+                self.pipeline.active_command_processes[0].process.propagate_exception = MagicMock(side_effect=error)
+                self._finish()
+                self._queue("Show").on_success.assert_called_once_with()
+                self.pc.lftp.queue.assert_called_once()
