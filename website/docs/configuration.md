@@ -85,7 +85,9 @@ To configure, go to **Settings → Path Pairs** and add entries. Each pair suppo
 - **Auto Queue**: Automatically queue new files found in this pair's remote path
 - **Exclude Patterns**: Glob patterns to skip (e.g. `*.nfo`, `Sample/`, `*.txt`)
 
-When path pairs are active, the legacy Remote Path and Local Path fields in the main settings are disabled.
+When path pairs are active, the legacy Remote Path and Local Path fields in the main settings are disabled. The main AutoQueue **Enabled** setting is also overridden: each pair's **Auto Queue** toggle decides.
+
+If SeedSync starts with a Remote Path and Local Path in the main settings and no `path_pairs.json` in its config folder, it creates a pair named `Default` from them. That pair's **Auto Queue** starts with the value of the main AutoQueue **Enabled** setting.
 
 Two enabled pairs can use the same Local Path, also when one reaches it through a symlink. A file there that neither pair has on its remote or has downloaded is shown once. Using **Delete Local** on an item in one pair holds the other pair's automatic remote delete of the same item until that pair's local folder has been scanned again, and **Cleanup Local** is refused for a folder the other pair has or had (see [Cleanup Local vs Delete Local](./usage.md#cleanup-local-vs-delete-local)).
 
