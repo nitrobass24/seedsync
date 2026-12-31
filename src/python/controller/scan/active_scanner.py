@@ -1,14 +1,19 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 from __future__ import annotations
 
+import errno
 import logging
 import multiprocessing
+import os
 import queue
 from typing import override
 
 from system import SystemFile, SystemScanner, SystemScannerError
 
 from .scanner_process import IScanner, ScannerError
+
+# What a stat fails with when a path can be there but can't be examined
+_UNREADABLE_ERRNOS = (errno.EACCES, errno.EPERM, errno.EIO, errno.ESTALE)
 
 
 class ActiveScanner(IScanner):
@@ -23,6 +28,8 @@ class ActiveScanner(IScanner):
         """initial_files are scanned from the first scan on. Unlike set_active_files,
         which goes through a queue the first scan may read before it's delivered,
         they're set before the scanning process starts."""
+        self.__local_path = local_path
+        self.__lftp_temp_suffix = lftp_temp_suffix
         self.__scanner = SystemScanner(local_path)
         if lftp_temp_suffix:
             self.__scanner.set_lftp_temp_suffix(lftp_temp_suffix)
@@ -65,6 +72,7 @@ class ActiveScanner(IScanner):
             except SystemScannerError as ex:
                 error_str = str(ex)
                 if "does not exist" in error_str:
+                    self.__check_missing(file_name)
                     self.logger.debug(error_str)
                 else:
                     self.logger.warning(f"Unexpected scan error for '{file_name}': {error_str}")
@@ -73,3 +81,16 @@ class ActiveScanner(IScanner):
                 # deleted, or hide behind an older copy that looks complete (#981)
                 raise ScannerError(f"Can't scan '{file_name}': {ex}", recoverable=True) from ex
         return result
+
+    def __check_missing(self, file_name: str):
+        """Fail the scan if file_name only looks missing: SystemScanner's os.path.exists is
+        also False for a path that can't be examined."""
+        path = os.path.join(self.__local_path, file_name)
+        for candidate in (path, path + (self.__lftp_temp_suffix or "")):
+            try:
+                os.stat(candidate)
+            except OSError as ex:
+                if ex.errno in _UNREADABLE_ERRNOS:
+                    raise ScannerError(f"Can't scan '{file_name}': {ex}", recoverable=True) from ex
+            except ValueError:
+                pass  # not a name a file can have

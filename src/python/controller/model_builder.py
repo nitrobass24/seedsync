@@ -180,8 +180,8 @@ class ModelBuilder:
             self.__cached_model = None
 
     def set_unscanned_roots(self, names: set[str]):
-        """Roots with a job that ended after the last good active scan. They don't read
-        Downloaded: that scan can't show how the job left them."""
+        """Roots with a job that ended after the last good active scan, and not recorded as
+        downloaded. They don't read Downloaded: that scan can't show how the job left them."""
         if self.__unscanned_roots != names:
             self.__unscanned_roots = names
             self.__cached_model = None

@@ -758,8 +758,10 @@ class ModelUpdater:
                     del pc.jobs_ended_since_scan[name]
             self._note_complete_staged_files(pc)
             pc.active_scan_received = True
+        ended_roots = {name.split("/", 1)[0] for name in pc.jobs_ended_since_scan if is_active_scan_failing(pc)}
+        # One already recorded keeps its state: Downloaded again later, it would be notified twice
         pc.model_builder.set_unscanned_roots(
-            {name.split("/", 1)[0] for name in pc.jobs_ended_since_scan} if is_active_scan_failing(pc) else set()
+            {root for root in ended_roots if persist_key(pc.pair_id, root) not in self._persist.downloaded_file_names}
         )
         if lftp_statuses is not None:
             pc.model_builder.set_lftp_statuses(lftp_statuses)

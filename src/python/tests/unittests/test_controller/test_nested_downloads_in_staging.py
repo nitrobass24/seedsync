@@ -1870,13 +1870,13 @@ class TestFailingActiveScan(_StagingHarness):
         except ScannerError as e:
             return ScannerResult(started, [], failed=True, error_message=str(e))
 
-    def make_unreadable(self, mode=0):
+    def make_unreadable(self, mode=0, folder=SUB):
         if os.geteuid() == 0:
             self.skipTest("root can read it anyway")
-        os.chmod(os.path.join(self.staging, self.SUB), mode)
+        os.chmod(os.path.join(self.staging, folder), mode)
 
-    def make_readable(self):
-        os.chmod(os.path.join(self.staging, self.SUB), 0o755)
+    def make_readable(self, folder=SUB):
+        os.chmod(os.path.join(self.staging, folder), 0o755)
 
     def try_auto_commands(self):
         """As AutoQueue sends them for a finished download"""
@@ -1903,7 +1903,6 @@ class TestFailingActiveScan(_StagingHarness):
         self.assertEqual([], self.validate.requests)
         self.extract.extract.assert_not_called()
         self.remote_delete.assert_not_called()
-        self.assertTrue(os.path.isdir(os.path.join(self.staging, self.SUB)))
 
     def download(self, last_size):
         self.cycle()
@@ -1953,6 +1952,62 @@ class TestFailingActiveScan(_StagingHarness):
         self.assertEqual({self.F, self.G}, self.files(self.staging))
         self.assertEqual(set(), self.files(self.local))
         self.assertEqual(set(), self.persist.downloaded_file_names)
+
+    def test_unreadable_staging_folder_is_not_taken_for_empty(self):
+        """Top can't even be examined, and local_path has an older copy that is complete by size"""
+        for mode, last_size in itertools.product((0o600, 0o000), (SIZE // 2, SIZE)):
+            with self.subTest(mode=oct(mode), last_size=last_size):
+                self.setUp()
+                self.context.config.autoqueue.auto_delete_remote = True
+                for name in self.remote:
+                    self.write(name, root=self.local)
+                self.download(SIZE // 2)
+                self.write(self.F, last_size)
+                self.make_unreadable(mode, folder="")
+                self.cycle()
+                self.assert_nothing_happens(S.DOWNLOADING)
+                self.jobs = []
+                self.cycle()
+                self.assert_nothing_happens(S.DEFAULT)
+                self.make_readable(folder="")
+                self.cycle(4)
+                if last_size == SIZE:
+                    self.assert_all_moved()
+                    self.assertEqual(S.DOWNLOADED, self.state())
+                else:
+                    self.remote_delete.assert_not_called()
+                    self.assertEqual(S.DEFAULT, self.state())
+                    self.assertEqual({self.F, self.G}, self.files(self.staging))
+
+    def test_restart_with_an_unreadable_staging_folder_deletes_nothing_remotely(self):
+        self.context.config.autoqueue.auto_delete_remote = True
+        for name in self.remote:
+            self.write(name, root=self.local)
+        self.download(SIZE // 2)
+        self.make_unreadable(0o600, folder="")
+        self.start()
+        self.cycle()
+        self.assertFalse(self.pc.active_scan_received)
+        self.assert_nothing_happens(S.DOWNLOADED)  # local_path's copy
+        self.make_readable(folder="")
+        self.cycle(4)
+        self.remote_delete.assert_not_called()
+        self.assertEqual(S.DEFAULT, self.state())
+        self.assertEqual({self.F, self.G}, self.files(self.staging))
+
+    def test_download_complete_before_the_first_failure_is_reported_once(self):
+        self.download(SIZE)
+        self.jobs = []
+        with patch.object(self.pipeline, "spawn_move_process", return_value=False):
+            self.cycle()  # its scan is from before the job ended
+        self.make_unreadable()
+        self.cycle(2)
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.make_readable()
+        self.cycle(3)
+        self.assert_all_moved()
+        changes = [call.args for call in self.listener.file_updated.call_args_list]
+        self.assertEqual(1, sum(old.state != new.state == S.DOWNLOADED for old, new in changes))
 
     def test_download_that_finished_while_unreadable_moves_once_it_can_be_read(self):
         self.download(SIZE // 2)
@@ -2048,21 +2103,19 @@ class TestFailingActiveScan(_StagingHarness):
         self.assert_all_moved()
 
     def test_extracted_record_is_kept_until_staging_was_scanned(self):
-        """Top is only in staging and its remote copy is gone, so it looks deleted"""
-        self.remote.clear()
-        self.write(self.F)
-        self.write(self.G)
-        key = persist_key(PAIR, "Top")
+        """m is only in staging, so its row reads Deleted until that is scanned"""
+        self.remote = ["m"]
+        self.write("m")
+        key = persist_key(PAIR, "m")
         self.persist.downloaded_file_names.add(key)
         self.persist.extracted_file_names.add(key)
-        self.make_unreadable()
         self.start()
-        self.cycle(3)
+        self.cycle(3, staging_scan=ScannerResult(datetime.now(), [], failed=True, error_message="another root"))
+        self.assertEqual(S.DELETED, self.state("m"))
         self.assertEqual({key}, self.persist.extracted_file_names)
-        self.make_readable()
         self.cycle(3)
-        self.assertEqual(S.EXTRACTED, self.state())
-        self.assertEqual({self.F, self.G}, self.files(self.local))
+        self.assertEqual(S.EXTRACTED, self.state("m"))
+        self.assertEqual({"m"}, self.files(self.local))
 
     def test_warns_when_it_starts_and_when_it_works_again(self):
         self.download(SIZE // 2)

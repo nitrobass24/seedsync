@@ -1,6 +1,7 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import errno
+import itertools
 import logging
 import os
 import sys
@@ -187,6 +188,36 @@ class TestUnreadableFolder(unittest.TestCase):
 
         with patch("system.scanner.os.scandir", stale):
             self.assert_scan_fails("Stale file handle")
+
+    def test_missing_root_fails_the_scan_only_if_it_may_be_there(self):
+        real = os.stat
+        cases = {
+            True: (errno.EACCES, errno.EPERM, errno.EIO, errno.ESTALE),
+            False: (errno.EINVAL, errno.EILSEQ, errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG),
+        }
+        scanner = ActiveScanner(self.root, ".lftp", ["Good", "Movie"])
+        self.addCleanup(scanner.close)
+        for fails, codes in cases.items():
+            for code, name in itertools.product(codes, ("Movie", "Movie.lftp")):
+                with self.subTest(code=errno.errorcode[code], name=name):
+
+                    def stat(path, *args, code=code, name=name, **kwargs):
+                        if path == os.path.join(self.root, name):
+                            raise OSError(code, os.strerror(code), path)
+                        return real(path, *args, **kwargs)
+
+                    with patch("os.stat", stat), patch("os.path.exists", lambda path: not path.endswith("Movie")):
+                        if fails:
+                            with self.assertRaisesRegex(ScannerError, "'Movie'") as ctx:
+                                scanner.scan()
+                            self.assertTrue(ctx.exception.recoverable)
+                        else:
+                            self.assertEqual(["Good"], [file.name for file in scanner.scan()])
+
+    def test_name_no_file_can_have_is_missing(self):
+        scanner = ActiveScanner(self.root, ".lftp", ["a\0b", "Good"])
+        self.addCleanup(scanner.close)
+        self.assertEqual(["Good"], [file.name for file in scanner.scan()])
 
     @timeout_decorator.timeout(10)
     def test_links_back_to_their_own_folder_fail_the_scan_at_once(self):
