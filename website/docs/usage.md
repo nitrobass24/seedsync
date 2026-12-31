@@ -49,6 +49,8 @@ The Dashboard lists files and folders on the remote server and the local machine
 - **Delete Remote** — remove the item from the seedbox.
 - **Multi-select** files using checkboxes, then apply bulk actions (queue, stop, delete).
 
+Right after an item is queued, Queue, Extract, Delete and Cleanup of it, or of something inside or above it, are refused with a "was just queued" message until lftp has reported the transfer. That normally takes about a second, longer while lftp is not responding.
+
 ### Cleanup Local vs Delete Local
 
 | | Delete Local | Cleanup Local |

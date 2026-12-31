@@ -783,6 +783,65 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             self._command(Action.DELETE_REMOTE, "Show").on_success.assert_called_once_with()
         delete_process.return_value.start.assert_called_once_with()
 
+    def _queue_then_fail_status(self, failure, queued="Show"):
+        """A Queue of `queued` is accepted, and the lftp status after it fails"""
+        self._build(auto_validate=False)
+        self._cycle(remote=[_folder(ep1=10, ep2=20)], local=[_folder(ep1=10, stray=5)])
+        self._command(Action.QUEUE, queued).on_success.assert_called_once_with()
+        self.pc.lftp.status.side_effect = failure
+        self.assertEqual(S.DEFAULT, self._cycle()[0])
+
+    def _assert_refused(self, action, filename, reason):
+        with (
+            patch("controller.command_pipeline.DeleteLocalProcess") as delete_local,
+            patch("controller.command_pipeline.DeleteRemoteProcess") as delete_remote,
+            patch("controller.command_pipeline.CleanupLocalProcess") as cleanup,
+        ):
+            self._command(action, filename).on_failure.assert_called_once_with(reason)
+        for process in (delete_local, delete_remote, cleanup):
+            process.assert_not_called()
+        self.extract.extract.assert_not_called()
+        self.pc.lftp.queue.assert_called_once()  # the first one
+
+    def test_commands_are_refused_while_a_queued_job_is_unconfirmed(self):
+        """The job runs, but the model can't show it until lftp answers (#905)"""
+        actions = (Action.QUEUE, Action.EXTRACT, Action.DELETE_LOCAL, Action.DELETE_REMOTE, Action.CLEANUP_LOCAL)
+        for action in actions:
+            for failure in (LftpError("timed out"), lambda: None):
+                for queued in ("Show", "Show/ep2"):
+                    with self.subTest(action=action, failure=failure, queued=queued):
+                        self._queue_then_fail_status(failure, queued)
+                        reason = f"'{queued}' was just queued, which overlaps 'Show'"
+                        self._assert_refused(action, "Show", reason)
+                        self._cycle()  # fails again
+                        self._assert_refused(action, "Show", reason)
+
+    def test_refusal_ends_with_the_next_lftp_status(self):
+        self._queue_then_fail_status(lambda: None)
+        self.pc.lftp.status.side_effect = None
+        self.assertEqual(S.DOWNLOADING, self._cycle(job=LftpJobStatus.State.RUNNING)[0])
+        self._assert_refused(
+            Action.DELETE_REMOTE, "Show", f"Remote file 'Show' cannot be deleted in state {S.DOWNLOADING!s}"
+        )
+
+        self._queue_then_fail_status(lambda: None)
+        self.pc.lftp.status.side_effect = None
+        self._cycle()  # the job is gone already
+        with patch("controller.command_pipeline.DeleteRemoteProcess"):
+            self._command(Action.DELETE_REMOTE, "Show").on_success.assert_called_once_with()
+
+    def test_unconfirmed_job_does_not_refuse_other_items_or_pairs(self):
+        self.addCleanup(patch.stopall)
+        patch("controller.command_pipeline.DeleteRemoteProcess").start()
+        self._queue_then_fail_status(lambda: None, "Show/ep2")
+        self.other_pc.lftp.status.side_effect = lambda: None
+        self.other_pc.remote_scan_process.pop_latest_result.return_value = ScannerResult(
+            timestamp=datetime.now(), files=[_folder(ep2=20)]
+        )
+        self._cycle()
+        self._command(Action.DELETE_REMOTE, "Show/ep1").on_success.assert_called_once_with()
+        self._command(Action.DELETE_REMOTE, "Show/ep2", "other").on_success.assert_called_once_with()
+
     def test_lost_check_holds_the_delete_while_the_lftp_status_is_unknown(self):
         """The validate worker died, but its files aren't released before lftp answers"""
         self._build(auto_validate=False)
