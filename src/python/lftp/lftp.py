@@ -167,10 +167,18 @@ class Lftp:
         self.logger.warning("Restarting lftp process")
         if self.__process is not None and self.__process.isalive():
             self.__process.close(force=True)
-        self.__spawn_process()
-        # Replay cached settings
-        for setting, value in self.__settings_cache.items():
-            self.__run_command(f"set {setting} {value}")  # type: ignore[arg-type]
+        try:
+            self.__spawn_process()
+            # Replay cached settings
+            for setting, value in self.__settings_cache.items():
+                self.__run_command(f"set {setting} {value}")  # type: ignore[arg-type]
+        except Exception:
+            # Callers go on after this: a live process without its settings would take
+            # the next command, on FTPS without forced TLS. With none, that restarts again.
+            process, self.__process = self.__process, None
+            if process is not None:
+                process.close(force=True)
+            raise
         self.__consecutive_timeouts = 0
 
     def __setup(self):

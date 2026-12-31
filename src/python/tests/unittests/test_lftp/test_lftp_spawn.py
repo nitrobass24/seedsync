@@ -465,6 +465,34 @@ class TestLftpFailureIsAnLftpError(unittest.TestCase):
         self.assertEqual(3, len(self.spawned))
         self.assertIn('set cmd:at-exit "kill all"', self.spawned[-1].sendlines)
 
+    @timeout_decorator.timeout(5)
+    def test_half_started_ftps_process_is_never_used(self):
+        """The replacement stays alive but hangs before its first prompt, so TLS
+        was never forced on it. The app goes on after both of these."""
+        for name, attempts in (("settings change", 1), ("timeouts", lftp_mod.MAX_CONSECUTIVE_TIMEOUTS)):
+            with self.subTest(name):
+                self.spawned.clear()
+                self.on_spawn = lambda new: None
+                lftp, fake = self._make(protocol="ftps")
+                if name == "timeouts":
+                    fake.expect = self._raise_timeout
+                else:
+                    fake.close()
+                self.on_spawn = lambda new: setattr(new, "expect", self._raise_timeout)
+                for _ in range(attempts - 1):
+                    lftp.rate_limit = "1M"
+                with self.assertRaises(LftpError):
+                    lftp.rate_limit = "1M"
+
+                self.on_spawn = lambda new: None
+                lftp.queue("a.mkv", False)
+                self.assertEqual(3, len(self.spawned))
+                _, half_started, restarted = self.spawned
+                self.assertEqual([], half_started.sendlines)
+                self.assertTrue(half_started.closed)
+                self.assertIn("set ftp:ssl-force true", restarted.sendlines)
+                self.assertTrue(restarted.sendlines[-1].startswith("queue "))
+
     def _raise_timeout(self, *_args, **_kwargs):
         raise self.TIMEOUT
 
