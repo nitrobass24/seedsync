@@ -10,7 +10,7 @@
         {{ 'autoqueue.restrict' | transloco }}
       } @else {
         {{ 'autoqueue.disabled' | transloco }} <br />
-        {{ 'autoqueue.enableHint' | transloco }}
+        {{ (overriddenByPairs ? 'settings.overriddenByPairs' : 'autoqueue.enableHint') | transloco }}
       }
     </span>
   }

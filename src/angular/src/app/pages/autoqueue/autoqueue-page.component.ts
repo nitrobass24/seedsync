@@ -1,13 +1,16 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, OnInit, inject } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { AsyncPipe } from '@angular/common';
 import { TranslocoPipe } from '@jsverse/transloco';
+import { combineLatest } from 'rxjs';
 
 import { AutoQueueService } from '../../services/autoqueue/autoqueue.service';
 import { AutoQueuePattern } from '../../models/autoqueue-pattern';
 import { NotificationService } from '../../services/utils/notification.service';
 import { ConnectedService } from '../../services/utils/connected.service';
 import { ConfigService } from '../../services/settings/config.service';
+import { PathPairsService } from '../../services/settings/path-pairs.service';
 import { createNotification, NotificationLevel } from '../../models/notification';
 import { ClickStopPropagationDirective } from '../../common/click-stop-propagation.directive';
 
@@ -24,13 +27,16 @@ export class AutoQueuePageComponent implements OnInit {
   private readonly autoqueueService = inject(AutoQueueService);
   private readonly notifService = inject(NotificationService);
   private readonly configService = inject(ConfigService);
+  private readonly pathPairsService = inject(PathPairsService);
   private readonly connectedService = inject(ConnectedService);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly patterns$ = this.autoqueueService.patterns$;
 
   newPattern = '';
   connected = false;
   enabled = false;
+  overriddenByPairs = false;
   patternsOnly = false;
 
   ngOnInit(): void {
@@ -43,10 +49,17 @@ export class AutoQueuePageComponent implements OnInit {
       },
     });
 
-    this.configService.config$.subscribe({
-      next: (config) => {
+    combineLatest([this.configService.config$, this.pathPairsService.pairs$]).pipe(
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
+      next: ([config, pairs]) => {
+        // Same rule as the backend (auto_queue.py): enabled pairs override the global setting.
+        const enabledPairs = pairs.filter((p) => p.enabled);
+        this.overriddenByPairs = enabledPairs.length > 0;
         if (config != null) {
-          this.enabled = !!config.autoqueue.enabled;
+          this.enabled = this.overriddenByPairs
+            ? enabledPairs.some((p) => p.auto_queue)
+            : !!config.autoqueue.enabled;
           this.patternsOnly = !!config.autoqueue.patterns_only;
         } else {
           this.enabled = false;
