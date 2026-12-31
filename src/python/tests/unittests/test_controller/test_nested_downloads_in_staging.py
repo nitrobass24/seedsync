@@ -1363,30 +1363,52 @@ class TestNestedDownloadWhoseRemoteIsGone(_StagingHarness):
         self.assertEqual(1, turned.count(S.DOWNLOADED))
         self.assertEqual(SIZE // 2, self.row(self.F).local_size)
 
-    def test_it_stays_listed_when_its_downloaded_root_leaves_local_path(self):
-        """Such as one Sonarr imported"""
+    def remove_local_root(self):
+        """Such as an import by Sonarr"""
+        os.remove(os.path.join(self.local, self.G))
+        os.rmdir(os.path.join(self.local, "Top"))
+
+    def test_it_is_hidden_until_a_restart_when_its_downloaded_root_leaves_local_path(self):
+        """Known limit: the root may also have just moved, with no local scan showing it yet"""
         self.staged_with_remote_gone(remote=[self.G])
         self.queue("Top")
         self.write(self.G)
         self.jobs = []
         self.cycle(3)
         self.assertEqual({self.G}, self.files(self.local))
-        self.assertIn(persist_key(PAIR, "Top"), self.persist.downloaded_file_names)
         self.remote = []
         self.cycle(2)
-        os.remove(os.path.join(self.local, self.G))
-        os.rmdir(os.path.join(self.local, "Top"))
+        self.remove_local_root()
         self.cycle(3)
-        for restarted in (False, True):
-            if restarted:
-                self.start()
-                self.cycle(3)
-            self.assertEqual(S.DEFAULT, self.state())
-            self.assertEqual(SIZE // 2, self.row(self.F).local_size)
-            self.assertEqual({self.F}, self.files(self.staging))
+        self.assertRaises(ModelError, self.state)
+        self.start()
+        self.cycle(3)
         self.assertEqual(set(), self.persist.downloaded_file_names)
+        self.assertEqual((S.DEFAULT, SIZE // 2), (self.state(), self.row(self.F).local_size))
         self.command(Action.DELETE_LOCAL, self.F)
         self.assertEqual(set(), self.files(self.staging))
+
+    def test_it_does_not_keep_the_record_of_a_root_that_is_gone(self):
+        """With the record, a partial of the root left in staging would read Downloaded and be moved"""
+        h = "Top/h"
+        self.staged_with_remote_gone(local=[self.G], remote=[self.G, h])
+        self.persist.downloaded_file_names.add(persist_key(PAIR, "Top"))
+        self.start()
+        self.cycle(2)
+        self.assertEqual(S.DEFAULT, self.state())
+        self.remove_local_root()
+        self.cycle(2)
+        # Its job ends before lftp's status is read, so the root never shows as Downloading
+        self.command(Action.QUEUE, "Top")
+        self.write(h, SIZE // 2)
+        self.cycle()
+        self.remote = []
+        self.cycle(3)
+        self.assertEqual(set(), self.persist.downloaded_file_names)
+        self.start()
+        self.cycle(3)
+        self.assertEqual(S.DEFAULT, self.state())
+        self.assertEqual(({self.F, h}, set()), (self.files(self.staging), self.files(self.local)))
 
     def test_archive_without_a_remote_copy_is_left_out_of_extraction(self):
         """It can be partial: extracting it would fail the root, and keep its remote copy"""

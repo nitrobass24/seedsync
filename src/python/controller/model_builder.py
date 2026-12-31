@@ -47,8 +47,6 @@ class ModelBuilder:
         self.__active_files: dict[str, SystemFile] = {}
         self.__staged_nested_files: dict[str, SystemFile] = {}
         self.__staged_only_paths: set[str] = set()
-        # Roots recorded as downloaded that a local listing had and a later one didn't
-        self.__left_local_path: set[str] = set()
         self.__remote_files: dict[str, SystemFile] = {}
         # False until the first remote listing: until then a missing remote
         # size means "not scanned yet", not "deleted remotely". The builder's
@@ -114,8 +112,6 @@ class ModelBuilder:
     def set_local_files(self, local_files: list[SystemFile]):
         prev_local_files = self.__local_files
         self.__local_files = {file.name: file for file in local_files}
-        self.__left_local_path |= prev_local_files.keys() & self.__downloaded_files
-        self.__left_local_path -= self.__local_files.keys()
         # Invalidate the cache
         if self.__local_files != prev_local_files:
             self.__cached_model = None
@@ -138,7 +134,6 @@ class ModelBuilder:
     def set_downloaded_files(self, downloaded_files: set[str]):
         prev_downloaded_files = self.__downloaded_files
         self.__downloaded_files = downloaded_files
-        self.__left_local_path &= downloaded_files  # queuing it again drops the record
         # Invalidate the cache
         if self.__downloaded_files != prev_downloaded_files:
             self.__cached_model = None
@@ -202,7 +197,6 @@ class ModelBuilder:
         self.__active_files.clear()
         self.__staged_nested_files.clear()
         self.__staged_only_paths.clear()
-        self.__left_local_path.clear()
         self.__remote_files.clear()
         self.__remote_listing_received = False
         self.__lftp_statuses.clear()
@@ -247,16 +241,14 @@ class ModelBuilder:
         nested_statuses = {n: s for n, s in self.__lftp_statuses.items() if is_nested_name(n)}
 
         # Roots that only staging has, to hold nested downloads. Not before the remote
-        # listing, nor for a root recorded as downloaded that may have just moved: once a
-        # local scan shows it, its row would turn Downloaded and be reported again.
-        # After a restart ModelUpdater drops the record of a root that is gone.
+        # listing, nor for a root recorded as downloaded. That may have just moved: once a
+        # local scan shows it, its row would turn Downloaded and be reported again. And if
+        # it is gone, ModelUpdater only drops the record while the root has no row.
         self.__staged_only_paths = set()
-        nested_only_roots: dict[str, SystemFile] = {}
         if self.__remote_listing_received:
             known = effective_local.keys() | self.__remote_files.keys() | top_level_statuses.keys()
-            known |= self.__downloaded_files - self.__left_local_path
-            nested_only_roots = {n: f for n, f in self._staged_nested_in("").items() if n not in known}
-        effective_local.update(nested_only_roots)
+            known |= self.__downloaded_files
+            effective_local.update({n: f for n, f in self._staged_nested_in("").items() if n not in known})
 
         all_file_names: set[str] = set[str]().union(
             effective_local.keys(), self.__remote_files.keys(), top_level_statuses.keys()
@@ -310,9 +302,7 @@ class ModelBuilder:
                 self._finalize_nested_dir(nested_dir)
 
             self._estimate_eta(model_file, name, status)
-            # What the record says was downloaded isn't what is in staging: as Downloaded,
-            # it would be moved
-            incomplete_children = self._check_root_downloaded(model_file) or name in nested_only_roots
+            incomplete_children = self._check_root_downloaded(model_file)
             self._determine_state(model_file, incomplete_children)
 
             model.add_file(model_file)
