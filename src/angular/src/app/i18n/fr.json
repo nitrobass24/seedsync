@@ -444,7 +444,7 @@
     "remoteScanWaiting": "En attente de réponse du serveur distant...",
     "remoteServerError": "Connexion au serveur distant perdue. Nouvelle tentative automatique.",
     "remoteServerErrorDetails": "Connexion au serveur distant perdue. Nouvelle tentative automatique. <br />{{error}}",
-    "localScanError": "Un dossier local est introuvable ou illisible. Ses téléchargements sont en attente jusqu'à son retour. Consultez les journaux pour connaître son chemin.",
+    "localScanError": "Un dossier local est introuvable ou illisible. Ses téléchargements sont en attente jusqu'à ce qu'il existe et soit lisible. Consultez les journaux pour connaître son chemin.",
     "noEnabledPairs": "Toutes les paires de dossiers sont désactivées. Activez-en une dans les réglages pour lancer la synchronisation."
   },
   "format": {
