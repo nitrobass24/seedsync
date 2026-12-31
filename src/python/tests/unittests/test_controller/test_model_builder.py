@@ -2314,6 +2314,37 @@ class TestModelBuilderNestedNavigation(unittest.TestCase):
         self.assertEqual(300, sub.local_size)
         self.assertEqual(300, leaf.local_size)
 
+    def _build_with_staged(self, *staged, local=(), remote=()):
+        self.model_builder.set_local_files(list(local))
+        self.model_builder.set_remote_files(list(remote))
+        self.model_builder.set_active_files(list(staged))
+        return self.model_builder.build_model()
+
+    def test_folders_that_only_hold_staged_nested_files_are_sized_by_them(self):
+        s_dir = SystemFile("Top/Dir", 30, True)
+        s_dir.add_child(SystemFile("x", 30, False))
+        model = self._build_with_staged(
+            SystemFile("Top/Sub/a", 400, False), SystemFile("Top/Sub/b", 5, False), s_dir, SystemFile("Top/Dir/x", 30)
+        )
+        self.assertEqual({"Top"}, model.get_file_names())
+        top = model.get_file("Top")
+        self.assertEqual((ModelFile.State.DEFAULT, 435, None), (top.state, top.local_size, top.remote_size))
+        folders = {c.name: (c.local_size, {f.name: f.local_size for f in c.get_children()}) for c in top.get_children()}
+        self.assertEqual({"Sub": (405, {"a": 400, "b": 5}), "Dir": (30, {"x": 30})}, folders)
+
+    def test_staged_nested_file_is_left_out_where_its_folder_is_now_a_file(self):
+        """Such as a folder the remote replaced with a file of that name"""
+        staged = SystemFile("Top/Sub/f", 5, False)
+        top = SystemFile("Top", 10, True)
+        top.add_child(SystemFile("Sub", 10, False))
+        for side in ("local", "remote"):
+            for tree in (SystemFile("Top", 10, False), top):
+                with self.subTest(side=side, tree=tree):
+                    model = self._build_with_staged(staged, **{side: [tree]})
+                    file = model.get_file("Top")
+                    self.assertEqual(tree.is_dir, file.is_dir)
+                    self.assertEqual([[]] * len(tree.children), [c.get_children() for c in file.get_children()])
+
     def test_nested_status_never_creates_a_phantom_top_level_entry(self):
         """A '/'-containing status name is always routed to its nested child,
         even with nested navigation off (e.g. a nested job still running

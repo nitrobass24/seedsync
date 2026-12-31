@@ -1382,4 +1382,6 @@ class CommandPipeline:
             pair_id=pc.pair_id,
             local_path_fallback=local_path_fallback,
             out_dir_path_fallback=out_dir_path_fallback,
+            # Perhaps partial, with no remote copy to finish it from: it would fail the rest
+            skip_paths=pc.model_builder.staged_only_paths(),
         )
