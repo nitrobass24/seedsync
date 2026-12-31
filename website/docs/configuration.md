@@ -303,4 +303,13 @@ Webhook requests are `POST` with `Content-Type: application/json`:
 
 ## Advanced config file
 
-SeedSync reads settings from `/config/settings.cfg`. You can edit it directly if needed, but the UI is preferred for most setups.
+SeedSync reads settings from `/config/settings.cfg`. You can edit it directly if needed, but the UI is preferred for most setups. Stop the container before editing: SeedSync writes its settings back to this file while running and when it exits.
+
+### Damaged files
+
+SeedSync does not replace a saved file it can't read, for example one that isn't valid JSON or UTF-8, or a `settings.cfg` where a setting or section appears twice.
+
+- **`settings.cfg`**: SeedSync does not start. The container log names the file and the problem.
+- **`path_pairs.json`, `integrations.json`, `controller.persist` or `autoqueue.persist`**: the web UI starts, but syncing stays stopped and nothing is saved. A banner names the file and the problem.
+
+Repair the file, or restore a copy from `/config/backups`, then restart SeedSync. Removing the file also works, but SeedSync then starts without what was in it. Without `controller.persist` it no longer knows what it has downloaded, so it can queue files again, or delete remote copies if auto-delete is on. Without `settings.cfg` the web UI has no API key.

@@ -56,14 +56,24 @@ class Persist(Serializable):
     to_str() functionality
     """
 
+    # Set when a saved file is damaged: nothing is written until the user has fixed it
+    read_only = False
+
     @classmethod
     def from_file(cls: type[T_Persist], file_path: str) -> T_Persist:
         if not os.path.isfile(file_path):
             raise AppError(Localization.Error.MISSING_FILE.format(file_path))
-        with open(file_path) as f:
-            return cls.from_str(f.read())
+        try:
+            with open(file_path) as f:
+                content = f.read()
+        except UnicodeDecodeError as e:
+            # from None: the original error quotes the bad byte, which may be part of a password
+            raise PersistError(f"not valid {e.encoding}: bad byte at position {e.start}") from None
+        return cls.from_str(content)
 
     def to_file(self, file_path: str):
+        if self.read_only:
+            raise OSError(f"Not saving {file_path}: a saved file is damaged")
         dir_name = os.path.dirname(file_path) or "."
 
         # Backup existing file before overwriting (best-effort; never abort the save)

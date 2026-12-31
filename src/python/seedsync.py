@@ -1,12 +1,12 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import argparse
+import json
 import logging
 import multiprocessing
 import os
 import platform
 import re
-import shutil
 import signal
 import sys
 import time
@@ -28,6 +28,7 @@ from common import (
     ConfigError,
     Constants,
     Context,
+    DamagedFile,
     IntegrationsConfig,
     Localization,
     PathPairsConfig,
@@ -90,11 +91,13 @@ class Seedsync:
                 # the legacy [Integrations] section has been migrated, otherwise
                 # the rewrite drops the section before we can read it.
                 backfill_pending = Seedsync._backfill_config_defaults(config)
-            except (ConfigError, PersistError) as e:
-                reason = self._describe_config_error(e)
-                logging.warning(f"Failed to load config ({reason}), backing up and using defaults")
-                Seedsync.__backup_file(self.config_path)
-                create_default_config = True
+            except Exception as e:
+                # Without the settings the web UI would come up with no API key, so don't start.
+                # SystemExit prints only this message; from None keeps file content out of it.
+                raise SystemExit(
+                    f"ERROR: {self.config_path} is damaged: {self._describe_load_error(e)}. "
+                    "SeedSync did not start and did not change the file. Repair or remove it, then start again."
+                ) from None
         else:
             create_default_config = True
 
@@ -137,22 +140,43 @@ class Seedsync:
         # Create status
         status = Status()
 
-        # Load or migrate path pairs config
+        # Load every saved file before the migrations below write any
         self.path_pairs_path = os.path.join(args.config_dir, Seedsync.__FILE_PATH_PAIRS)
-        path_pairs_config = self._load_path_pairs_config(self.path_pairs_path, config)
-
-        # Load or migrate integrations config (Sonarr/Radarr instances).
-        # Reads the legacy [Integrations] section from settings.cfg before any
-        # backfill rewrite drops it.
         self.integrations_path = os.path.join(args.config_dir, Seedsync.__FILE_INTEGRATIONS)
-        integrations_config = self._load_integrations_config(
-            self.integrations_path, self.path_pairs_path, self.config_path, path_pairs_config
-        )
+        self.controller_persist_path = os.path.join(args.config_dir, Seedsync.__FILE_CONTROLLER_PERSIST)
+        self.auto_queue_persist_path = os.path.join(args.config_dir, Seedsync.__FILE_AUTO_QUEUE_PERSIST)
+        damaged: list[DamagedFile] = []
+        path_pairs_config = self._load_persist(PathPairsConfig, self.path_pairs_path, damaged)
+        integrations_config = self._load_persist(IntegrationsConfig, self.integrations_path, damaged)
+        self.controller_persist = self._load_persist(ControllerPersist, self.controller_persist_path, damaged)
+        self.auto_queue_persist = self._load_persist(AutoQueuePersist, self.auto_queue_persist_path, damaged)
 
-        # Now safe to rewrite settings.cfg with backfilled defaults; this drops
-        # the legacy [Integrations] section, which has already been migrated.
-        if backfill_pending:
-            config.to_file(self.config_path)
+        if damaged:
+            # run() keeps the controller stopped. Write nothing, neither from here nor from the
+            # web UI, so that the user can repair the file and restart.
+            status.server.damaged_files = tuple(damaged)
+            for persist in (
+                config,
+                path_pairs_config,
+                integrations_config,
+                self.controller_persist,
+                self.auto_queue_persist,
+            ):
+                persist.read_only = True
+        else:
+            path_pairs_config = self._load_path_pairs_config(self.path_pairs_path, config)
+
+            # Load or migrate integrations config (Sonarr/Radarr instances).
+            # Reads the legacy [Integrations] section from settings.cfg before any
+            # backfill rewrite drops it.
+            integrations_config = self._load_integrations_config(
+                self.integrations_path, self.path_pairs_path, self.config_path, path_pairs_config
+            )
+
+            # Now safe to rewrite settings.cfg with backfilled defaults; this drops
+            # the legacy [Integrations] section, which has already been migrated.
+            if backfill_pending:
+                config.to_file(self.config_path)
 
         # Create context
         self.context = Context(
@@ -175,25 +199,35 @@ class Seedsync:
         # Print context to log
         self.context.print_to_log()
 
-        # Load the persists
-        self.controller_persist_path = os.path.join(args.config_dir, Seedsync.__FILE_CONTROLLER_PERSIST)
-        self.controller_persist = self._load_persist(ControllerPersist, self.controller_persist_path)
-
-        self.auto_queue_persist_path = os.path.join(args.config_dir, Seedsync.__FILE_AUTO_QUEUE_PERSIST)
-        self.auto_queue_persist = self._load_persist(AutoQueuePersist, self.auto_queue_persist_path)
-
         # Set persist paths on context (these are determined after context creation)
         self.context.controller_persist_path = self.controller_persist_path
         self.context.auto_queue_persist_path = self.auto_queue_persist_path
 
     @staticmethod
-    def _describe_config_error(e: ConfigError | PersistError) -> str:
-        """Describe a settings.cfg load error without quoting the file, which holds the password."""
+    def _describe_load_error(e: Exception) -> str:
+        """Describe why a saved file can't be loaded without quoting it: it can hold passwords and keys."""
+        if isinstance(e, OSError):
+            return e.strerror or type(e).__name__
+        if not isinstance(e, ConfigError | PersistError):
+            return type(e).__name__
         cause = e.__cause__
-        if isinstance(cause, configparser.MissingSectionHeaderError):
+        if isinstance(
+            cause,
+            # A password line with no separator can end up in the option name, so give only the line
+            configparser.MissingSectionHeaderError
+            | configparser.DuplicateSectionError
+            | configparser.DuplicateOptionError,
+        ):
             return f"{type(cause).__name__} at line {cause.lineno}"
         if isinstance(cause, configparser.ParsingError):
             return f"{type(cause).__name__} at line {', '.join(str(lineno) for lineno, _ in cause.errors)}"
+        if isinstance(cause, json.JSONDecodeError):
+            return f"invalid JSON at line {cause.lineno} column {cause.colno}"
+        if isinstance(cause, KeyError):
+            return f"{cause} is missing"
+        if isinstance(cause, ValueError):
+            # e.g. "name 'X' already exists"
+            return "an entry has a duplicate or invalid value"
         # ConfigError puts the bad value in "(...)"; an indented next line is part of that value
         return re.sub(r" \(.*\)", "", str(e), flags=re.DOTALL)
 
@@ -231,17 +265,7 @@ class Seedsync:
         )
         webapp_job = WebAppJob(context=self.context.create_child_context(WebAppJob.__name__), web_app=web_app)
 
-        do_start_controller = True
-
-        # Initial checks to see if we should bother starting the controller
-        if Seedsync._detect_incomplete_config(self.context.config):
-            if not self.context.args.exit:
-                do_start_controller = False
-                self.context.logger.error("Config is incomplete")
-                self.context.status.server.up = False
-                self.context.status.server.error_msg = Localization.Error.SETTINGS_INCOMPLETE
-            else:
-                raise AppError("Config is incomplete")
+        do_start_controller = self._can_start_controller()
 
         # Start child threads here
         if do_start_controller:
@@ -310,6 +334,24 @@ class Seedsync:
             #       by outer code
             raise
 
+    def _can_start_controller(self) -> bool:
+        """Initial checks to see if we should bother starting the controller"""
+        damaged_files = self.context.status.server.damaged_files
+        if damaged_files:
+            problems = "; ".join(f"{file.name}: {file.problem}" for file in damaged_files)
+            log_msg = error_msg = Localization.Error.DAMAGED_FILES.format(problems)
+        elif Seedsync._detect_incomplete_config(self.context.config):
+            log_msg = "Config is incomplete"
+            error_msg = Localization.Error.SETTINGS_INCOMPLETE
+        else:
+            return True
+        if self.context.args.exit:
+            raise AppError(log_msg)
+        self.context.logger.error(log_msg)
+        self.context.status.server.up = False
+        self.context.status.server.error_msg = error_msg
+        return False
+
     def _handle_controller_failure(self, controller_job: ControllerJob, e: Exception) -> None:
         """Handle an exception propagated from controller_job.
 
@@ -341,6 +383,8 @@ class Seedsync:
         controller_job.join()
 
     def persist(self):
+        if self.context.status.server.damaged_files:
+            return
         # Save the persists
         self.context.logger.debug("Persisting states to file")
         self.controller_persist.to_file(self.controller_persist_path)
@@ -575,13 +619,7 @@ class Seedsync:
         attached IDs cleanly.
         """
         if os.path.isfile(integrations_path):
-            try:
-                return IntegrationsConfig.from_file(integrations_path)
-            except PersistError:
-                if Seedsync.logger:
-                    Seedsync.logger.exception("Failed to load integrations.json")
-                Seedsync.__backup_file(integrations_path)
-                return IntegrationsConfig()
+            return IntegrationsConfig.from_file(integrations_path)
 
         ic = Seedsync.__migrate_legacy_integrations(config_path)
         if ic is None:
@@ -646,12 +684,7 @@ class Seedsync:
     @staticmethod
     def _load_path_pairs_config(file_path: str, config: Config) -> PathPairsConfig:
         if os.path.isfile(file_path):
-            try:
-                return PathPairsConfig.from_file(file_path)
-            except PersistError:
-                if Seedsync.logger:
-                    Seedsync.logger.exception("Failed to load path_pairs.json")
-                Seedsync.__backup_file(file_path)
+            return PathPairsConfig.from_file(file_path)
         # Migrate from legacy single remote_path/local_path
         dummy = Seedsync.__CONFIG_DUMMY_VALUE
         remote_path = config.lftp.remote_path if config.lftp.remote_path != dummy else ""
@@ -674,44 +707,19 @@ class Seedsync:
         return False
 
     @staticmethod
-    def _load_persist(persist_cls: type[T_Persist], file_path: str) -> T_Persist:
+    def _load_persist(persist_cls: type[T_Persist], file_path: str, damaged: list[DamagedFile]) -> T_Persist:
         """
-        Loads a persist from file.
-        Backs up existing persist if it's corrupted. Returns a new blank
-        persist in its place.
-        :param persist_cls:
-        :param file_path:
-        :return:
+        Loads a persist from file. A missing file gives a new blank persist.
+        So does a damaged one, which is also added to damaged and left as it is.
         """
         if os.path.isfile(file_path):
             try:
                 return persist_cls.from_file(file_path)
-            except PersistError:
-                if Seedsync.logger:
-                    Seedsync.logger.exception("Caught exception")
-
-                # backup file
-                Seedsync.__backup_file(file_path)
-
-                # noinspection PyCallingNonCallable
-                return persist_cls()
-        else:
-            # noinspection PyCallingNonCallable
-            return persist_cls()
-
-    @staticmethod
-    def __backup_file(file_path: str):
-        file_name = os.path.basename(file_path)
-        file_dir = os.path.dirname(file_path)
-        i = 1
-        while True:
-            backup_path = os.path.join(file_dir, f"{file_name}.{i}.bak")
-            if not os.path.exists(backup_path):
-                break
-            i += 1
-        if Seedsync.logger:
-            Seedsync.logger.info(f"Backing up {file_path} to {backup_path}")
-        shutil.copy(file_path, backup_path)
+            except Exception as e:
+                # Any failure, or the blank persist would be acted on and saved over the file
+                damaged.append(DamagedFile(os.path.basename(file_path), Seedsync._describe_load_error(e)))
+        # noinspection PyCallingNonCallable
+        return persist_cls()
 
 
 if __name__ == "__main__":
