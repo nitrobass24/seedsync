@@ -1612,7 +1612,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         command = Command(Command.Action.EXTRACT, "Top", pair_id="pair-1")
         calls, notify = self._make_notify()
 
-        result = pipeline._handle_extract(command, top, pc, notify)
+        result = pipeline._handle_extract(command, top, pc, [], notify)
 
         self.assertFalse(result)
         self.assertEqual(1, len(calls))
