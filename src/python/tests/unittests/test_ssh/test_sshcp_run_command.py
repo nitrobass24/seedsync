@@ -1,10 +1,14 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import logging
+import os
+import shlex
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
 import pexpect
+import timeout_decorator
 
 from ssh import Sshcp, SshcpError
 
@@ -106,3 +110,106 @@ class TestSshcpRunCommand(unittest.TestCase):
         command, _ = self._run(password=None)
         self.assertIn("PasswordAuthentication=no", command)
         self.assertNotIn("PubkeyAuthentication=no", command)
+
+
+# noinspection SpellCheckingInspection
+class TestSshcpOutputMatching(unittest.TestCase):
+    """Runs Sshcp on a real terminal against a stand-in ssh/scp that replays what
+    Alpine's OpenSSH 10.2 prints, prompts included (they start with a carriage return).
+    """
+
+    PROMPT = "\ruser@host's password: "
+    PROMPT_KBD = "\r(user@host) LDAP password: "
+
+    def _sshcp(self, password: str | None, prompts: tuple[str, ...] = (), output: str = "", status: int = 0) -> Sshcp:
+        """An Sshcp whose ssh asks each prompt in turn, then prints output and exits with status."""
+        bin_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(bin_dir.cleanup)
+        lines = ["#!/bin/sh", "stty -echo"]
+        for prompt in prompts:
+            lines.append(f"printf %s {shlex.quote(prompt)}; read -r _; echo")
+        lines += [f"printf %s {shlex.quote(output)}", f"exit {status}"]
+        for name in ("ssh", "scp"):
+            path = os.path.join(bin_dir.name, name)
+            with open(path, "w", newline="") as f:
+                f.write("\n".join(lines))
+            os.chmod(path, 0o700)
+        env = patch.dict(os.environ, {"PATH": f"{bin_dir.name}:{os.environ['PATH']}"})
+        env.start()
+        self.addCleanup(env.stop)
+        return Sshcp(host="host", port=22, user="user", password=password)
+
+    def _assert_fails(self, expected: str, sshcp: Sshcp):
+        for run in (lambda: sshcp.shell("scan"), lambda: sshcp.copy("a", "b")):
+            with self.assertRaises(SshcpError) as ctx:
+                run()
+            self.assertEqual(expected, str(ctx.exception))
+
+    @timeout_decorator.timeout(20)
+    def test_error_texts_in_file_names_are_output(self):
+        outputs = [
+            f'[{{"name": "{name}"}}]'
+            for name in (
+                "archive password: 1.txt",
+                "user@host's password: 1.txt",
+                "(user@host) password: 1.txt",
+                "lost connection.mkv",
+                "Connection refused.mkv",
+                "Could not resolve hostname.mkv",
+            )
+        ]
+        # find -print0, as used by validation and by the remote folder picker
+        outputs += ["./password: 1.txt\0./user@host's password: 2.txt\0", "/r/user@host's password: 1\0"]
+        for password, prompts in ((None, ()), ("S3CRET", (self.PROMPT,))):
+            for output in outputs:
+                # printf can't take a NUL from a shell argument; any separator but a line break does
+                output = output.replace("\0", "\x01")
+                with self.subTest(prompts=prompts, output=output):
+                    self.assertEqual(output.encode(), self._sshcp(password, prompts, output).shell("scan"))
+
+    @timeout_decorator.timeout(10)
+    def test_remote_command_failure_is_not_a_connection_error(self):
+        output = "rm: can't remove '/r/Connection refused.mkv': Permission denied"
+        self._assert_fails(output, self._sshcp(None, (), output, status=1))
+
+    @timeout_decorator.timeout(10)
+    def test_repeated_password_prompt_is_incorrect_password(self):
+        # The second prompt is never answered: anything but an immediate match hangs
+        denied = "\nPermission denied, please try again.\r\n"
+        for prompts in (
+            (self.PROMPT, denied + self.PROMPT),
+            (self.PROMPT, self.PROMPT),
+            (self.PROMPT_KBD, self.PROMPT_KBD),
+            (self.PROMPT_KBD, self.PROMPT),
+        ):
+            with self.subTest(prompts=prompts):
+                self._assert_fails("Incorrect password", self._sshcp("S3CRET", prompts))
+
+    @timeout_decorator.timeout(10)
+    def test_password_prompt_with_key_login_is_incorrect_password(self):
+        self._assert_fails("Incorrect password", self._sshcp(None, (self.PROMPT_KBD,)))
+
+    @timeout_decorator.timeout(20)
+    def test_connection_failures(self):
+        for output, expected in (
+            (
+                "ssh: connect to host host port 22: Connection refused\r\n",
+                "Connection refused by server - ssh: connect to host host port 22:",
+            ),
+            ("lost connection\r\n", "Connection refused by server"),
+            ("ssh: Could not resolve hostname host: Name does not resolve\r\n", "Bad hostname: host"),
+        ):
+            for password in (None, "S3CRET"):
+                with self.subTest(output=output, password=password):
+                    self._assert_fails(expected, self._sshcp(password, (), output, status=255))
+
+    @timeout_decorator.timeout(10)
+    def test_other_ssh_failures_keep_their_text(self):
+        for output in (
+            "user@host: Permission denied (publickey).",
+            "Host key verification failed.",
+            "ssh: connect to host host port 22: Operation timed out",
+        ):
+            with self.subTest(output=output):
+                self._assert_fails(output, self._sshcp(None, (), output, status=255))
+                self._assert_fails(f"Unknown error - {output}", self._sshcp("S3CRET", (), output, status=255))
