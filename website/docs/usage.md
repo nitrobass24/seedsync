@@ -85,7 +85,10 @@ With it on:
 
 With the [staging directory](./configuration.md#staging-directory) on, a nested download lands in staging and is moved to the final folder once all of its files are complete. A stopped nested download stays in staging until it is queued again or deleted. So does one, stopped or finished, whose remote copy is gone before it is moved: it stays listed, and Delete Local on it removes it.
 
-Extracting the top-level folder leaves such an item out. The exception is an archive in a folder that was itself queued as a nested download, when the final folder or the remote still has that folder too: extraction tries it, and fails if it is only partly downloaded.
+Extracting the top-level folder leaves such an item out, except in two cases. Extraction then tries an archive in it, and fails if that is only partly downloaded:
+
+- The top-level folder was queued too, and its own download is still in staging.
+- The archive is in a folder that was itself queued as a nested download, and the final folder or the remote still has that folder too.
 
 There are cases where the item can't be removed from the Dashboard directly:
 
