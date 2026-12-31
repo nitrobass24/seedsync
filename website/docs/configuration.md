@@ -15,7 +15,7 @@ Open the UI and fill out the Settings page:
 - **Remote Server**: SSH hostname or IP
 - **Remote Port**: SSH port, defaults to `22`. This is the **SSH/SFTP control port** and is **always used for scanning** (file discovery). When the transfer protocol is `sftp`, it is also the port used for transfers. It is **not** the FTPS port — see [Transfer Protocol (FTPS)](#transfer-protocol-ftps) below.
 - **Username**: Remote SSH user
-- **Password or SSH Key**: Use key-based auth when possible
+- **Password or SSH Key**: Use key-based auth when possible. The key is used for everything that goes over SSH, including SFTP transfers. FTPS transfers always need the password, also when key-based auth is on.
 - **Remote Path**: Path on the server to sync
 - **Local Path**: Must be `/downloads` inside the container
 - **Server Script Path**: Directory on the remote server where SeedSync copies its scanner utility. Defaults to `/tmp`. Some seedbox providers restrict writes to `/tmp` — if you see an SCP permission error on startup, change this to a directory you own (e.g. `~` or `~/.local`).
@@ -33,6 +33,8 @@ These options live in the main Settings page:
 
 :::important Scanning always uses SSH
 FTPS has no remote command execution, so SeedSync **always** discovers files (scans the remote directory) over SSH using your **Remote Server**, **Remote Port**, and credentials — regardless of the transfer protocol. This means FTPS mode is a hybrid: you need **both** working SSH access (for scanning) **and** working FTPS access (for transfers). Virtually all seedboxes offer both.
+
+FTPS has no key login. With **Use password-less key-based authentication** on, SeedSync uses the key for SSH and the **Server Password** for FTPS, so fill in the password as well.
 
 ```
 File discovery / scan  ── always ──▶  SSH   (Remote Port, e.g. 22)

@@ -50,6 +50,7 @@ To fix:
 
 - Confirm your provider actually offers FTPS, and on which port. Set that as **Remote FTP Port** in Settings (it is **not** the same as **Remote Port**, which is SSH).
 - Check the Logs page for FTPS connection errors (connection refused, TLS handshake failure, certificate errors).
+- If the error is `Login failed`, check **Server Password** in Settings. FTPS always logs in with the password, also when key-based authentication is on, so scanning can work with the key while the password is wrong.
 - If your provider does not offer FTPS at all, switch **Transfer Protocol** back to `sftp` in Settings and restart. SFTP uses the same SSH connection that scanning already relies on.
 
 ## Locale errors in logs
