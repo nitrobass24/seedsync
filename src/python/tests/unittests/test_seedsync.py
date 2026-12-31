@@ -406,6 +406,19 @@ class TestLoadPathPairsConfig(unittest.TestCase):
         # File should have been persisted
         self.assertTrue(os.path.isfile(self.path_pairs_path))
 
+    def test_migration_keeps_global_auto_queue_setting(self):
+        """The migrated pair's flag replaces [AutoQueue] enabled, so it must start with the same value (#936)."""
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as tmpdir:
+                path = os.path.join(tmpdir, "path_pairs.json")
+                config = self._make_config_with_paths("/remote/data", "/local/data")
+                config.autoqueue.enabled = enabled
+                ppc = Seedsync._load_path_pairs_config(path, config)
+
+                self.assertIs(enabled, ppc.pairs[0].auto_queue)
+                with open(path) as f:
+                    self.assertIs(enabled, json.load(f)["path_pairs"][0]["auto_queue"])
+
     def test_no_migration_with_dummy_values(self):
         """path_pairs.json absent, dummy sentinel values -> returns empty config."""
         config = self._make_config_with_paths("<replace me>", "<replace me>")
