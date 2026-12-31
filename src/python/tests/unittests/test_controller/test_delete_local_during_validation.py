@@ -8,6 +8,7 @@ import hashlib
 import os
 import queue
 import shlex
+from typing import override
 from unittest.mock import MagicMock, patch
 
 from controller.commands import Command
@@ -26,6 +27,7 @@ KEY = persist_key(PAIR, "Show")
 
 # The harness of that module, which deletes its name so that it isn't collected
 class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
+    @override
     def setUp(self):
         super().setUp()
         self.context.config.controller.use_staging = False
