@@ -18,7 +18,7 @@ from controller.commands import Command
 from controller.controller import Controller
 from controller.controller_persist import ControllerPersist
 from controller.delete import DeleteLocalProcess
-from controller.extract import ExtractCompletedResult, ExtractFailedResult
+from controller.extract import ExtractCompletedResult, ExtractFailedResult, ExtractStatus, ExtractStatusResult
 from controller.model_registry import ModelRegistry
 from controller.model_updater import ModelUpdater
 from controller.move import MoveProcess
@@ -296,6 +296,9 @@ class _StagingHarness(unittest.TestCase):
             self.write(name, SIZE // 2)
         self.jobs = []
         self.cycle(2)
+
+    def failing_moves(self):
+        return patch.object(_InlineMoveProcess, "run_once", lambda process: process._report_failure("disk full"))
 
     def auto_validate(self):
         self.context.config.validate.enabled = True
@@ -1263,9 +1266,6 @@ class TestPartialStagedCopy(_StagingHarness):
         self.cycle(staging_scan=staging_scan)
         self.extract.pop_completed.return_value = []
 
-    def failing_moves(self):
-        return patch.object(_InlineMoveProcess, "run_once", lambda process: process._report_failure("disk full"))
-
     def download_smaller_version(self):
         """Top's local_path files are larger than the new ones now in staging,
         waiting for a validation; no staging scan was taken since the job ended. Returns the last one before."""
@@ -1750,6 +1750,48 @@ class TestJobThatEndedShort(_StagingHarness):
                 self.remote = []
                 self.cycle(3)
                 self.assertEqual(S.EXTRACTED, self.state(root))
+
+    def test_download_whose_move_fails_before_it_reads_extracted_is_recorded(self):
+        """The extraction's result, and so the move, can come while the row still reads Extracting"""
+        for case in self.CASES:
+            staging, _, root = case
+            if not staging:
+                continue
+            with self.subTest(case=case):
+                self._download_half(*case)
+                is_dir = root == "Top"
+                self.jobs = []
+                self.cycle()
+                self.command(Action.EXTRACT, root)
+                for name in self.remote:
+                    self.write(name)
+                status = ExtractStatus(root, is_dir, ExtractStatus.State.EXTRACTING, PAIR)
+                statuses = self.extract.worker.pop_latest_statuses
+                statuses.return_value = ExtractStatusResult(datetime.now(), [status])
+                self.cycle()
+                self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), root, is_dir, PAIR)]
+                with self.failing_moves():
+                    self.cycle()
+                    self.assertEqual(S.EXTRACTING, self.state(root))
+                    self.extract.pop_completed.return_value = []
+                    statuses.return_value = ExtractStatusResult(datetime.now(), [])
+                    self.cycle()
+                    self.assertEqual(S.MOVE_FAILED, self.state(root))
+                    self.remote = []
+                    self.cycle(5)
+                    self.assertEqual(S.MOVE_FAILED, self.state(root))
+
+    def test_recorded_rows_are_not_synced_one_by_one_at_startup(self):
+        self.remote = [f"f{i}" for i in range(6)]
+        for name in self.remote:
+            self.write(name, root=self.local)
+        self.persist.downloaded_file_names.update(persist_key(PAIR, name) for name in self.remote)
+        self.persist.extracted_file_names.update(persist_key(PAIR, name) for name in self.remote[:3])
+        self.start()
+        with patch.object(self.updater, "sync_persist_to_all_builders") as sync:
+            self.cycle()
+        self.assertEqual([S.EXTRACTED] * 3 + [S.DOWNLOADED] * 3, [self.state(name) for name in self.remote])
+        sync.assert_not_called()
 
     def test_corrupt_download_is_recorded_when_auto_validate_is_turned_on_meanwhile(self):
         """Queued with auto-validate off, it stays Corrupt and never reads Downloaded"""

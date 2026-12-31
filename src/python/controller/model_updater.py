@@ -52,7 +52,10 @@ _SETTLED_STATES = frozenset(
 # Of those, the ones that are moved out of staging
 _MOVED_SETTLED_STATES = _SETTLED_STATES - {ModelFile.State.DELETED, ModelFile.State.EXTRACT_FAILED}
 # The builder gives these only to a root it has complete, or already recorded as downloaded
-_COMPLETE_STATES = _SETTLED_STATES - {ModelFile.State.DELETED} | {ModelFile.State.DOWNLOADED}
+_COMPLETE_STATES = _SETTLED_STATES - {ModelFile.State.DELETED} | {
+    ModelFile.State.DOWNLOADED,
+    ModelFile.State.MOVE_FAILED,
+}
 
 
 class ModelUpdater:
@@ -269,8 +272,10 @@ class ModelUpdater:
         if diff.new_file is None or diff.new_file.state not in _COMPLETE_STATES:
             return
         # Also one that never showed as Downloaded, such as Extracting -> Extracted
-        self._persist.downloaded_file_names.add(persist_key(diff.new_file.pair_id, diff.new_file.name))
-        self.sync_persist_to_all_builders()
+        pkey = persist_key(diff.new_file.pair_id, diff.new_file.name)
+        if pkey not in self._persist.downloaded_file_names:  # a sync per row is slow at startup
+            self._persist.downloaded_file_names.add(pkey)
+            self.sync_persist_to_all_builders()
         if not self._is_newly_downloaded(diff):
             return
 
