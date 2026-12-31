@@ -1,6 +1,7 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import logging
+import re
 import time
 import warnings
 
@@ -8,6 +9,22 @@ import pexpect
 
 # my libs
 from common import AppError
+
+# A password prompt printed by ssh itself, at the start of a line: "user@host's password: ",
+# "Enter user@host's old password: " (expired password) or, for keyboard-interactive login,
+# "(user@host) <text from the server, maybe several lines>password: ". The remote command's
+# output is on the same terminal, so a bare "password: " also matches file names. No prompt
+# contains a NUL, which ends each name in a find -print0 listing: never match across it.
+_PASSWORD_PROMPT_RE = r"[\r\n](?:(?:Enter )?[^\s/]+@\S+'s (?:old )?|\([^\s/]+@\S+\) [^\0]*)password: "
+
+# How much of the latest output to search for a prompt. Without a limit pexpect searches all
+# output so far on every read, which takes minutes for a large scan.
+_PROMPT_SEARCH_BYTES = 16384
+
+_CONNECTION_ERROR_RE = re.compile("lost connection|Could not resolve hostname|Connection refused")
+
+# Exit status of ssh when ssh itself failed, otherwise it is the remote command's status
+_SSH_ERROR_STATUS = 255
 
 
 class SshcpError(AppError):
@@ -285,10 +302,7 @@ class Sshcp:
                 sp.sendline(self.__password)
 
             timeout += extra_timeout
-            i = sp.expect(
-                [pexpect.EOF, "password: ", "lost connection", "Could not resolve hostname", "Connection refused"],
-                timeout=timeout,
-            )
+            i = sp.expect([pexpect.EOF, _PASSWORD_PROMPT_RE], timeout=timeout, searchwindowsize=_PROMPT_SEARCH_BYTES)
             self._classify_expect_result(sp, i, eof_error=None, password_error="Incorrect password")
 
             before_val = sp.before
@@ -313,6 +327,8 @@ class Sshcp:
         self.logger.debug(f"Command took {end_time - start_time:.3f}s")
         if exit_status != 0:
             self.logger.warning(f"Command failed: '{out_before} - {out_after}'")
+            if exit_status == _SSH_ERROR_STATUS:
+                self._check_connection_error(out_before)
             self._check_shell_not_found(out_before)
             raise SshcpError(out_before)
 
@@ -352,13 +368,20 @@ class Sshcp:
                 raise SshcpError(msg)
             if password_error is not None:
                 raise SshcpError(password_error)
-        if i == 3:
+        self._check_connection_error(before + after)
+
+    def _check_connection_error(self, output: str) -> None:
+        """Raise if ssh's output says that it could not connect."""
+        match = _CONNECTION_ERROR_RE.search(output)
+        if match is None:
+            return
+        if match.group() == "Could not resolve hostname":
             raise SshcpError(f"Bad hostname: {self.__host}")
-        if i in {2, 4}:
-            msg = "Connection refused by server"
-            if before:
-                msg += " - " + before
-            raise SshcpError(msg)
+        msg = "Connection refused by server"
+        before = output[: match.start()].strip()
+        if before:
+            msg += " - " + before
+        raise SshcpError(msg)
 
     def _check_shell_not_found(self, output: str) -> None:
         """Check if a command failure is due to a missing login shell."""
