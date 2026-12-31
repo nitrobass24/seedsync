@@ -315,6 +315,68 @@ class TestBackfillConfigDefaults(unittest.TestCase):
         self.assertEqual(original_dict, config.as_dict())
 
 
+class TestPasswordRequired(unittest.TestCase):
+    """When a blank or placeholder password leaves the config incomplete (#942)."""
+
+    def _start(self, path):
+        """What startup does with settings.cfg: load, backfill, save if changed, check"""
+        config = Config.from_file(path)
+        if Seedsync._backfill_config_defaults(config):
+            config.to_file(path)
+        return config, Seedsync._detect_incomplete_config(config)
+
+    def test_password_required_unless_key_login_over_ssh(self):
+        dummy = Config.DUMMY_VALUE
+        for protocol, use_ssh_key, password, incomplete, stored in (
+            ("sftp", True, "", False, ""),
+            ("sftp", True, dummy, False, dummy),
+            ("sftp", True, "S3CRET", False, "S3CRET"),
+            ("sftp", False, "", True, dummy),
+            ("sftp", False, dummy, True, dummy),
+            ("ftps", True, "", True, dummy),
+            ("ftps", True, dummy, True, dummy),
+            ("ftps", True, "S3CRET", False, "S3CRET"),
+        ):
+            with (
+                self.subTest(protocol=protocol, use_ssh_key=use_ssh_key, password=password),
+                tempfile.TemporaryDirectory() as tmpdir,
+            ):
+                path = os.path.join(tmpdir, "settings.cfg")
+                config = Seedsync._create_default_config()
+                config.lftp.remote_address = "value"
+                config.lftp.remote_username = "value"
+                config.lftp.remote_path = "value"
+                config.lftp.local_path = "value"
+                config.lftp.protocol = protocol
+                config.lftp.use_ssh_key = use_ssh_key
+                config.lftp.remote_password = password
+                config.to_file(path)
+
+                # The second start reads what the first one saved, then a Settings change saves again
+                for _ in range(2):
+                    config, detected = self._start(path)
+                    self.assertEqual(incomplete, detected)
+                    config.to_file(path)
+                    with open(path) as f:
+                        self.assertIn(f"remote_password = {stored}\n", f.read())
+
+    def test_blank_password_is_incomplete_again_when_key_login_is_turned_off(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "settings.cfg")
+            config = Seedsync._create_default_config()
+            for key in ("remote_address", "remote_username", "remote_path", "local_path"):
+                config.lftp.set_property(key, "value")
+            config.lftp.use_ssh_key = True
+            config.lftp.remote_password = ""
+            config.to_file(path)
+            config, detected = self._start(path)
+            self.assertFalse(detected)
+
+            config.lftp.use_ssh_key = False
+            config.to_file(path)
+            self.assertTrue(self._start(path)[1])
+
+
 class TestLoadPathPairsConfig(unittest.TestCase):
     """Tests for Seedsync._load_path_pairs_config()."""
 

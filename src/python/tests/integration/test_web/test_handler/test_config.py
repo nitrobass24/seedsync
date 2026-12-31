@@ -334,6 +334,44 @@ class TestConfigHandler(BaseTestWebApp):
         self.assertNotIn("credential_error", json_dict)
         mock_sshcp.assert_not_called()
 
+    def test_test_connection_requires_password_only_with_key_off(self):
+        """The test only uses SSH, so FTPS needing the password doesn't matter here (#942)"""
+        lftp = self.context.config.lftp
+        lftp.remote_address = "example.com"
+        lftp.remote_username = "user"
+        lftp.remote_port = 22
+        for protocol, use_ssh_key, required in (("sftp", True, False), ("sftp", False, True), ("ftps", True, False)):
+            for password in ("", Config.DUMMY_VALUE):
+                with (
+                    self.subTest(protocol=protocol, use_ssh_key=use_ssh_key, password=password),
+                    patch("ssh.lftp_ssh.Sshcp") as mock_sshcp,
+                ):
+                    lftp.protocol = protocol
+                    lftp.use_ssh_key = use_ssh_key
+                    lftp.remote_password = password
+                    resp = self._post_test_connection(expect_errors=required)
+                    if required:
+                        self.assertEqual(400, resp.status_int)
+                        self.assertIn("remote_password", json.loads(resp.text)["error"])
+                        mock_sshcp.assert_not_called()
+                    else:
+                        self.assertEqual(200, resp.status_int)
+                        self.assertIsNone(mock_sshcp.call_args.kwargs["password"])
+
+    def test_test_connection_reports_placeholder_as_missing(self):
+        lftp = self.context.config.lftp
+        for key in ("remote_address", "remote_username"):
+            with self.subTest(key=key), patch("ssh.lftp_ssh.Sshcp") as mock_sshcp:
+                lftp.remote_address = "example.com"
+                lftp.remote_username = "user"
+                lftp.remote_port = 22
+                lftp.use_ssh_key = True
+                lftp.set_property(key, Config.DUMMY_VALUE)
+                resp = self._post_test_connection(expect_errors=True)
+                self.assertEqual(400, resp.status_int)
+                self.assertEqual(f"Missing required setting(s): {key}", json.loads(resp.text)["error"])
+                mock_sshcp.assert_not_called()
+
     def test_test_connection_success(self):
         self.context.config.lftp.remote_address = "example.com"
         self.context.config.lftp.remote_username = "user"
