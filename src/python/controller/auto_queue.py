@@ -339,6 +339,10 @@ class AutoQueue:
             return False
         if persist_key(file.pair_id, file.name) in self.__controller.pending_validation_keys:
             return False
+        # The remote copy may be a newer version that was never downloaded, also for a
+        # Validated file: its pass can be the previous version's (#911)
+        if self.__has_file_larger_than_remote(file):
+            return False
         if file.state == ModelFile.State.VALIDATED:
             return True
         if self.__is_auto_validate_enabled():
@@ -346,6 +350,13 @@ class AutoQueue:
         return file.state == ModelFile.State.EXTRACTED or (
             file.state == ModelFile.State.DOWNLOADED and (not self.__auto_extract_enabled or not file.is_extractable)
         )
+
+    @staticmethod
+    def __has_file_larger_than_remote(file: ModelFile) -> bool:
+        """Checks each file: a folder's own size also counts local-only files, such as extracted ones"""
+        if file.is_dir:
+            return any(AutoQueue.__has_file_larger_than_remote(child) for child in file.iter_children())
+        return file.local_size is not None and file.remote_size is not None and file.local_size > file.remote_size
 
     def __send_commands(
         self,

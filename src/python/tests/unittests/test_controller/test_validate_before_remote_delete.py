@@ -376,6 +376,48 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 self.assertFalse(self._run_auto_commands())
                 self.assertTrue(self.pipeline.command_queue.empty())
 
+    def test_smaller_new_remote_version_is_not_auto_deleted_after_a_restart(self):
+        """The row still reads Downloaded, or Validated on the old version's pass (#911)"""
+        nested = [SystemFile("Show", size, True) for size in (20, 15)]
+        for show in nested:
+            show.add_child(SystemFile("S1", show.size, True))
+            show.children[0].add_child(SystemFile("ep1", show.size))
+        versions = {
+            "folder": (_folder(ep1=20), _folder(ep1=15)),
+            "larger in total": (_folder(ep1=20), _folder(ep1=15, ep2=30)),
+            "nested": tuple(nested),
+            "file": (SystemFile("Show", 20), SystemFile("Show", 15)),
+        }
+        for auto_validate in (False, True):
+            for case, (old, new) in versions.items():
+                with self.subTest(auto_validate=auto_validate, case=case):
+                    # An ep2 of the new version is already here
+                    local = [_folder(ep1=20, ep2=30)] if case == "larger in total" else [old]
+                    self._build(auto_validate=auto_validate)
+                    self._cycle(remote=[old], local=local)
+                    if auto_validate:
+                        self._cycle(passed=True)
+                    self._build(auto_validate=auto_validate, persist=self.persist)
+                    self.updater.sync_persist_to_all_builders()
+                    state = S.VALIDATED if auto_validate else S.DOWNLOADED
+                    self.assertEqual((state, False, False), self._cycle(remote=[new], local=local))
+                    self.assertFalse(self._run_auto_commands())
+
+    def test_deferred_auto_delete_is_dropped_when_the_remote_shrank(self):
+        for auto_validate in (True, False):
+            with self.subTest(auto_validate=auto_validate):
+                self._defer_auto_delete(auto_validate=auto_validate)
+                self._cycle(remote=[_folder(ep1=5)])
+                self.assertFalse(self._run_auto_commands())
+                self.assertTrue(self.pipeline.command_queue.empty())
+
+    def test_extra_local_files_do_not_hold_the_auto_delete(self):
+        """Such as extracted ones: they make the folder larger, not a file the remote has"""
+        self._build(auto_validate=False)
+        local = [_folder(ep1=20, extracted=50)]
+        self.assertEqual((S.DOWNLOADED, False, True), self._cycle(remote=[_folder(ep1=20)], local=local))
+        self.assertTrue(self._run_auto_commands())
+
     def test_deferred_auto_delete_is_dropped_when_a_check_was_requested(self):
         self._defer_auto_delete(auto_validate=False)
         with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
