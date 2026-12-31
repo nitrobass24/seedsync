@@ -44,7 +44,7 @@ If scanning works (files appear in the dashboard) but transfers never start, the
 
 ### FTPS performance tuning differs from SFTP
 
-Selecting `ftps` does not change your [Connections](#connections) settings: SeedSync passes the same values to LFTP for both protocols. The defaults are tuned for SFTP, so consider adjusting them when you switch. The two protocols want opposite shapes:
+Selecting `ftps` does not change your [Connections](#connections) settings: SeedSync passes the same values to LFTP for both protocols. Consider adjusting them when you switch. The two protocols want opposite shapes:
 
 - **SFTP** needs many connections with heavy per-file parallelism (pget) to beat its per-stream cap.
 - **FTPS** wants **file-level parallelism with low per-file connection counts** (pget-n of 1–2) and is actively hurt by pget-heavy configs.
@@ -52,14 +52,14 @@ Selecting `ftps` does not change your [Connections](#connections) settings: Seed
 The only LFTP settings that FTPS mode sets itself are the ones that secure and open the connection: TLS is required (explicit `AUTH TLS`), the data channel is encrypted, passive mode is on, and certificate checking follows **Verify FTPS Certificate**.
 
 :::note Per-pair connection limit caveat
-**Max Total Connections** applies **per LFTP instance** (per enabled path pair), and its default of `0` means no limit. If you run *N* enabled path pairs that all transfer from the same FTPS account, they can collectively open up to *N* × that value. Some seedbox providers enforce a per-account FTP connection cap; if late transfers stall or drop to a crawl, set a lower **Max Total Connections** or reduce the number of simultaneously-enabled pairs.
+**Max Total Connections** applies **per LFTP instance** (per enabled path pair), and its default of `0` means no limit. If you set a limit, *N* enabled path pairs that transfer from the same FTPS account can together open up to *N* × that limit. Some seedbox providers enforce a per-account FTP connection cap; if late transfers stall or drop to a crawl, set **Max Total Connections** to a non-zero value (or lower the one you have), or reduce the number of enabled pairs.
 :::
 
 ### FTPS certificate verification (security)
 
 **Certificate verification is OFF by default.** The data channel is always TLS-encrypted, but with verification off SeedSync does **not** authenticate the server's certificate. This is **encryption without authentication**: an attacker positioned between SeedSync and the seedbox could present any certificate (a man-in-the-middle) and intercept the credential exchange. This is a real downgrade compared to SFTP, which authenticates the server via its SSH host key.
 
-The default is off because many seedboxes ship self-signed or hostname-mismatched certificates that would otherwise fail validation. With verification off, SeedSync logs a `WARNING` each time it starts or restarts an LFTP process (one per enabled path pair), not for each transfer.
+The default is off because many seedboxes ship self-signed or hostname-mismatched certificates that would otherwise fail validation. With verification off, SeedSync logs a `WARNING` each time it starts or restarts an LFTP process (one per enabled path pair), not for each transfer. At start-up it appears only in the container output (`docker logs`), not on the Logs page.
 
 **Remediation — to close the MITM exposure, do one of the following:**
 
@@ -113,7 +113,7 @@ Set them in **Settings → File Discovery → Exclude Patterns**, separated by c
 - **Bandwidth Limit**: Cap download speed with values like `500K`, `2M`, or raw bytes/sec. Set to `0` or leave empty for unlimited.
 
 :::note
-The default connection values are tuned for **SFTP**. They are also used when the [transfer protocol](#transfer-protocol-ftps) is set to `ftps`; see [FTPS performance tuning](#ftps-performance-tuning-differs-from-sftp) for what to change.
+These values are used for both [transfer protocols](#transfer-protocol-ftps), `sftp` and `ftps`. If you use `ftps`, see [FTPS performance tuning](#ftps-performance-tuning-differs-from-sftp) for what to change.
 :::
 
 ## Integrity Check
