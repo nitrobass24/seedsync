@@ -10,6 +10,7 @@ import os
 import tempfile
 import unittest
 from datetime import datetime
+from typing import override
 from unittest.mock import MagicMock, patch
 
 from common import Constants, PathPairsConfig
@@ -1840,6 +1841,98 @@ class TestJobThatEndedShort(_StagingHarness):
                 self.assertRaises(ModelError, self.state, root)
                 self.assertEqual(files, self.files(self.staging))
                 self.assertEqual(set(), self.files(self.local))
+
+
+class TestUnreadableStagingFolder(_StagingHarness):
+    """A folder in staging that can't be read is not taken for complete or deleted (#981)"""
+
+    SUB = "Top/Sub"
+
+    @override
+    def start(self):
+        super().start()
+        self.scanner = None
+
+    @override
+    def scan_staging(self):
+        """With one scanner until the next start(): it remembers its last listing."""
+        started = datetime.now()
+        if self.scanner is None:
+            self.scanner = ActiveScanner(self.staging, Constants.LFTP_TEMP_FILE_SUFFIX)
+            self.addCleanup(self.scanner.close)
+        self.scanner._ActiveScanner__active_files = list(self.active_names)
+        return ScannerResult(started, self.scanner.scan())
+
+    @override
+    def chmod(self, path, mode):
+        """Not undone at the end: it has moved by then."""
+        if os.geteuid() == 0:
+            self.skipTest("root can read it anyway")
+        os.chmod(path, mode)
+
+    def cycle_unreadable(self, state):
+        """Nothing moves or is deleted, remotely either, in any of these cycles."""
+        before = self.files(self.local)
+        for _ in range(4):
+            delete = Command(Action.DELETE_REMOTE, "Top", PAIR, auto=True, recheck=lambda f: f.state == S.DOWNLOADED)
+            self.pipeline.queue(delete)
+            with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
+                self.cycle()
+            delete_process.assert_not_called()
+            self.assertEqual(state, self.state())
+            self.assertTrue(os.path.isdir(os.path.join(self.staging, self.SUB)))
+            self.assertEqual(before, self.files(self.local))
+
+    def recover(self):
+        os.chmod(os.path.join(self.staging, self.SUB), 0o755)
+        for name in self.remote:
+            self.write(name)
+        self.cycle(4)
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual(set(self.remote), self.files(self.local))
+        self.assertEqual([], os.listdir(self.staging))
+
+    def _download_half(self, older_local_copy):
+        self.setUp()
+        if older_local_copy:  # shown, and complete, once staging's copy isn't listed
+            for name in self.remote:
+                self.write(name, root=self.local)
+        self.cycle()
+        self.queue("Top")
+        self.write(self.G)
+        self.write(self.F, SIZE // 2)
+        self.cycle()
+
+    def test_download_that_ends_while_unreadable_waits_until_it_can_be_read(self):
+        for older_local_copy, restart in itertools.product((False, True), (False, True)):
+            with self.subTest(older_local_copy=older_local_copy, restart=restart):
+                self._download_half(older_local_copy)
+                self.chmod(os.path.join(self.staging, self.SUB), 0)
+                self.cycle_unreadable(S.DOWNLOADING)
+                self.jobs = []
+                if restart:
+                    self.start()
+                self.cycle_unreadable(S.DEFAULT)
+                self.recover()
+
+    def test_finished_download_waiting_in_staging_does_not_look_deleted(self):
+        self.auto_validate()
+        self.cycle()
+        self.queue("Top")
+        self.write(self.G)
+        self.write(self.F)
+        self.jobs = []
+        self.cycle(2)
+        self.assertEqual(1, len(self.validate.requests))
+        self.chmod(os.path.join(self.staging, self.SUB), 0)
+        self.cycle(3)
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual(set(), self.files(self.local))
+        os.chmod(os.path.join(self.staging, self.SUB), 0o755)
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assert_all_moved()
 
 
 # The harness itself has no tests to run

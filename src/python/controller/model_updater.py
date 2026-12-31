@@ -742,15 +742,14 @@ class ModelUpdater:
         if latest_local_scan is not None and not latest_local_scan.failed:
             pc.model_builder.set_local_files(latest_local_scan.files)
             pc.local_scan_began = latest_local_scan.timestamp
-        if latest_active_scan is not None:
+        if latest_active_scan is not None and not latest_active_scan.failed:
             pc.model_builder.set_active_files(latest_active_scan.files)
             pc.active_scan_began = latest_active_scan.timestamp
             for name, ended in list(pc.jobs_ended_since_scan.items()):
                 if ended <= latest_active_scan.timestamp:
                     del pc.jobs_ended_since_scan[name]
             self._note_complete_staged_files(pc)
-            if not latest_active_scan.failed:
-                pc.active_scan_received = True
+            pc.active_scan_received = True
         if lftp_statuses is not None:
             pc.model_builder.set_lftp_statuses(lftp_statuses)
         if latest_extract_statuses is not None:

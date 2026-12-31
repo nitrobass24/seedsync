@@ -1212,6 +1212,7 @@ class TestHandlePendingCompletion(unittest.TestCase):
         )
         updater._update_pair_model_state(pc, None, None)
         self.assertFalse(pc.active_scan_received)
+        pc.model_builder.set_active_files.assert_not_called()
 
         pc.active_scan_process.pop_latest_result.return_value = ScannerResult(timestamp=datetime.now(), files=[])
         updater._update_pair_model_state(pc, None, None)
