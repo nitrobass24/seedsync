@@ -10,10 +10,16 @@ import pexpect
 # my libs
 from common import AppError
 
-# A password prompt printed by ssh itself, at the start of a line: "user@host's password: " or,
-# for keyboard-interactive login, "(user@host) <text from the server>password: ". The remote
-# command's output is on the same terminal, so a bare "password: " also matches file names.
-_PASSWORD_PROMPT_RE = r"(?:^|[\r\n])(?:[^\s/]+@\S+'s |\([^\s/]+@\S+\) [^\r\n]*)password: "
+# A password prompt printed by ssh itself, at the start of a line: "user@host's password: ",
+# "Enter user@host's old password: " (expired password) or, for keyboard-interactive login,
+# "(user@host) <text from the server, maybe several lines>password: ". The remote command's
+# output is on the same terminal, so a bare "password: " also matches file names. No prompt
+# contains a NUL, which ends each name in a find -print0 listing: never match across it.
+_PASSWORD_PROMPT_RE = r"[\r\n](?:(?:Enter )?[^\s/]+@\S+'s (?:old )?|\([^\s/]+@\S+\) [^\0]*)password: "
+
+# How much of the latest output to search for a prompt. Without a limit pexpect searches all
+# output so far on every read, which takes minutes for a large scan.
+_PROMPT_SEARCH_BYTES = 4096
 
 _CONNECTION_ERROR_RE = re.compile("lost connection|Could not resolve hostname|Connection refused")
 
@@ -296,7 +302,7 @@ class Sshcp:
                 sp.sendline(self.__password)
 
             timeout += extra_timeout
-            i = sp.expect([pexpect.EOF, _PASSWORD_PROMPT_RE], timeout=timeout)
+            i = sp.expect([pexpect.EOF, _PASSWORD_PROMPT_RE], timeout=timeout, searchwindowsize=_PROMPT_SEARCH_BYTES)
             self._classify_expect_result(sp, i, eof_error=None, password_error="Incorrect password")
 
             before_val = sp.before
