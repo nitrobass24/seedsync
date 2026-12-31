@@ -499,9 +499,10 @@ class ModelUpdater:
         """Remove persist entries for files absent from all sources."""
         # The active scan counts too: after a restart it is the only source for
         # a download left in staging whose remote copy is gone, and pruning that
-        # record first would leave the download unmoved.
+        # record first would leave the download unmoved. And a local scan that fails now
+        # may have never listed a download that just finished (#916).
         all_scans_received = all(
-            _pc.remote_scan_received and _pc.local_scan_received and _pc.active_scan_received
+            _pc.remote_scan_received and is_local_folder_ready(_pc) and _pc.active_scan_received
             for _pc in self._pair_contexts
         )
         if not all_scans_received:

@@ -363,18 +363,20 @@ class TestUnreadableLocalPath(_StagingHarness):
 
     def test_a_new_pair_does_not_create_the_folder_of_one_with_records(self):
         """Whether the other pair is enabled or not"""
-        disk = os.path.join(self._tempdir(), "disk")
-        for other, created in (
-            (disk, False),
-            (os.path.join(disk, "tv", "shows"), False),
-            (os.path.dirname(disk), False),
-            (disk + "2", True),
+        root = self._tempdir()
+        for other, new, created in (
+            ("disk", "disk", False),
+            ("disk/tv/shows", "disk/tv", False),
+            ("disk", "disk/tv", False),
+            ("disk2", "disk/tv", True),
+            (".", "new/tv", True),  # it is there, so no disk is missing
         ):
-            with self.subTest(other=other):
+            with self.subTest(other=other, new=new):
+                other = os.path.join(root, other)
                 pairs = self.context.path_pairs_config = PathPairsConfig()
                 pairs.add_pair(PathPair("p2", name="Other", remote_path="/r", local_path=other, enabled=False))
                 self.persist.downloaded_file_names = {persist_key("p2", "Show")}
-                self.local = os.path.join(disk, "tv") if other != disk else disk
+                self.local = os.path.join(root, new)
                 self.start()
                 self.assertEqual(created, os.path.exists(self.local))
 
@@ -421,6 +423,25 @@ class TestUnreadableLocalPath(_StagingHarness):
         os.remove(os.path.join(self.local, "Top"))
         self.cycle()
         self.assertEqual(S.DELETED, self.state())
+
+    def test_records_survive_an_unmount_before_a_local_scan_lists_the_download(self):
+        self.context.config.controller.use_staging = False
+        self.staging = self.local
+        self.start()
+        self.cycle()
+        self.queue("Top")
+        self.write_all(self.local)
+        self.jobs = []
+        with patch.object(self, "scan_local", return_value=None):
+            self.cycle(2)
+        self.assertEqual({self.KEY}, self.persist.downloaded_file_names)
+        self.unmount()
+        self.remote = []
+        self.cycle(3)
+        self.assertEqual({self.KEY}, self.persist.downloaded_file_names)
+        self.remount()
+        self.cycle(2)
+        self.assertEqual(S.DOWNLOADED, self.state())
 
     def test_queue_held_for_a_move_is_not_rechecked(self):
         """The row can read Deleted between the move and the scan that shows its result"""
