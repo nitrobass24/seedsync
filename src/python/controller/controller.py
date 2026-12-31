@@ -116,7 +116,7 @@ class Controller:
         self.__persist = persist
         self.logger = context.logger.getChild("Controller")
 
-        # Decide the password here
+        # Password for SSH: None means log in with the key
         self.__password = context.config.lftp.remote_password if not context.config.lftp.use_ssh_key else None
 
         # Validate required config fields before building anything
@@ -266,7 +266,8 @@ class Controller:
             address=lftp_cfg.remote_address,  # type: ignore[arg-type]
             port=transfer_port,  # type: ignore[arg-type]
             user=lftp_cfg.remote_username,  # type: ignore[arg-type]
-            password=self.__password,
+            # FTPS has no key login: it needs the password even when SSH uses the key
+            password=lftp_cfg.remote_password if lftp_cfg.protocol == "ftps" else self.__password,
             protocol=lftp_cfg.protocol,  # type: ignore[arg-type]
             remote_ftp_port=lftp_cfg.remote_ftp_port,  # type: ignore[arg-type]
             ssl_verify_certificate=lftp_cfg.ftp_ssl_verify_certificate,  # type: ignore[arg-type]

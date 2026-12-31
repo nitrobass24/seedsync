@@ -88,7 +88,7 @@
       },
       "remote_password": {
         "label": "Server Password",
-        "description": "Required unless SSH key authentication is enabled"
+        "description": "Required unless SSH key authentication is enabled. FTPS transfers always need it."
       },
       "use_ssh_key": {
         "label": "Use password-less key-based authentication"

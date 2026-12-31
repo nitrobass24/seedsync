@@ -159,7 +159,7 @@ To use password-less SSH key authentication:
 
 1. Mount your private key into the container (see volume examples above)
 2. In the web UI Settings, enable **"Use password-less key-based authentication"**
-3. The password field can be left blank when key auth is enabled
+3. The password field can be left blank when key auth is enabled, unless the transfer protocol is FTPS: FTPS always logs in with the password
 
 ### Bandwidth Limiting
 
