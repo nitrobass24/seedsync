@@ -316,11 +316,19 @@ class AutoQueue:
     def __gather_delete_remote_candidates(self, new_patterns: set[AutoQueuePattern]) -> list[_Candidate]:
         candidates: list[ModelFile] = list(self.__model_listener.new_files)
         for old_file, new_file in self.__model_listener.modified_files:
-            if old_file.state != new_file.state and new_file.state in (
+            done = old_file.state != new_file.state and new_file.state in (
                 ModelFile.State.DOWNLOADED,
                 ModelFile.State.EXTRACTED,
                 ModelFile.State.VALIDATED,
-            ):
+            )
+            # A local scan caught up with a finished download of a smaller version. Not on a
+            # remote change: that can be a same-size version that was never downloaded
+            hold_ended = (
+                old_file.remote_size == new_file.remote_size
+                and self.__has_file_larger_than_remote(old_file)
+                and not self.__has_file_larger_than_remote(new_file)
+            )
+            if done or hold_ended:
                 candidates.append(new_file)
         return self.__filter_candidates(
             candidates=candidates,
@@ -339,21 +347,24 @@ class AutoQueue:
             return False
         if persist_key(file.pair_id, file.name) in self.__controller.pending_validation_keys:
             return False
+        if file.state != ModelFile.State.VALIDATED:
+            if self.__is_auto_validate_enabled():
+                return False
+            if file.state != ModelFile.State.EXTRACTED and (
+                file.state != ModelFile.State.DOWNLOADED or (self.__auto_extract_enabled and file.is_extractable)
+            ):
+                return False
         # The remote copy may be a newer version that was never downloaded, also for a
         # Validated file: its pass can be the previous version's (#911)
         if self.__has_file_larger_than_remote(file):
+            self.logger.info(f"Not auto deleting remote '{file.name}': a local file is larger than its remote copy")
             return False
-        if file.state == ModelFile.State.VALIDATED:
-            return True
-        if self.__is_auto_validate_enabled():
-            return False
-        return file.state == ModelFile.State.EXTRACTED or (
-            file.state == ModelFile.State.DOWNLOADED and (not self.__auto_extract_enabled or not file.is_extractable)
-        )
+        return True
 
     @staticmethod
     def __has_file_larger_than_remote(file: ModelFile) -> bool:
-        """Checks each file: a folder's own size also counts local-only files, such as extracted ones"""
+        """Checks each file: a folder's own size also counts local-only files, such as extracted
+        ones. An extracted file that replaced a downloaded one of the same name does count."""
         if file.is_dir:
             return any(AutoQueue.__has_file_larger_than_remote(child) for child in file.iter_children())
         return file.local_size is not None and file.remote_size is not None and file.local_size > file.remote_size
@@ -410,14 +421,15 @@ class AutoQueue:
 
         # Step 1: run candidates through all the patterns if they are enabled
         #         otherwise accept all files
+        # Match before accept: accepting a remote delete can log a refusal
         for file in candidates:
+            pattern = None
             if self.__patterns_only:
-                for pattern in self.__persist.patterns:
-                    if accept(file) and self.__match(pattern, file):
-                        files_matched[(file.name, file.pair_id)] = pattern
-                        break
-            elif accept(file):
-                files_matched[(file.name, file.pair_id)] = None
+                pattern = next((p for p in self.__persist.patterns if self.__match(p, file)), None)
+                if pattern is None:
+                    continue
+            if accept(file):
+                files_matched[(file.name, file.pair_id)] = pattern
 
         # Step 2: run new patterns (drained once by process() for this cycle)
         # through all the files
@@ -425,7 +437,7 @@ class AutoQueue:
             model_files = self.__controller.get_model_files()
             for new_pattern in new_patterns:
                 for file in model_files:
-                    if accept(file) and self.__match(new_pattern, file):
+                    if self.__match(new_pattern, file) and accept(file):
                         files_matched[(file.name, file.pair_id)] = new_pattern
 
         return [(name, pair_id, pattern) for (name, pair_id), pattern in files_matched.items()]

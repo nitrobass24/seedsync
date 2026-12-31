@@ -411,6 +411,49 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 self.assertFalse(self._run_auto_commands())
                 self.assertTrue(self.pipeline.command_queue.empty())
 
+    def test_auto_delete_follows_once_the_local_scan_shows_the_downloaded_smaller_version(self):
+        """The job can end while the model still has the old version's local size"""
+        for auto_validate in (False, True):
+            with self.subTest(auto_validate=auto_validate):
+                old, new = [_folder(ep1=20)], [_folder(ep1=15)]
+                self._build(auto_validate=auto_validate, auto_queue=True)
+                self.persist.downloaded_file_names.add("Show")
+                self.updater.sync_persist_to_all_builders()
+                # The first remote scan lands before the local one, so the new version is queued
+                self.assertEqual((S.DEFAULT, False, False), self._cycle(remote=new))
+                self.assertEqual(Action.QUEUE, self.queue_command.call_args[0][0].action)
+                self._cycle(local=old, job=LftpJobStatus.State.RUNNING)
+                self.assertEqual((S.DOWNLOADED, auto_validate, False), self._cycle())
+                if auto_validate:
+                    self.assertEqual((S.VALIDATED, False, False), self._cycle(passed=True))
+                self.assertTrue(self._cycle(local=new)[2])
+                self.assertTrue(self._run_auto_commands())
+
+    def test_size_change_that_ends_no_hold_does_not_send_an_auto_delete(self):
+        """The remote copy may have been replaced by a same-size version meanwhile"""
+        self._build(auto_validate=False)
+        self._cycle(local=[_folder(ep1=20)])
+        self.persist.downloaded_file_names.add("Show")
+        self.updater.sync_persist_to_all_builders()
+        self._cycle()
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(ep1=20)]))
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(local=[_folder(ep1=20, subs=1)]))
+        # Held, then the remote reaches the local size
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(ep1=15)]))
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(ep1=20)]))
+
+    def test_size_refusal_is_logged_once(self):
+        self._build(auto_validate=False)
+        with self.assertLogs(self.auto_queue.logger, "INFO") as logs:
+            self._cycle(remote=[_folder(ep1=15)], local=[_folder(ep1=20)])
+            self._cycle()
+            for size in (21, 22, 23):  # still changing locally
+                self._cycle(local=[_folder(ep1=size)])
+        self.assertEqual(
+            ["Not auto deleting remote 'Show': a local file is larger than its remote copy"],
+            [record.getMessage() for record in logs.records],
+        )
+
     def test_extra_local_files_do_not_hold_the_auto_delete(self):
         """Such as extracted ones: they make the folder larger, not a file the remote has"""
         self._build(auto_validate=False)
