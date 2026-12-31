@@ -14,6 +14,7 @@ from controller.validate import (
     ValidateProcess,
     ValidateRequest,
 )
+from ssh import SshcpError
 
 
 class _SyncQueue(queue.Queue):
@@ -527,6 +528,58 @@ class TestValidateProcess(unittest.TestCase):
     def test_empty_remote_listing_fails_when_there_are_local_files(self):
         error = self._validate_trees({}, {"a.mkv": "a"})
         self.assertEqual("Directory validation failed for mydir: No remote files to compare", error)
+
+    def _validate_with_failing_hash(self, side: str, error: Exception):
+        """Validate files a to d, where hashing b fails on `side` and a and c differ.
+        Returns the failure and the remote files hashed."""
+
+        def local_hash(path, _):
+            name = os.path.basename(path)
+            if side == "local" and name == "b":
+                raise error
+            return "broken" if name in "ac" else "ok"
+
+        def remote_hash(req, rel_path, *_):
+            hashed.append(os.path.basename(rel_path))
+            if side == "remote" and rel_path == "mydir/b":
+                raise error
+            return "ok"
+
+        hashed: list[str] = []
+        ssh_mock = MagicMock()
+        ssh_mock.shell.return_value = b"./a\0./b\0./c\0./d\0"
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "mydir"))
+            for name in "abcd":
+                with open(os.path.join(tmp, "mydir", name), "w"):
+                    pass
+            with (
+                patch.object(self.process, "_create_ssh", return_value=ssh_mock),
+                patch.object(self.process, "_hash_local_file", side_effect=local_hash),
+                patch.object(self.process, "_hash_remote_file", side_effect=remote_hash),
+            ):
+                self.process.validate(self._make_request("mydir", is_dir=True, local_path=tmp))
+                self.process.run_loop()
+        self.assertEqual([], self.process.pop_completed())
+        (failed,) = self.process.pop_failed()
+        return failed, hashed
+
+    def test_unreadable_local_file_does_not_hide_mismatches(self):
+        """#973"""
+        for error in (FileNotFoundError("gone"), PermissionError("denied")):
+            with self.subTest(error=error):
+                failed, hashed = self._validate_with_failing_hash("local", error)
+                self.assertTrue(failed.is_checksum_mismatch)
+                self.assertEqual([], failed.missing_files)
+                for part in ("mismatch for mydir/a:", "mismatch for mydir/c:", f"Could not compare mydir/b: {error}"):
+                    self.assertIn(part, failed.error_message)
+                self.assertEqual(["a", "c", "d"], hashed)
+
+    def test_failing_remote_ends_the_check_but_keeps_mismatches_found(self):
+        failed, hashed = self._validate_with_failing_hash("remote", SshcpError("Timed out"))
+        self.assertTrue(failed.is_checksum_mismatch)
+        self.assertIn("mismatch for mydir/a:", failed.error_message)
+        self.assertEqual(["a", "b"], hashed)
 
     def test_folder_passes_when_every_remote_file_is_excluded(self):
         self.assertIsNone(self._validate_trees({"a.nfo": "a"}, {"extra.txt": "x"}, "*.nfo"))
