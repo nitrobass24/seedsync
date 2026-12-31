@@ -263,7 +263,7 @@ class AutoQueue:
         )
 
         # Send commands (order matters: queue, extract, then delete remote)
-        self.__send_commands(files_to_queue, Controller.Command.Action.QUEUE, "Auto queueing")
+        self.__send_commands(files_to_queue, Controller.Command.Action.QUEUE, "Auto queueing", recheck=self.__can_queue)
         self.__send_commands(files_to_extract, Controller.Command.Action.EXTRACT, "Auto extracting")
         self.__send_commands(
             files_to_delete_remote,
@@ -283,12 +283,17 @@ class AutoQueue:
                 candidates.append(new_file)
         return self.__filter_candidates(
             candidates=candidates,
-            accept=lambda f: (
-                f.remote_size is not None
-                and f.state == ModelFile.State.DEFAULT
-                and self._is_auto_queue_enabled_for_file(f)
-            ),
+            accept=self.__can_queue,
             new_patterns=new_patterns,
+        )
+
+    def __can_queue(self, file: ModelFile) -> bool:
+        """Checked again when the queue runs: it may be held until a local scan shows the
+        file is complete (#916)."""
+        return (
+            file.remote_size is not None
+            and file.state == ModelFile.State.DEFAULT
+            and self._is_auto_queue_enabled_for_file(file)
         )
 
     def __gather_extract_candidates(self, new_patterns: set[AutoQueuePattern]) -> list[_Candidate]:

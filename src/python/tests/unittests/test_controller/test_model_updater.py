@@ -1458,6 +1458,8 @@ class TestRestoredDownloadIsMoved(unittest.TestCase):
         self.pc.remote_scan_in_model = False
         self._cycle(self.pc.active_scan_process, [show(5), SystemFile("Show/f.bin", 10, False)])
         self._cycle(self.pc.remote_scan_process, [show(20)])
+        self.pipeline.spawn_move_process.assert_not_called()
+        self._cycle(self.pc.local_scan_process, [])  # shows that local_path is there (#916)
 
         row = self.updater._registry.get_file("Show", pair_id="pair-1")
         self.assertEqual(ModelFile.State.DEFAULT, row.state)

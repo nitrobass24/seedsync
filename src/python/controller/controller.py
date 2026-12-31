@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 from collections.abc import Callable, Iterator, Set
@@ -267,6 +268,13 @@ class Controller:
             os.makedirs(effective_local_path, exist_ok=True)
         else:
             effective_local_path = local_path
+
+        # A new pair's folder may not exist yet. With records it may be on an unmounted
+        # disk instead: created here, it would scan as empty and lose them (#916).
+        downloaded = self.__persist.downloaded_file_names
+        if not any(pair_id is None or strip_persist_key(key, pair_id) != key for key in downloaded):
+            with contextlib.suppress(OSError):  # the local scan reports it
+                os.makedirs(local_path, exist_ok=True)
 
         # LFTP instance. Transfer port: SSH/SFTP control port for sftp, the
         # dedicated FTPS port for ftps (the Lftp class falls back to ``port``

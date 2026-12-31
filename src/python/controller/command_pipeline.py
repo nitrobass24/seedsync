@@ -29,7 +29,7 @@ from .exclude_patterns import parse_exclude_patterns
 from .extract import ExtractProcess, ExtractRequest
 from .model_registry import ModelRegistry
 from .move import MoveProcess, prune_empty_staging_parents
-from .pair_context import PairContext
+from .pair_context import PairContext, can_move_to_local_folder, is_local_folder_unavailable
 from .persist_keys import persist_key, strip_persist_key
 from .validate import ValidateProcess, ValidateRequest
 from .validation_retries import ValidationRetries
@@ -293,6 +293,9 @@ class CommandPipeline:
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
+        if command.recheck is not None and not command.recheck(file):
+            _notify_failure(command, f"File '{command.filename}' no longer needs to be auto-queued")
+            return False
         blocked = self._queue_blocked_reason(command.filename, pc)
         if blocked is not None:
             _notify_failure(command, blocked)
@@ -355,8 +358,10 @@ class CommandPipeline:
         return any(os.path.exists(path) or os.path.exists(path + Constants.LFTP_TEMP_FILE_SUFFIX) for path in paths)
 
     def _queue_blocked_reason(self, name: str, pc: PairContext) -> str | None:
-        """Why `name` can't be queued until a staging move, a local delete or a validation
-        ends, or None."""
+        """Why `name` can't be queued until the local folder is back, or a staging move, a
+        local delete or a validation ends, or None."""
+        if is_local_folder_unavailable(pc):
+            return "The local folder is missing or can't be read"
         moving = self.find_overlapping_move(name, pc)
         if moving is not None:
             return f"A staging move is in progress for '{moving}'"
@@ -374,6 +379,9 @@ class CommandPipeline:
         """Defer an AutoQueue Queue that is blocked for now. True if it was. A
         validation can start the root's staging move, so all are waited out."""
         blocked = self._queue_blocked_reason(command.filename, pc)
+        if blocked is None and not pc.local_scan_received:
+            # What it has may be complete, or its folder missing (#916)
+            blocked = "The local folder has not been scanned yet"
         if blocked is None:
             return False
         # AutoQueue sends one each time the remote grows; one job covers them all
@@ -1168,10 +1176,10 @@ class CommandPipeline:
         Refused while it would put a partial copy over a better one (see
         would_overwrite_with_partial).
 
-        Held while a local delete or cleanup overlaps file_name, and started by
-        ModelUpdater._resume_held_moves after it. Callers moving a nested name or
-        retrying a failed move keep their own record, and check
-        local_delete_overlaps first.
+        Held while the local folder is missing or unreadable, or a local delete or
+        cleanup overlaps file_name, and started by ModelUpdater._resume_held_moves
+        after it. Callers moving a nested name or retrying a failed move keep their
+        own record, and check can_move_to_local_folder and local_delete_overlaps first.
         """
         pc.held_moves.discard(file_name)  # added back below if it must still wait
         pair_id = pc.pair_id
@@ -1191,6 +1199,11 @@ class CommandPipeline:
         if not os.path.exists(staging_file):
             self._logger.debug(f"Skipping move for {file_name} - not found in staging")
             self.moved_file_keys.add(move_key)
+            return False
+
+        if not can_move_to_local_folder(pc):
+            self._logger.info(f"Holding move for {file_name}: the local folder is missing or not scanned yet")
+            pc.held_moves.add(file_name)
             return False
 
         if self.would_overwrite_with_partial(file_name, pc):

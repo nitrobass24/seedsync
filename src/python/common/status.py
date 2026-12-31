@@ -62,6 +62,7 @@ class Status:
     @dataclass(eq=False)
     class ControllerStatus(StatusComponent):
         latest_local_scan_time: datetime | None = None
+        latest_local_scan_failed: bool = False
         latest_remote_scan_time: datetime | None = None
         latest_remote_scan_failed: bool | None = None
         latest_remote_scan_error: str | None = None

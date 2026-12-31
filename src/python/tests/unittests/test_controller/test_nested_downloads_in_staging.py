@@ -24,7 +24,7 @@ from controller.model_updater import ModelUpdater
 from controller.move import MoveProcess
 from controller.persist_keys import persist_key
 from controller.persist_sync import PersistSync
-from controller.scan import ActiveScanner, LocalScanner
+from controller.scan import ActiveScanner, LocalScanner, ScannerError
 from controller.scan.scanner_process import ScannerResult
 from controller.validate.validate_process import ValidateCompletedResult, ValidateFailedResult
 from lftp import LftpError, LftpJobStatus
@@ -222,14 +222,21 @@ class _StagingHarness(unittest.TestCase):
         self.addCleanup(scanner.close)
         return ScannerResult(started, scanner.scan())
 
+    def scan_local(self):
+        """What ScannerProcess makes of a local scan."""
+        started = datetime.now()
+        try:
+            return ScannerResult(started, LocalScanner(self.local).scan())
+        except ScannerError as e:
+            self.assertTrue(e.recoverable)
+            return ScannerResult(started, [], failed=True, error_message=str(e))
+
     def cycle(self, times=1, staging_scan=None):
         """Controller.process() with fresh scans, or with `staging_scan` taken earlier."""
         for _ in range(times):
             now = datetime.now()
             self.pc.remote_scan_process.pop_latest_result.return_value = ScannerResult(now, _tree(self.remote))
-            self.pc.local_scan_process.pop_latest_result.return_value = ScannerResult(
-                now, LocalScanner(self.local).scan()
-            )
+            self.pc.local_scan_process.pop_latest_result.return_value = self.scan_local()
             self.pc.active_scan_process.pop_latest_result.return_value = staging_scan or self.scan_staging()
             self.pc.lftp.status.return_value = [
                 LftpJobStatus(

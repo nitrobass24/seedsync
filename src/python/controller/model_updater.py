@@ -26,7 +26,7 @@ from .controller_persist import ControllerPersist
 from .exclude_patterns import filter_excluded_files
 from .extract import ExtractCompletedResult, ExtractFailedResult, ExtractProcess, ExtractStatus, ExtractStatusResult
 from .model_registry import ModelRegistry
-from .pair_context import PairContext
+from .pair_context import PairContext, can_move_to_local_folder, is_local_folder_unavailable
 from .persist_keys import KEY_SEP, persist_key, strip_persist_key
 from .persist_sync import PersistSync
 from .scan.scanner_process import ScannerResult
@@ -347,11 +347,14 @@ class ModelUpdater:
                     self._pipeline.spawn_move_process(name, pc)
 
     def _resume_held_moves(self) -> None:
-        """Start each move held behind a local delete or cleanup that is done.
+        """Start each move held behind a local delete or cleanup that is done, or a
+        missing local folder that is back.
 
         The move was already due when it was held, so the row's state doesn't
         matter: a partial delete can leave the root incomplete."""
         for pc in self._pair_contexts:
+            if not can_move_to_local_folder(pc):
+                continue
             for name in list(pc.held_moves):
                 if (
                     # Queued again, or a job inside it still writes there
@@ -461,6 +464,8 @@ class ModelUpdater:
         remove_extracted_keys: set[str] = set()
         for pkey in self._persist.extracted_file_names:
             for _pc in self._pair_contexts:
+                if not _pc.local_scan_received:
+                    continue  # it reads Deleted only because it wasn't looked for yet (#916)
                 bare_name = strip_persist_key(pkey, _pc.pair_id)
                 if bare_name != pkey or _pc.pair_id is None:
                     try:
@@ -630,8 +635,10 @@ class ModelUpdater:
             # this pair (changed) or this is the default pair.
             if bare_name == fail_key and pc.pair_id is not None:
                 continue
-            if self._pipeline.local_delete_overlaps(bare_name, pc) or self._pipeline.would_overwrite_with_partial(
-                bare_name, pc
+            if (
+                not can_move_to_local_folder(pc)
+                or self._pipeline.local_delete_overlaps(bare_name, pc)
+                or self._pipeline.would_overwrite_with_partial(bare_name, pc)
             ):
                 return  # still failed, so tried again next cycle
             if self._pipeline.spawn_move_process(bare_name, pc):
@@ -652,8 +659,13 @@ class ModelUpdater:
     def _update_controller_status(self) -> None:
         """Update the controller status (use most recent across all pairs).
 
-        Note: remote scans set failed/error fields; local scans don't surface errors.
+        Note: remote scans set failed/error fields; a failed local scan of any pair sets
+        only the failed field (the reason is in the log).
         """
+        # Any pair: the newest result alone would flip back with each good scan of another
+        local_failed = any(is_local_folder_unavailable(pc) for pc in self._pair_contexts)
+        if local_failed != self._context.status.controller.latest_local_scan_failed:
+            self._context.status.controller.latest_local_scan_failed = local_failed
         for pc in self._pair_contexts:
             if pc.latest_remote_scan is not None:
                 current = self._context.status.controller.latest_remote_scan_time
@@ -877,7 +889,8 @@ class ModelUpdater:
                 pc.nested_moving_with_root.add(name)
                 self._persist.staged_nested_file_names.discard(persist_key(pc.pair_id, name))
             elif (
-                not self._pipeline.local_delete_overlaps(name, pc)
+                can_move_to_local_folder(pc)
+                and not self._pipeline.local_delete_overlaps(name, pc)
                 and not any(name.startswith(job + "/") for job in pc.jobs_ended_since_scan)
                 and not self._pipeline.would_overwrite_with_partial(name, pc)
             ):
