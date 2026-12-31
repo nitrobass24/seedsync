@@ -29,7 +29,7 @@ This means **Verify FTPS Certificate** is enabled and the server's certificate c
 To fix:
 
 - If your provider's certificate is properly issued (CA-signed, matching hostname), this usually indicates a real problem worth investigating with them.
-- Otherwise, open **Settings**, turn **Verify FTPS Certificate** off, and restart. The data channel stays TLS-encrypted, but the certificate is no longer authenticated (SeedSync logs a `WARNING` each time it connects this way). See the [security note](./configuration.md#ftps-certificate-verification-security) for the trade-off.
+- Otherwise, open **Settings**, turn **Verify FTPS Certificate** off, and restart. The data channel stays TLS-encrypted, but the certificate is no longer authenticated (SeedSync logs a `WARNING` each time it starts or restarts an LFTP process this way). See the [security note](./configuration.md#ftps-certificate-verification-security) for the trade-off.
 
 If the error is a generic TLS handshake failure (not a certificate error), confirm the server actually offers FTPS on the configured **Remote FTP Port** (commonly `21`) and that it supports explicit `AUTH TLS`.
 

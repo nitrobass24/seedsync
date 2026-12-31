@@ -59,7 +59,7 @@ The only LFTP settings that FTPS mode sets itself are the ones that secure and o
 
 **Certificate verification is OFF by default.** The data channel is always TLS-encrypted, but with verification off SeedSync does **not** authenticate the server's certificate. This is **encryption without authentication**: an attacker positioned between SeedSync and the seedbox could present any certificate (a man-in-the-middle) and intercept the credential exchange. This is a real downgrade compared to SFTP, which authenticates the server via its SSH host key.
 
-The default is off because many seedboxes ship self-signed or hostname-mismatched certificates that would otherwise fail validation. Each time an FTPS transfer starts with verification off, SeedSync logs a `WARNING` so the downgrade is never silent.
+The default is off because many seedboxes ship self-signed or hostname-mismatched certificates that would otherwise fail validation. With verification off, SeedSync logs a `WARNING` each time it starts or restarts an LFTP process (one per enabled path pair), not for each transfer.
 
 **Remediation — to close the MITM exposure, do one of the following:**
 
@@ -106,7 +106,8 @@ Set them in **Settings → File Discovery → Exclude Patterns**, separated by c
 
 - **Max Parallel Downloads**: Number of items downloading simultaneously
 - **Max Total Connections**: Overall connection limit (`0` = unlimited)
-- **Max Connections Per File**: Per-file connection count for single files and directories
+- **Max Connections Per File (Single-File)**: Number of connections used to download a single file, defaults to `20`. (`pget:default-n`)
+- **Max Connections Per File (Directory)**: Number of connections used for each file in a directory download, defaults to `20`. (`mirror:use-pget-n`)
 - **Max Parallel Files**: Number of files fetched in parallel within a directory download
 - **Rename unfinished files**: Downloading files get a `.lftp` extension
 - **Bandwidth Limit**: Cap download speed with values like `500K`, `2M`, or raw bytes/sec. Set to `0` or leave empty for unlimited.
