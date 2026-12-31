@@ -68,6 +68,9 @@ class Status:
         error_msg: str | None = None
         damaged_files: tuple[DamagedFile, ...] = ()
 
+        def describe_damaged_files(self) -> str:
+            return "; ".join(f"{file.name}: {file.problem}" for file in self.damaged_files)
+
     @dataclass(eq=False)
     class ControllerStatus(StatusComponent):
         latest_local_scan_time: datetime | None = None

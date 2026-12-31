@@ -444,7 +444,7 @@
     "remoteScanWaiting": "En attente de réponse du serveur distant...",
     "remoteServerError": "Connexion au serveur distant perdue. Nouvelle tentative automatique.",
     "remoteServerErrorDetails": "Connexion au serveur distant perdue. Nouvelle tentative automatique. <br />{{error}}",
-    "damagedFiles": "La synchronisation est arrêtée, car des fichiers enregistrés sont endommagés. Aucun fichier n'a été modifié, et les réglages ne peuvent pas être enregistrés tant que le problème persiste. Réparez ou supprimez chaque fichier ci-dessous dans le dossier de configuration, puis redémarrez SeedSync. <br />{{files}}",
+    "damagedFiles": "La synchronisation est arrêtée, car des fichiers enregistrés sont endommagés ou illisibles. Aucun fichier n'a été modifié, et rien ne peut être enregistré tant que le problème persiste. Corrigez chaque fichier ci-dessous dans le dossier de configuration, puis redémarrez SeedSync. <br />{{files}}",
     "noEnabledPairs": "Toutes les paires de dossiers sont désactivées. Activez-en une dans les réglages pour lancer la synchronisation."
   },
   "format": {

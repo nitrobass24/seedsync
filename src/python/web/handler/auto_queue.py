@@ -32,8 +32,8 @@ class AutoQueueHandler(IHandler):
     @override
     def add_routes(self, web_app: WebApp):
         web_app.add_handler("/server/autoqueue/get", self.__handle_get_autoqueue)
-        web_app.add_handler("/server/autoqueue/add/<pattern>", self.__handle_add_autoqueue)
-        web_app.add_handler("/server/autoqueue/remove/<pattern>", self.__handle_remove_autoqueue)
+        web_app.add_handler("/server/autoqueue/add/<pattern>", web_app.saves(self.__handle_add_autoqueue))
+        web_app.add_handler("/server/autoqueue/remove/<pattern>", web_app.saves(self.__handle_remove_autoqueue))
 
     def __handle_get_autoqueue(self):
         patterns = list(self.__auto_queue_persist.patterns)

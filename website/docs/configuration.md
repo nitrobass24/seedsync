@@ -307,9 +307,19 @@ SeedSync reads settings from `/config/settings.cfg`. You can edit it directly if
 
 ### Damaged files
 
-SeedSync does not replace a saved file it can't read, for example one that isn't valid JSON or UTF-8, or a `settings.cfg` where a setting or section appears twice.
+SeedSync does not replace a saved file that is damaged or that it can't read, for example one that isn't valid JSON or UTF-8, or a `settings.cfg` that is cut off or where a setting or section appears twice.
 
 - **`settings.cfg`**: SeedSync does not start. The container log names the file and the problem.
-- **`path_pairs.json`, `integrations.json`, `controller.persist` or `autoqueue.persist`**: the web UI starts, but syncing stays stopped and nothing is saved. A banner names the file and the problem.
+- **`path_pairs.json`, `integrations.json`, `controller.persist` or `autoqueue.persist`**: the web UI starts, but syncing stays stopped and nothing can be saved. A banner names the file and the problem.
 
-Repair the file, or restore a copy from `/config/backups`, then restart SeedSync. Removing the file also works, but SeedSync then starts without what was in it. Without `controller.persist` it no longer knows what it has downloaded, so it can queue files again, or delete remote copies if auto-delete is on. Without `settings.cfg` the web UI has no API key.
+If the message says the file can't be read, the file itself may be fine: check its owner and permissions against `PUID` and `PGID`. Otherwise repair the file, or restore a copy from `/config/backups`. Then restart SeedSync.
+
+Removing the file also works, but SeedSync then starts without what was in it:
+
+- **`settings.cfg`**: all settings are lost, and the web UI has no API key.
+- **`path_pairs.json`**: the pairs are lost. If `settings.cfg` still has paths from before path pairs, SeedSync makes a new "Default" pair from them. New pairs don't take over the old pairs' history, even with the same folders, so files can be queued again.
+- **`integrations.json`**: the Sonarr and Radarr connections are lost, and pairs that used them can't be edited.
+- **`controller.persist`**: SeedSync no longer knows what it has downloaded, so it can queue files again, or delete remote copies if auto-delete is on.
+- **`autoqueue.persist`**: the auto-queue patterns are lost.
+
+An empty `settings.cfg` counts as a first run, and gets default settings.

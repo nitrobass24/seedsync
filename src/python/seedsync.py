@@ -87,6 +87,7 @@ class Seedsync:
         if os.path.isfile(self.config_path):
             try:
                 config = Config.from_file(self.config_path)
+                Seedsync._check_settings_not_cut_off(self.config_path)
                 # Backfill in-memory only — defer the to_file write until after
                 # the legacy [Integrations] section has been migrated, otherwise
                 # the rewrite drops the section before we can read it.
@@ -95,8 +96,8 @@ class Seedsync:
                 # Without the settings the web UI would come up with no API key, so don't start.
                 # SystemExit prints only this message; from None keeps file content out of it.
                 raise SystemExit(
-                    f"ERROR: {self.config_path} is damaged: {self._describe_load_error(e)}. "
-                    "SeedSync did not start and did not change the file. Repair or remove it, then start again."
+                    f"ERROR: {self.config_path} is damaged or can't be read: {self._describe_load_error(e)}. "
+                    "SeedSync did not start and did not change the file. Fix it, then start again."
                 ) from None
         else:
             create_default_config = True
@@ -204,10 +205,26 @@ class Seedsync:
         self.context.auto_queue_persist_path = self.auto_queue_persist_path
 
     @staticmethod
+    def _check_settings_not_cut_off(config_path: str) -> None:
+        """
+        Config gives a missing section its defaults, which for a file cut off before [Web] means no
+        API key. Every release has written these sections, [AutoQueue] right after [Web], so with it
+        there [Web] is whole. An empty file is a first run.
+        """
+        with open(config_path) as f:
+            content = f.read()
+        parser = configparser.RawConfigParser()
+        parser.read_string(content)
+        missing = [f"[{name}]" for name in ("Lftp", "Web", "AutoQueue") if not parser.has_section(name)]
+        if content.strip() and missing:
+            raise PersistError(f"missing section {', '.join(missing)}, the file may be cut off")
+
+    @staticmethod
     def _describe_load_error(e: Exception) -> str:
         """Describe why a saved file can't be loaded without quoting it: it can hold passwords and keys."""
         if isinstance(e, OSError):
-            return e.strerror or type(e).__name__
+            hint = " (check its owner and permissions, PUID and PGID)" if isinstance(e, PermissionError) else ""
+            return f"the file can't be read: {e.strerror or type(e).__name__}{hint}"
         if not isinstance(e, ConfigError | PersistError):
             return type(e).__name__
         cause = e.__cause__
@@ -336,10 +353,9 @@ class Seedsync:
 
     def _can_start_controller(self) -> bool:
         """Initial checks to see if we should bother starting the controller"""
-        damaged_files = self.context.status.server.damaged_files
-        if damaged_files:
-            problems = "; ".join(f"{file.name}: {file.problem}" for file in damaged_files)
-            log_msg = error_msg = Localization.Error.DAMAGED_FILES.format(problems)
+        server = self.context.status.server
+        if server.damaged_files:
+            log_msg = error_msg = Localization.Error.DAMAGED_FILES.format(server.describe_damaged_files())
         elif Seedsync._detect_incomplete_config(self.context.config):
             log_msg = "Config is incomplete"
             error_msg = Localization.Error.SETTINGS_INCOMPLETE
@@ -348,8 +364,8 @@ class Seedsync:
         if self.context.args.exit:
             raise AppError(log_msg)
         self.context.logger.error(log_msg)
-        self.context.status.server.up = False
-        self.context.status.server.error_msg = error_msg
+        server.up = False
+        server.error_msg = error_msg
         return False
 
     def _handle_controller_failure(self, controller_job: ControllerJob, e: Exception) -> None:
