@@ -885,16 +885,18 @@ class CommandPipeline:
                 if persist_key(pair.pair_id, root) not in self._persist.downloaded_file_names:
                     continue
             return f"'{pair.name}' uses the same local folder and has, or had, '{root}'"
-        # Nothing is known about what a configured pair without a context (disabled, or
-        # added since startup) has here, so its folder must not overlap the cleaned one (#953)
+        # Nothing is known about what a pair has in its configured folder unless it runs there:
+        # not if it is disabled, or was added or changed since startup (#953)
         cleaned = os.path.realpath(os.path.join(pc.local_path, name))
-        running = {pair.pair_id for pair in self._pair_contexts}
+        running = {(pair.pair_id, os.path.realpath(pair.local_path)) for pair in self._pair_contexts}
         for pair in self._context.path_pairs_config.pairs:
             folder = os.path.realpath(pair.local_path)
-            if pair.id not in running and os.path.commonpath([cleaned, folder]) in (cleaned, folder):
+            if pair.id == pc.pair_id or (pair.id, folder) in running:
+                continue
+            if os.path.commonpath([cleaned, folder]) in (cleaned, folder):
                 return (
                     f"it may hold files of '{pair.name}', a path pair that is not running "
-                    "and has an overlapping local folder"
+                    "in its overlapping local folder"
                 )
         return None
 

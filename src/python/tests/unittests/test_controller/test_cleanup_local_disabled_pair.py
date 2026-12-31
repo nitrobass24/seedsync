@@ -1,7 +1,8 @@
-"""Cleanup Local next to configured pairs that aren't running (#953), through the
+"""Cleanup Local next to configured pairs that aren't running in their folder (#953), through the
 real pipeline, updater, scanner and cleanup on real dirs."""
 
 import os
+from typing import override
 from unittest.mock import MagicMock, patch
 
 from common import PathPair
@@ -17,6 +18,7 @@ _StagingHarness = staging_tests.TestEmptyStagingDirs.__base__
 class _InlineCleanup(CleanupLocalProcess):
     """Does its work in start(), and keeps an exception for propagate_exception()."""
 
+    @override
     def start(self):
         self.error = None
         try:
@@ -24,15 +26,18 @@ class _InlineCleanup(CleanupLocalProcess):
         except RuntimeError as e:
             self.error = e
 
+    @override
     def is_alive(self):
         return False
 
+    @override
     def propagate_exception(self):
         if self.error is not None:
             raise self.error
 
 
 class TestCleanupLocalDisabledPair(_StagingHarness):
+    @override
     def setUp(self):
         super().setUp()
         patcher = patch("controller.command_pipeline.CleanupLocalProcess", _InlineCleanup)
@@ -40,6 +45,7 @@ class TestCleanupLocalDisabledPair(_StagingHarness):
         self.addCleanup(patcher.stop)
         self.context.config.controller.use_staging = False
         self.downloads = self._tempdir()
+        self.other_runs_at = None
         self.set_local("tv")
         self.remote[:] = ["Show/Extras/a", "Show/ep1"]
         self.write("Show/Extras/a")
@@ -51,6 +57,7 @@ class TestCleanupLocalDisabledPair(_StagingHarness):
         os.makedirs(self.local, exist_ok=True)
         self.context.path_pairs_config.pairs = [PathPair(PAIR, "one", "/remote", self.local)]
 
+    @override
     def write(self, path, size=10, root=None):
         super().write(path, size, root or self.local)
 
@@ -62,6 +69,9 @@ class TestCleanupLocalDisabledPair(_StagingHarness):
     def clean(self, name="Show"):
         self.start()
         self.cycle()
+        if self.other_runs_at is not None:
+            other = MagicMock(pair_id="p2", local_path=os.path.join(self.downloads, self.other_runs_at))
+            self.pipeline._pair_contexts = [self.pc, other]
         command, callback = Command(Command.Action.CLEANUP_LOCAL, name, PAIR), MagicMock()
         command.add_callback(callback)
         self.pipeline.queue(command)
@@ -75,7 +85,7 @@ class TestCleanupLocalDisabledPair(_StagingHarness):
         callback.on_success.assert_not_called()
         callback.on_failure.assert_called_once_with(
             f"Cannot clean up '{name}': it may hold files of 'two', a path pair that is not running "
-            "and has an overlapping local folder"
+            "in its overlapping local folder"
         )
 
     def assert_cleaned(self, name="Show"):
@@ -117,6 +127,34 @@ class TestCleanupLocalDisabledPair(_StagingHarness):
         """It is enabled, but gets no context until the restart"""
         self.add_other("tv", enabled=True)
         self.assert_refused()
+
+    def test_refused_when_a_running_pairs_folder_was_changed_to_this_one(self):
+        """It works in its old folder until the restart"""
+        self.other_runs_at = "old"
+        for path in ("tv", "tv/Show/two", "."):
+            with self.subTest(path=path):
+                self.set_local("tv")
+                self.add_other(path, enabled=True)
+                self.assert_refused()
+
+    def test_running_pair_in_its_configured_folder_is_left_to_the_other_check(self):
+        """Also when the configured path is a symlink to where it runs"""
+        os.symlink(os.path.join(self.downloads, "tv"), os.path.join(self.downloads, "link"))
+        self.other_runs_at = "tv"
+        self.add_other("link", enabled=True)
+        self.assert_cleaned()
+
+    def test_changing_its_own_folder_does_not_block_a_pairs_cleanup(self):
+        """It cleans the folder it runs in, not the new one"""
+        self.write("Show/ep2", root=os.path.join(self.downloads, "new"))
+        for path in ("new", "tv/Show"):
+            with self.subTest(path=path):
+                self.write("Show/ep2")
+                self.context.path_pairs_config.pairs = [
+                    PathPair(PAIR, "one", "/remote", os.path.join(self.downloads, path))
+                ]
+                self.assert_cleaned()
+        self.assertEqual({"Show/ep2"}, self.files(os.path.join(self.downloads, "new")))
 
     def test_allowed_when_a_disabled_pairs_folder_is_elsewhere(self):
         """Next to this one, with it as a name prefix, or beside the cleaned folder in it"""
