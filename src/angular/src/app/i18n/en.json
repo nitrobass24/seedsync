@@ -444,6 +444,7 @@
     "remoteScanWaiting": "Waiting for remote server to respond...",
     "remoteServerError": "Lost connection to remote server. Retrying automatically.",
     "remoteServerErrorDetails": "Lost connection to remote server. Retrying automatically. <br />{{error}}",
+    "localScanError": "A local folder is missing or can't be read. Its downloads are on hold until it is back. See the logs for its path.",
     "noEnabledPairs": "All path pairs are disabled. Enable a pair in Settings to start syncing."
   },
   "format": {

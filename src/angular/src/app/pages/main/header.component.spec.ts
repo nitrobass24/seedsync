@@ -23,6 +23,7 @@ function makeStatus(overrides: Partial<{
       ...overrides.server,
     },
     controller: {
+      latestLocalScanFailed: false,
       latestRemoteScanTime: new Date(),
       latestRemoteScanFailed: false,
       latestRemoteScanError: null,
@@ -114,6 +115,21 @@ describe('HeaderComponent', () => {
     expect(warning).toBeDefined();
     expect(warning!.text).toBe(Localization.Notification.STATUS_REMOTE_SERVER_ERROR_DETAILS);
     expect(warning!.params).toEqual({ error: 'Timeout' });
+  });
+
+  // --- Local scan failed ---
+
+  it('should show WARNING notification until the local folder can be scanned again', () => {
+    let notifications: Notification[] = [];
+    notificationService.notifications$.subscribe(n => notifications = n);
+
+    statusSubject.next(makeStatus({ controller: { latestLocalScanFailed: true } }));
+    expect(notifications.map(n => [n.level, n.text])).toEqual([
+      [NotificationLevel.WARNING, Localization.Notification.STATUS_LOCAL_SCAN_ERROR],
+    ]);
+
+    statusSubject.next(makeStatus());
+    expect(notifications).toEqual([]);
   });
 
   // --- No enabled pairs ---

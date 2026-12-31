@@ -7,6 +7,7 @@ export interface ServerStatus {
     errorMessage: string | null;
   };
   controller: {
+    latestLocalScanFailed: boolean;
     latestRemoteScanTime: Date | null;
     latestRemoteScanFailed: boolean;
     latestRemoteScanError: string | null;
@@ -25,6 +26,7 @@ export interface ServerStatusJson {
   };
   controller: {
     latest_local_scan_time: string | null;
+    latest_local_scan_failed: boolean;
     latest_remote_scan_time: string | null;
     latest_remote_scan_failed: boolean;
     latest_remote_scan_error: string | null;
@@ -44,6 +46,7 @@ export function serverStatusFromJson(json: ServerStatusJson): ServerStatus {
       errorMessage: json.server.error_msg,
     },
     controller: {
+      latestLocalScanFailed: json.controller.latest_local_scan_failed,
       latestRemoteScanTime,
       latestRemoteScanFailed: json.controller.latest_remote_scan_failed,
       latestRemoteScanError: json.controller.latest_remote_scan_error,

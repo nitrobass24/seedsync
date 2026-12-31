@@ -67,6 +67,12 @@ export class HeaderComponent implements OnInit {
         : undefined,
     },
     {
+      key: 'localScanError',
+      shouldShow: status => status.server.up && status.controller.latestLocalScanFailed,
+      level: NotificationLevel.WARNING,
+      text: () => Localization.Notification.STATUS_LOCAL_SCAN_ERROR,
+    },
+    {
       key: 'noEnabledPairs',
       shouldShow: status => status.server.up && status.controller.noEnabledPairs,
       level: NotificationLevel.WARNING,
