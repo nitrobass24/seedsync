@@ -20,7 +20,7 @@ from timeout_decorator import timeout_decorator
 import lftp.lftp as lftp_mod
 from controller.command_pipeline import CommandPipeline
 from controller.model_updater import ModelUpdater
-from lftp import Lftp, LftpJobStatusParserError
+from lftp import Lftp, LftpError
 from model import ModelFile
 from tests.integration.test_web.test_web_app import BaseTestWebApp
 
@@ -168,7 +168,7 @@ class TestLftpPasswordExposure(BaseTestWebApp):
             try:
                 lftp.status()
                 self.fail("lftp must die")
-            except (pexpect.EOF, lftp_mod.LftpError):
+            except LftpError:
                 logging.getLogger().exception("Caught exception")
         self._assert_no_password(logs)
 
@@ -178,7 +178,7 @@ class TestLftpPasswordExposure(BaseTestWebApp):
         with self.assertLogs(level="DEBUG") as logs:
             for _ in range(lftp_mod.MAX_CONSECUTIVE_STATUS_ERRORS - 1):
                 self.assertIsNone(lftp.status())
-            with self.assertRaises(LftpJobStatusParserError) as ctx:
+            with self.assertRaises(LftpError) as ctx:
                 lftp.status()
         text = "".join(traceback.format_exception(ctx.exception))
         self.assertIn("garbage", text)

@@ -22,10 +22,10 @@ from .job_status_parser import (
     redact_credentials,
 )
 
-# How many consecutive status parse errors before error propagates out.
-# Set high enough to ride out persistent lftp output quirks (e.g. Unraid
-# PTY line-wrapping) without crashing the app.  At 0.5 s poll interval,
-# 10 errors ≈ 5 seconds of degraded status before fatal.
+# How many consecutive status parse errors before status() raises LftpError
+# instead of returning None.  Set high enough to ride out persistent lftp output
+# quirks (e.g. Unraid PTY line-wrapping).  At 0.5 s poll interval, 10 errors
+# ≈ 5 seconds of degraded status before every caller reports it as an error.
 MAX_CONSECUTIVE_STATUS_ERRORS = 10
 
 # How many consecutive pexpect timeouts before we restart the lftp process
@@ -246,6 +246,8 @@ class Lftp:
         """
         Decorator that checks for a valid process before executing
         the decorated method. Attempts restart if process is dead.
+        A process that fails during the method raises LftpError, the only
+        error callers handle; if it died, the next command restarts it.
         :param method:
         :return:
         """
@@ -260,7 +262,11 @@ class Lftp:
                     # "ftp:ssl-force is not enabled" raised during the restart's
                     # __setup — instead of swallowing it.
                     raise LftpError(f"lftp process is not running and restart failed: {e}") from e
-            return method(inst, *args, **kwargs)
+            try:
+                return method(inst, *args, **kwargs)
+            except (pexpect.exceptions.ExceptionPexpect, OSError) as e:
+                # Only the type: pexpect's text is a multi-line dump of the process
+                raise LftpError(f"lftp process failed while running a command ({type(e).__name__})") from e
 
         return wrapper
 
@@ -621,12 +627,12 @@ class Lftp:
         try:
             statuses = self.__job_status_parser.parse(out)
             self.__consecutive_status_errors = 0
-        except LftpJobStatusParserError:
+        except LftpJobStatusParserError as e:
             self.__consecutive_status_errors += 1
             if self.__consecutive_status_errors < MAX_CONSECUTIVE_STATUS_ERRORS:
                 self.logger.warning(f"Ignoring status error (count={self.__consecutive_status_errors})")
                 return None
-            raise
+            raise LftpError("lftp job status could not be parsed") from e
         return statuses
 
     def queue(self, name: str, is_dir: bool, exclude_patterns: list[str] | None = None):
