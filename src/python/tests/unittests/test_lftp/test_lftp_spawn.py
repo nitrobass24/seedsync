@@ -493,6 +493,23 @@ class TestLftpFailureIsAnLftpError(unittest.TestCase):
                 self.assertIn("set ftp:ssl-force true", restarted.sendlines)
                 self.assertTrue(restarted.sendlines[-1].startswith("queue "))
 
+    @timeout_decorator.timeout(5)
+    def test_process_that_cannot_be_killed_is_given_up(self):
+        """close() closes the fd before it raises, so another file may have its number by now"""
+        lftp, stuck = self._make()
+        stuck.expect = self._raise_timeout
+        error = lftp_mod.pexpect.exceptions.ExceptionPexpect("Could not terminate the child.")
+        with patch.object(stuck, "close", side_effect=error):  # still alive after it
+            for _ in range(lftp_mod.MAX_CONSECUTIVE_TIMEOUTS - 1):
+                self.assertIsNone(lftp.status())
+            with self.assertRaises(LftpError):
+                lftp.status()
+            sent = list(stuck.sendlines)
+            lftp.queue("a.mkv", False)
+        self.assertEqual(sent, stuck.sendlines)
+        self.assertEqual(2, len(self.spawned))
+        self.assertTrue(self.spawned[-1].sendlines[-1].startswith("queue "))
+
     def _raise_timeout(self, *_args, **_kwargs):
         raise self.TIMEOUT
 

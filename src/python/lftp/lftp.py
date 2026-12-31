@@ -165,8 +165,10 @@ class Lftp:
         replaying all cached settings
         """
         self.logger.warning("Restarting lftp process")
-        if self.__process is not None and self.__process.isalive():
-            self.__process.close(force=True)
+        # Let go of it first: if it can't be killed, close() raises after closing the fd
+        process, self.__process = self.__process, None
+        if process is not None and process.isalive():
+            process.close(force=True)
         try:
             self.__spawn_process()
             # Replay cached settings
