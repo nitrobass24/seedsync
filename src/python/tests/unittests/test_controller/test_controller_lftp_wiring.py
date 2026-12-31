@@ -136,6 +136,12 @@ class TestControllerLftpWiring(unittest.TestCase):
                     patch("controller.controller.CommandPipeline") as mock_pipeline,
                     patch("controller.controller.ModelUpdater") as mock_updater,
                     patch("controller.controller.configure_lftp"),
+                    # These allocate semaphores, which musl caps at 256 per process (#654)
+                    patch("controller.controller.MultiprocessingLogger"),
+                    patch("controller.controller.ExtractProcess"),
+                    patch("controller.controller.ValidateProcess"),
+                    patch("controller.controller.ActiveScanner"),
+                    patch("controller.controller.ScannerProcess"),
                 ):
                     Controller(ctx, ControllerPersist())
 
