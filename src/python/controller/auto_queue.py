@@ -321,10 +321,11 @@ class AutoQueue:
                 ModelFile.State.EXTRACTED,
                 ModelFile.State.VALIDATED,
             )
-            # A local scan caught up with a finished download of a smaller version. Not on a
-            # remote change: that can be a same-size version that was never downloaded
+            # A local scan caught up with a finished download of a smaller version. Not when only
+            # the remote changed, even at the same total: that version may never have been downloaded
             hold_ended = (
-                old_file.remote_size == new_file.remote_size
+                old_file.local_size != new_file.local_size
+                and old_file.remote_size == new_file.remote_size
                 and self.__has_file_larger_than_remote(old_file)
                 and not self.__has_file_larger_than_remote(new_file)
             )

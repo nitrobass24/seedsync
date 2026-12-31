@@ -442,6 +442,12 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(ep1=15)]))
         self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(ep1=20)]))
 
+    def test_remote_change_that_keeps_the_total_does_not_send_a_held_auto_delete(self):
+        """The new 'a' was never downloaded"""
+        self._build(auto_validate=False)
+        self._cycle(remote=[_folder(a=15, b=5)], local=[_folder(a=20, b=5)])
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(a=20)]))
+
     def test_size_refusal_is_logged_once(self):
         self._build(auto_validate=False)
         with self.assertLogs(self.auto_queue.logger, "INFO") as logs:
