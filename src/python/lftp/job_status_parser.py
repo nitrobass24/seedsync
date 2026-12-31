@@ -18,11 +18,10 @@ _CREDENTIAL_URL_REGEX = re.compile(r"(\w+://[^:/@\s]+):[^@/\s]+@")
 
 def redact_credentials(text: str) -> str:
     """Replace the password in any ``scheme://user:password@host`` URL with
-    ``***`` before the text is logged. lftp echoes the credentialed connection
-    URL in ``jobs -v`` output — notably ``ftp://user:pass@host`` under FTPS,
-    where a password is always present — so raw output must be scrubbed before
-    it reaches any error/debug log. URLs with an empty password (e.g. key-based
-    SFTP, ``sftp://user:@host``) are left untouched."""
+    ``***`` before the text is logged. lftp no longer gets the password on its
+    command line, so its ``jobs -v`` URLs should not contain it and this is a
+    second line of defence. URLs with an empty password (e.g. key-based SFTP,
+    ``sftp://user:@host``) are left untouched."""
     return _CREDENTIAL_URL_REGEX.sub(r"\1:***@", text)
 
 

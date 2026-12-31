@@ -1,6 +1,7 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import logging
+import re
 import time
 from collections.abc import Iterable
 from socketserver import ThreadingMixIn
@@ -75,7 +76,8 @@ class _RequestLoggingMiddleware:
 
     def __call__(self, environ: WSGIEnvironment, start_response: StartResponse) -> Iterable[bytes]:
         method = environ.get("REQUEST_METHOD", "")
-        path = environ.get("PATH_INFO", "")
+        # A settings save carries the value (password, API key, webhook URL) in the path
+        path = re.sub(r"^(/server/config/set/[^/]+/[^/]+/).+", r"\1***", environ.get("PATH_INFO", ""), flags=re.DOTALL)
         start = time.monotonic()
         status_code = None
 

@@ -5,6 +5,7 @@ import logging
 import multiprocessing
 import os
 import platform
+import re
 import shutil
 import signal
 import sys
@@ -90,7 +91,8 @@ class Seedsync:
                 # the rewrite drops the section before we can read it.
                 backfill_pending = Seedsync._backfill_config_defaults(config)
             except (ConfigError, PersistError) as e:
-                logging.warning(f"Failed to load config ({e!s}), backing up and using defaults")
+                reason = self._describe_config_error(e)
+                logging.warning(f"Failed to load config ({reason}), backing up and using defaults")
                 Seedsync.__backup_file(self.config_path)
                 create_default_config = True
         else:
@@ -183,6 +185,17 @@ class Seedsync:
         # Set persist paths on context (these are determined after context creation)
         self.context.controller_persist_path = self.controller_persist_path
         self.context.auto_queue_persist_path = self.auto_queue_persist_path
+
+    @staticmethod
+    def _describe_config_error(e: ConfigError | PersistError) -> str:
+        """Describe a settings.cfg load error without quoting the file, which holds the password."""
+        cause = e.__cause__
+        if isinstance(cause, configparser.MissingSectionHeaderError):
+            return f"{type(cause).__name__} at line {cause.lineno}"
+        if isinstance(cause, configparser.ParsingError):
+            return f"{type(cause).__name__} at line {', '.join(str(lineno) for lineno, _ in cause.errors)}"
+        # ConfigError puts the bad value in "(...)"; an indented next line is part of that value
+        return re.sub(r" \(.*\)", "", str(e), flags=re.DOTALL)
 
     def run(self):
         self.context.logger.info("Starting SeedSync")

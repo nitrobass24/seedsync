@@ -128,6 +128,23 @@ class TestLftpJobStatusParser(unittest.TestCase):
         self.assertEqual(1, len(statuses))
         self.assertEqual("a", statuses[0].name)
 
+    def test_url_without_a_password(self):
+        """With --env-password, lftp prints user@host instead of user:password@host (#920)."""
+        for url in ("sftp://u@h", "ftp://u@h"):
+            with self.subTest(url=url):
+                output = (
+                    f"[0] queue ({url})  -- 15.8 KiB/s\n"
+                    f"{url}/home/u\n"
+                    "Now executing: [1] pget -c /tmp/a.mkv -o /tmp/local/ -- 10 B/s\n"
+                    "Commands queued:\n"
+                    " 1. mirror -c /tmp/b /tmp/local/ \n"
+                    "[1] pget -c /tmp/a.mkv -o /tmp/local/  -- 10 B/s\n"
+                    f"    {url}/home/u\n"
+                    "    `/tmp/a.mkv' at 10 (1%) 10b/s eta:4m [Receiving data]\n"
+                )
+                statuses = LftpJobStatusParser().parse(output)
+                self.assertEqual({"a.mkv", "b"}, {status.name for status in statuses})
+
     def test_jobs_v_echo_interleaved_mid_filename(self):
         """Test that 'jobs -v' echo interleaved mid-filename doesn't crash the parser.
         This reproduces a real crash where pexpect echoed the command in the middle
