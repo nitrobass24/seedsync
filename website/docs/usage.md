@@ -69,6 +69,8 @@ Cleanup Local refuses a folder that is, or sits below, a symlink to somewhere ou
 
 When two path pairs use the same local folder, Cleanup Local is also refused, with an error message, for a folder the other pair has or had (downloaded earlier, its remote copy since deleted), and while the other pair's remote listing is not available yet: what is missing from one pair's remote may be the other's download. Delete Local still works.
 
+A path pair doesn't run in its local folder while it is disabled, or until the next restart if it is new, was just enabled or had its Local Path changed. The folder isn't scanned for it then, so SeedSync can't tell which files are its. Cleanup Local is refused, with an error message, for a folder that is inside, contains, or is the local folder of such a pair. Restart if the pair is new, was just enabled or had its Local Path changed. If you no longer need it, delete it or change its folder.
+
 ### Nested folder navigation
 
 By default the Dashboard works on top-level items only: queueing a folder transfers everything in it. Turn on **Settings → Other Settings → Enable nested folder navigation** to work inside folders.
@@ -91,7 +93,7 @@ AutoQueue can automatically queue new files discovered on the remote server.
 
 - **Patterns only** lets you limit auto-queueing to specific matches.
 - **Auto extract** automatically extracts archives after download completes.
-- **Delete from remote after download** automatically removes files from the remote server after download, keeping your seedbox from filling up. When both auto-extract and delete-from-remote are enabled, extraction runs before deletion. With auto-validate on, deletion waits for validation to pass instead.
+- **Delete from remote after download** automatically removes files from the remote server after download, keeping your seedbox from filling up. When both auto-extract and delete-from-remote are enabled, extraction runs before deletion. With auto-validate on, deletion waits for validation to pass instead. The remote copy is kept if any file in the item is larger locally than on the remote server; see [AutoQueue settings](./configuration.md#autoqueue).
 - An automatic queue waits for a running Cleanup Local of the item, or a Delete Local or Cleanup Local of something inside it, to end; it is skipped if the item itself is being deleted locally, so queue it by hand if you still want it.
 - Patterns are managed from the AutoQueue page.
 

@@ -315,6 +315,68 @@ class TestBackfillConfigDefaults(unittest.TestCase):
         self.assertEqual(original_dict, config.as_dict())
 
 
+class TestPasswordRequired(unittest.TestCase):
+    """When a blank or placeholder password leaves the config incomplete (#942)."""
+
+    def _start(self, path):
+        """What startup does with settings.cfg: load, backfill, save if changed, check"""
+        config = Config.from_file(path)
+        if Seedsync._backfill_config_defaults(config):
+            config.to_file(path)
+        return config, Seedsync._detect_incomplete_config(config)
+
+    def test_password_required_unless_key_login_over_ssh(self):
+        dummy = Config.DUMMY_VALUE
+        for protocol, use_ssh_key, password, incomplete, stored in (
+            ("sftp", True, "", False, ""),
+            ("sftp", True, dummy, False, dummy),
+            ("sftp", True, "S3CRET", False, "S3CRET"),
+            ("sftp", False, "", True, dummy),
+            ("sftp", False, dummy, True, dummy),
+            ("ftps", True, "", True, dummy),
+            ("ftps", True, dummy, True, dummy),
+            ("ftps", True, "S3CRET", False, "S3CRET"),
+        ):
+            with (
+                self.subTest(protocol=protocol, use_ssh_key=use_ssh_key, password=password),
+                tempfile.TemporaryDirectory() as tmpdir,
+            ):
+                path = os.path.join(tmpdir, "settings.cfg")
+                config = Seedsync._create_default_config()
+                config.lftp.remote_address = "value"
+                config.lftp.remote_username = "value"
+                config.lftp.remote_path = "value"
+                config.lftp.local_path = "value"
+                config.lftp.protocol = protocol
+                config.lftp.use_ssh_key = use_ssh_key
+                config.lftp.remote_password = password
+                config.to_file(path)
+
+                # The second start reads what the first one saved, then a Settings change saves again
+                for _ in range(2):
+                    config, detected = self._start(path)
+                    self.assertEqual(incomplete, detected)
+                    config.to_file(path)
+                    with open(path) as f:
+                        self.assertIn(f"remote_password = {stored}\n", f.read())
+
+    def test_blank_password_is_incomplete_again_when_key_login_is_turned_off(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "settings.cfg")
+            config = Seedsync._create_default_config()
+            for key in ("remote_address", "remote_username", "remote_path", "local_path"):
+                config.lftp.set_property(key, "value")
+            config.lftp.use_ssh_key = True
+            config.lftp.remote_password = ""
+            config.to_file(path)
+            config, detected = self._start(path)
+            self.assertFalse(detected)
+
+            config.lftp.use_ssh_key = False
+            config.to_file(path)
+            self.assertTrue(self._start(path)[1])
+
+
 class TestLoadPathPairsConfig(unittest.TestCase):
     """Tests for Seedsync._load_path_pairs_config()."""
 
@@ -343,6 +405,19 @@ class TestLoadPathPairsConfig(unittest.TestCase):
         self.assertEqual("/local/data", ppc.pairs[0].local_path)
         # File should have been persisted
         self.assertTrue(os.path.isfile(self.path_pairs_path))
+
+    def test_migration_keeps_global_auto_queue_setting(self):
+        """The migrated pair's flag replaces [AutoQueue] enabled, so it must start with the same value (#936)."""
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as tmpdir:
+                path = os.path.join(tmpdir, "path_pairs.json")
+                config = self._make_config_with_paths("/remote/data", "/local/data")
+                config.autoqueue.enabled = enabled
+                ppc = Seedsync._load_path_pairs_config(path, config)
+
+                self.assertIs(enabled, ppc.pairs[0].auto_queue)
+                with open(path) as f:
+                    self.assertIs(enabled, json.load(f)["path_pairs"][0]["auto_queue"])
 
     def test_no_migration_with_dummy_values(self):
         """path_pairs.json absent, dummy sentinel values -> returns empty config."""
@@ -516,6 +591,19 @@ class TestCreateLogger(unittest.TestCase):
         with tempfile.TemporaryDirectory() as logdir:
             self.assertEqual({logging.StreamHandler, RotatingFileHandler}, self._handler_types(logdir))
             self.assertTrue(os.path.exists(os.path.join(logdir, "test-create-logger.log")))
+
+    def test_file_name_that_is_not_utf8_reaches_the_log_file(self):
+        """#955: a strict file handler drops the whole line."""
+        with tempfile.TemporaryDirectory() as logdir, patch("sys.stdout", io.StringIO()):
+            logger = Seedsync._create_logger("test-create-logger", "INFO", logdir)
+            try:
+                logger.error("Checksum mismatch for caf\udce9.txt")
+            finally:
+                for h in logger.handlers[:]:
+                    h.close()
+                    logger.removeHandler(h)
+            with open(os.path.join(logdir, "test-create-logger.log"), encoding="utf-8") as f:
+                self.assertIn("Checksum mismatch for caf\\udce9.txt", f.read())
 
     def test_unopenable_log_file_falls_back_to_stdout(self):
         """A log file left behind by a previous PUID must not stop startup."""

@@ -27,7 +27,7 @@ from .exclude_patterns import filter_excluded_files
 from .extract import ExtractCompletedResult, ExtractFailedResult, ExtractProcess, ExtractStatus, ExtractStatusResult
 from .model_registry import ModelRegistry
 from .pair_context import PairContext
-from .persist_keys import persist_key, strip_persist_key
+from .persist_keys import KEY_SEP, persist_key, strip_persist_key
 from .persist_sync import PersistSync
 from .scan.scanner_process import ScannerResult
 from .validate import (
@@ -51,6 +51,11 @@ _SETTLED_STATES = frozenset(
 )
 # Of those, the ones that are moved out of staging
 _MOVED_SETTLED_STATES = _SETTLED_STATES - {ModelFile.State.DELETED, ModelFile.State.EXTRACT_FAILED}
+# The builder gives these only to a root it has complete, or already recorded as downloaded
+_COMPLETE_STATES = _SETTLED_STATES - {ModelFile.State.DELETED} | {
+    ModelFile.State.DOWNLOADED,
+    ModelFile.State.MOVE_FAILED,
+}
 
 
 class ModelUpdater:
@@ -264,14 +269,17 @@ class ModelUpdater:
 
     def _handle_downloaded_file(self, diff: ModelDiff, pc: PairContext | None) -> None:
         """Handle a newly downloaded file: persist, staging move."""
+        if diff.new_file is None or diff.new_file.state not in _COMPLETE_STATES:
+            return
+        # Also one that never showed as Downloaded, such as Extracting -> Extracted
+        pkey = persist_key(diff.new_file.pair_id, diff.new_file.name)
+        if pkey not in self._persist.downloaded_file_names:  # a sync per row is slow at startup
+            self._persist.downloaded_file_names.add(pkey)
+            self.sync_persist_to_all_builders()
         if not self._is_newly_downloaded(diff):
             return
 
-        assert diff.new_file is not None
         assert pc is not None
-        pkey = persist_key(diff.new_file.pair_id, diff.new_file.name)
-        self._persist.downloaded_file_names.add(pkey)
-        self.sync_persist_to_all_builders()
 
         # lftp creates 0664/0775 whatever the umask; honour UMASK ourselves (#811).
         # With staging on, MoveProcess applies the modes at the final location
@@ -370,9 +378,9 @@ class ModelUpdater:
         skipped, and a name the scan found gone may produce no new diff.
 
         With both in, this also drops whatever was seeded from the staging dir
-        at startup that isn't a download: a download whose job ended is
+        at startup that isn't a finished download: one a scan had complete is
         persisted, so it reads DOWNLOADED once the listing doesn't have it. A
-        row still DEFAULT with no remote size is some other file left there.
+        row still DEFAULT with no remote size was never seen complete.
 
         Reads the pair's own model: the aggregate one can leave out a staged
         local-only row when another pair with the same local_path has that name."""
@@ -480,8 +488,15 @@ class ModelUpdater:
         model_keys: set[str] = set()
         for f in self._registry.get_all_files():
             model_keys.add(persist_key(f.pair_id, f.name))
+        # A pair disabled at startup has no context, so no rows: keep its records
+        # for when it is enabled again (#954).
+        pairs_without_rows = {pair.id for pair in self._context.path_pairs_config.pairs} - {
+            pc.pair_id for pc in self._pair_contexts
+        }
         absent_keys: set[str] = set()
         for pkey in self._persist.downloaded_file_names:
+            if pkey.partition(KEY_SEP)[0] in pairs_without_rows:
+                continue
             if pkey not in model_keys and pkey not in self._pipeline.moved_file_keys:
                 absent_keys.add(pkey)
         if absent_keys:
@@ -547,9 +562,14 @@ class ModelUpdater:
 
         # Process validation failures
         for result in latest_failed_validations:
-            self._logger.error(f"Validation failed for '{result.name}': {result.error_message}")
             pkey = persist_key(result.pair_id, result.name)
             self._pipeline.pending_validation_keys.discard(pkey)
+            pc = self._pipeline.find_pair_by_id(result.pair_id)
+            if pc is not None and self._misses_only_deleted_files(result, pc):
+                # As for a pass: it says nothing about what is left, so a Corrupt record stays
+                self._logger.info(f"Ignoring the failed validation of '{result.name}': it only misses deleted files")
+                continue
+            self._logger.error(f"Validation failed for '{result.name}': {result.error_message}")
             if result.is_checksum_mismatch:
                 # Checksum mismatch -- mark as corrupt
                 self._pipeline.validation_retries.settled(pkey)
@@ -563,6 +583,13 @@ class ModelUpdater:
                 self._logger.warning(
                     f"Validation error for '{result.name}' (not marking corrupt): {result.error_message}"
                 )
+
+    @staticmethod
+    def _misses_only_deleted_files(result: ValidateFailedResult, pc: PairContext) -> bool:
+        """True if all the check found wrong is that files a Delete Local removed are missing.
+        A wrong checksum, or a file missing for another reason, still counts (#956)."""
+        deleted = tuple(name + "/" for name in pc.deleted_since_scan)
+        return bool(result.missing_files) and all((file + "/").startswith(deleted) for file in result.missing_files)
 
     def _retry_failed_moves(self) -> None:
         """Re-spawn staging->final moves that previously failed, within the session.
@@ -767,19 +794,17 @@ class ModelUpdater:
                         self.sync_persist_to_all_builders()
 
     def _detect_lftp_completions(self, pc: PairContext, lftp_statuses: list[LftpJobStatus] | None) -> None:
-        """Detect LFTP download completions and update persist/pending state."""
+        """Detect ended LFTP jobs and update pending state. A job that ended may not have
+        finished (Stop, an error), so it is only recorded as downloaded once a scan has it
+        complete (see _handle_downloaded_file)."""
         pc.lftp_job_names = None if lftp_statuses is None else {s.name for s in lftp_statuses}
         if lftp_statuses is not None:
             current_downloading = {s.name for s in lftp_statuses if s.state == LftpJobStatus.State.RUNNING}
             just_completed = pc.prev_downloading_file_names - current_downloading
             if just_completed:
                 for name in just_completed:
-                    self._logger.info(f"Download completed (LFTP job finished): {name}")
+                    self._logger.info(f"Download job ended: {name}")
                     pc.jobs_ended_since_scan[name] = datetime.now()
-                self._persist.downloaded_file_names.update(
-                    persist_key(pc.pair_id, n) for n in just_completed if not is_nested_name(n)
-                )
-                self.sync_persist_to_all_builders()
                 # Same "/" filter as active_downloading_file_names below, same
                 # reason: pending_completion feeds active_scanner too (see the
                 # comment on that assignment). A nested name slipping through

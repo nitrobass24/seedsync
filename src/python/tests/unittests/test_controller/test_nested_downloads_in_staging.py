@@ -5,6 +5,7 @@ real pipeline, updater, model builder, scanners and move process on real dirs.
 Only lftp, the remote listing and the validate worker are faked, so these assert
 where the files end up."""
 
+import itertools
 import os
 import tempfile
 import unittest
@@ -17,7 +18,7 @@ from controller.commands import Command
 from controller.controller import Controller
 from controller.controller_persist import ControllerPersist
 from controller.delete import DeleteLocalProcess
-from controller.extract import ExtractCompletedResult, ExtractFailedResult
+from controller.extract import ExtractCompletedResult, ExtractFailedResult, ExtractStatus, ExtractStatusResult
 from controller.model_registry import ModelRegistry
 from controller.model_updater import ModelUpdater
 from controller.move import MoveProcess
@@ -295,6 +296,9 @@ class _StagingHarness(unittest.TestCase):
             self.write(name, SIZE // 2)
         self.jobs = []
         self.cycle(2)
+
+    def failing_moves(self):
+        return patch.object(_InlineMoveProcess, "run_once", lambda process: process._report_failure("disk full"))
 
     def auto_validate(self):
         self.context.config.validate.enabled = True
@@ -1262,9 +1266,6 @@ class TestPartialStagedCopy(_StagingHarness):
         self.cycle(staging_scan=staging_scan)
         self.extract.pop_completed.return_value = []
 
-    def failing_moves(self):
-        return patch.object(_InlineMoveProcess, "run_once", lambda process: process._report_failure("disk full"))
-
     def download_smaller_version(self):
         """Top's local_path files are larger than the new ones now in staging,
         waiting for a validation; no staging scan was taken since the job ended. Returns the last one before."""
@@ -1650,6 +1651,195 @@ class TestPartialStagedCopy(_StagingHarness):
         with patch.object(self.pipeline, "_find_partial_file") as find:
             self.updater.update()
         find.assert_not_called()
+
+
+class TestJobThatEndedShort(_StagingHarness):
+    """Only a download a scan had complete is recorded as downloaded (#852)"""
+
+    CASES = tuple(itertools.product((True, False), (True, False), ("Top", "m")))
+
+    def _download_half(self, staging, auto_delete, root):
+        """`root`, a folder or a single file, is downloading. Returns the dir it is
+        written to and the file in it that is there at half size."""
+        self.setUp()
+        self.context.config.controller.use_staging = staging
+        self.context.config.autoqueue.auto_delete_remote = auto_delete
+        self.remote = [self.F, self.G] if root == "Top" else [root]
+        self.start()
+        where = self.staging if staging else self.local
+        self.cycle()
+        self.queue(root)
+        self.write(self.remote[-1], SIZE // 2, root=where)
+        self.cycle()
+        self.assertEqual(S.DOWNLOADING, self.state(root))
+        return where, self.remote[-1]
+
+    def test_stopped_partial_stays_default_when_its_remote_is_gone(self):
+        for case in self.CASES:
+            with self.subTest(case=case):
+                where, partial = self._download_half(*case)
+                root = case[-1]
+                self.pc.lftp.kill.side_effect = lambda _name: self.jobs.clear() or True
+                self.command(Action.STOP, root)
+                self.pc.lftp.kill.assert_called_once_with(root)
+                self.cycle()
+                self.remote = []
+                self.cycle(3)
+                self.assertEqual(S.DEFAULT, self.state(root))
+                self.assertEqual({partial}, self.files(where))
+                self.assertEqual(set(), self.persist.downloaded_file_names)
+
+    def test_failed_job_is_not_recorded_as_downloaded(self):
+        for case in self.CASES:
+            with self.subTest(case=case):
+                self._download_half(*case)
+                self.jobs = []
+                self.cycle(2)
+                self.assertEqual(S.DEFAULT, self.state(case[-1]))
+                self.assertEqual(set(), self.persist.downloaded_file_names)
+
+    def test_finished_download_is_recorded_once_a_scan_has_it_complete(self):
+        for case in self.CASES:
+            with self.subTest(case=case):
+                where, _ = self._download_half(*case)
+                root, files = case[-1], set(self.remote)
+                # The scans trail the job
+                self.jobs = []
+                self.cycle()
+                self.assertEqual(set(), self.persist.downloaded_file_names)
+                for name in files:
+                    self.write(name, root=where)
+                # The move waits, so that it runs with the remote copy gone
+                with patch.object(self.pipeline, "spawn_move_process", return_value=False):
+                    self.cycle()
+                self.assertEqual({persist_key(PAIR, root)}, self.persist.downloaded_file_names)
+                self.remote = []
+                self.cycle(3)
+                self.assertEqual(S.DOWNLOADED, self.state(root))
+                self.assertEqual(files, self.files(self.local))
+                self.assertEqual(set(), self.files(self.staging))
+
+    def test_stopped_and_deleted_file_reads_default(self):
+        """Not Deleted: it was never downloaded"""
+        for case in self.CASES:
+            with self.subTest(case=case):
+                where, _ = self._download_half(*case)
+                self.jobs = []
+                self.cycle(2)
+                self.command(Action.DELETE_LOCAL, case[-1])
+                self.cycle(2)
+                self.assertEqual(set(), self.files(where))
+                self.assertEqual(S.DEFAULT, self.state(case[-1]))
+
+    def test_download_extracted_before_a_scan_has_it_complete_is_recorded(self):
+        """Extract sent between the job's end and the scan: the row never reads Downloaded"""
+        for case in self.CASES:
+            with self.subTest(case=case):
+                where, _ = self._download_half(*case)
+                root = case[-1]
+                self.jobs = []
+                self.cycle()
+                self.command(Action.EXTRACT, root)
+                for name in self.remote:
+                    self.write(name, root=where)
+                result = ExtractCompletedResult(datetime.now(), root, root == "Top", PAIR)
+                self.extract.pop_completed.return_value = [result]
+                self.cycle()
+                self.extract.pop_completed.return_value = []
+                self.assertEqual(S.EXTRACTED, self.state(root))
+                self.remote = []
+                self.cycle(3)
+                self.assertEqual(S.EXTRACTED, self.state(root))
+
+    def test_download_whose_move_fails_before_it_reads_extracted_is_recorded(self):
+        """The extraction's result, and so the move, can come while the row still reads Extracting"""
+        for case in self.CASES:
+            staging, _, root = case
+            if not staging:
+                continue
+            with self.subTest(case=case):
+                self._download_half(*case)
+                is_dir = root == "Top"
+                self.jobs = []
+                self.cycle()
+                self.command(Action.EXTRACT, root)
+                for name in self.remote:
+                    self.write(name)
+                status = ExtractStatus(root, is_dir, ExtractStatus.State.EXTRACTING, PAIR)
+                statuses = self.extract.worker.pop_latest_statuses
+                statuses.return_value = ExtractStatusResult(datetime.now(), [status])
+                self.cycle()
+                self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), root, is_dir, PAIR)]
+                with self.failing_moves():
+                    self.cycle()
+                    self.assertEqual(S.EXTRACTING, self.state(root))
+                    self.extract.pop_completed.return_value = []
+                    statuses.return_value = ExtractStatusResult(datetime.now(), [])
+                    self.cycle()
+                    self.assertEqual(S.MOVE_FAILED, self.state(root))
+                    self.remote = []
+                    self.cycle(5)
+                    self.assertEqual(S.MOVE_FAILED, self.state(root))
+
+    def test_recorded_rows_are_not_synced_one_by_one_at_startup(self):
+        self.remote = [f"f{i}" for i in range(6)]
+        for name in self.remote:
+            self.write(name, root=self.local)
+        self.persist.downloaded_file_names.update(persist_key(PAIR, name) for name in self.remote)
+        self.persist.extracted_file_names.update(persist_key(PAIR, name) for name in self.remote[:3])
+        self.start()
+        with patch.object(self.updater, "sync_persist_to_all_builders") as sync:
+            self.cycle()
+        self.assertEqual([S.EXTRACTED] * 3 + [S.DOWNLOADED] * 3, [self.state(name) for name in self.remote])
+        sync.assert_not_called()
+
+    def test_corrupt_download_is_recorded_when_auto_validate_is_turned_on_meanwhile(self):
+        """Queued with auto-validate off, it stays Corrupt and never reads Downloaded"""
+        for case in self.CASES:
+            with self.subTest(case=case):
+                self._download_half(*case)
+                root = case[-1]
+                for name in self.remote:
+                    self.write(name, root=self.local)
+                self.persist.corrupt_file_names.add(persist_key(PAIR, root))
+                self.start()
+                self.cycle()
+                self.queue(root)
+                self.assertEqual(S.DOWNLOADING, self.state(root))
+                self.auto_validate()
+                for name in self.remote:
+                    self.write(name)
+                self.jobs = []
+                self.cycle()
+                self.assertEqual(S.CORRUPT, self.state(root))
+                self.remote = []
+                self.cycle(3)
+                self.assertEqual(S.CORRUPT, self.state(root))
+
+    def test_download_no_scan_had_complete_before_its_remote_went_stays_in_staging(self):
+        """Known trade-off (#927): it can't be told from a partial"""
+        for case in self.CASES:
+            staging, _, root = case
+            if not staging:
+                continue
+            with self.subTest(case=case):
+                self._download_half(*case)
+                files = set(self.remote)
+                listener = MagicMock()
+                self.registry.add_listener(listener)
+                self.jobs = []
+                self.cycle()
+                for name in files:
+                    self.write(name)
+                self.remote = []
+                self.cycle(3)
+                self.assertEqual(S.DEFAULT, self.state(root))
+                self.assertEqual({S.DEFAULT}, {c[0][1].state for c in listener.file_updated.call_args_list})
+                self.start()
+                self.cycle(3)
+                self.assertRaises(ModelError, self.state, root)
+                self.assertEqual(files, self.files(self.staging))
+                self.assertEqual(set(), self.files(self.local))
 
 
 # The harness itself has no tests to run

@@ -184,10 +184,10 @@ class PathPairsConfig(Persist):
         return json.dumps(data, indent=2)
 
     @staticmethod
-    def migrate_from_legacy(remote_path: str, local_path: str) -> "PathPairsConfig":
+    def migrate_from_legacy(remote_path: str, local_path: str, auto_queue: bool) -> "PathPairsConfig":
         """
         Create a PathPairsConfig from legacy single remote_path/local_path
-        values in settings.cfg.
+        and AutoQueue enabled values in settings.cfg.
         """
         config = PathPairsConfig()
         pair = PathPair(
@@ -195,7 +195,7 @@ class PathPairsConfig(Persist):
             remote_path=remote_path,
             local_path=local_path,
             enabled=True,
-            auto_queue=True,
+            auto_queue=auto_queue,
         )
         config._pairs.append(pair)
         return config

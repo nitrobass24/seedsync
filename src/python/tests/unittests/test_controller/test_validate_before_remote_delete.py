@@ -7,7 +7,7 @@ import unittest
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
-from common import Config, Status
+from common import Config, PathPairsConfig, Status
 from controller import AutoQueue, AutoQueuePersist, Controller
 from controller.command_pipeline import CommandPipeline
 from controller.controller_persist import ControllerPersist
@@ -49,7 +49,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
     def setUp(self):
         self._build()
 
-    def _build(self, *, auto_validate: bool = True, auto_queue: bool = False, staging: bool = False, persist=None):
+    def _build(self, *, auto_validate=True, auto_queue=False, auto_extract=False, staging=False, persist=None):
         self.config = Config()
         self.config.general.exclude_patterns = ""
         self.config.controller.use_staging = staging
@@ -57,7 +57,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.config.controller.enable_nested_navigation = True
         self.config.autoqueue.enabled = auto_queue
         self.config.autoqueue.patterns_only = False
-        self.config.autoqueue.auto_extract = False
+        self.config.autoqueue.auto_extract = auto_extract
         self.config.autoqueue.auto_delete_remote = True
         self.config.validate.enabled = True
         self.config.validate.auto_validate = auto_validate
@@ -65,7 +65,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         context.config = self.config
         context.status = Status()
         context.args.umask = None
-        context.path_pairs_config = None
+        context.path_pairs_config = PathPairsConfig()
         context.logger = logging.getLogger(self.__class__.__name__)
 
         self.pc = self._make_pair(None, staging)
@@ -375,6 +375,97 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 self.assertEqual((S.DEFAULT, False, False), self._cycle(remote=[_folder(ep1=10, ep2=20)]))
                 self.assertFalse(self._run_auto_commands())
                 self.assertTrue(self.pipeline.command_queue.empty())
+
+    def test_smaller_new_remote_version_is_not_auto_deleted_after_a_restart(self):
+        """The row still reads Downloaded, or Validated on the old version's pass (#911)"""
+        nested = [SystemFile("Show", size, True) for size in (20, 15)]
+        for show in nested:
+            show.add_child(SystemFile("S1", show.size, True))
+            show.children[0].add_child(SystemFile("ep1", show.size))
+        versions = {
+            "folder": (_folder(ep1=20), _folder(ep1=15)),
+            "larger in total": (_folder(ep1=20), _folder(ep1=15, ep2=30)),
+            "nested": tuple(nested),
+            "file": (SystemFile("Show", 20), SystemFile("Show", 15)),
+        }
+        for auto_validate in (False, True):
+            for case, (old, new) in versions.items():
+                with self.subTest(auto_validate=auto_validate, case=case):
+                    # An ep2 of the new version is already here
+                    local = [_folder(ep1=20, ep2=30)] if case == "larger in total" else [old]
+                    self._build(auto_validate=auto_validate)
+                    self._cycle(remote=[old], local=local)
+                    if auto_validate:
+                        self._cycle(passed=True)
+                    self._build(auto_validate=auto_validate, persist=self.persist)
+                    self.updater.sync_persist_to_all_builders()
+                    state = S.VALIDATED if auto_validate else S.DOWNLOADED
+                    self.assertEqual((state, False, False), self._cycle(remote=[new], local=local))
+                    self.assertFalse(self._run_auto_commands())
+
+    def test_deferred_auto_delete_is_dropped_when_the_remote_shrank(self):
+        for auto_validate in (True, False):
+            with self.subTest(auto_validate=auto_validate):
+                self._defer_auto_delete(auto_validate=auto_validate)
+                self._cycle(remote=[_folder(ep1=5)])
+                self.assertFalse(self._run_auto_commands())
+                self.assertTrue(self.pipeline.command_queue.empty())
+
+    def test_auto_delete_follows_once_the_local_scan_shows_the_downloaded_smaller_version(self):
+        """The job can end while the model still has the old version's local size"""
+        for auto_validate in (False, True):
+            with self.subTest(auto_validate=auto_validate):
+                old, new = [_folder(ep1=20)], [_folder(ep1=15)]
+                self._build(auto_validate=auto_validate, auto_queue=True)
+                self.persist.downloaded_file_names.add("Show")
+                self.updater.sync_persist_to_all_builders()
+                # The first remote scan lands before the local one, so the new version is queued
+                self.assertEqual((S.DEFAULT, False, False), self._cycle(remote=new))
+                self.assertEqual(Action.QUEUE, self.queue_command.call_args[0][0].action)
+                self._cycle(local=old, job=LftpJobStatus.State.RUNNING)
+                self.assertEqual((S.DOWNLOADED, auto_validate, False), self._cycle())
+                if auto_validate:
+                    self.assertEqual((S.VALIDATED, False, False), self._cycle(passed=True))
+                self.assertTrue(self._cycle(local=new)[2])
+                self.assertTrue(self._run_auto_commands())
+
+    def test_size_change_that_ends_no_hold_does_not_send_an_auto_delete(self):
+        """The remote copy may have been replaced by a same-size version meanwhile"""
+        self._build(auto_validate=False)
+        self._cycle(local=[_folder(ep1=20)])
+        self.persist.downloaded_file_names.add("Show")
+        self.updater.sync_persist_to_all_builders()
+        self._cycle()
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(ep1=20)]))
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(local=[_folder(ep1=20, subs=1)]))
+        # Held, then the remote reaches the local size
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(ep1=15)]))
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(ep1=20)]))
+
+    def test_remote_change_that_keeps_the_total_does_not_send_a_held_auto_delete(self):
+        """The new 'a' was never downloaded"""
+        self._build(auto_validate=False)
+        self._cycle(remote=[_folder(a=15, b=5)], local=[_folder(a=20, b=5)])
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(remote=[_folder(a=20)]))
+
+    def test_size_refusal_is_logged_once(self):
+        self._build(auto_validate=False)
+        with self.assertLogs(self.auto_queue.logger, "INFO") as logs:
+            self._cycle(remote=[_folder(ep1=15)], local=[_folder(ep1=20)])
+            self._cycle()
+            for size in (21, 22, 23):  # still changing locally
+                self._cycle(local=[_folder(ep1=size)])
+        self.assertEqual(
+            ["Not auto deleting remote 'Show': a local file is larger than its remote copy"],
+            [record.getMessage() for record in logs.records],
+        )
+
+    def test_extra_local_files_do_not_hold_the_auto_delete(self):
+        """Such as extracted ones: they make the folder larger, not a file the remote has"""
+        self._build(auto_validate=False)
+        local = [_folder(ep1=20, extracted=50)]
+        self.assertEqual((S.DOWNLOADED, False, True), self._cycle(remote=[_folder(ep1=20)], local=local))
+        self.assertTrue(self._run_auto_commands())
 
     def test_deferred_auto_delete_is_dropped_when_a_check_was_requested(self):
         self._defer_auto_delete(auto_validate=False)
@@ -1319,6 +1410,20 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             self.validate.validate.assert_called_once()
             with patch.object(worker, "_create_ssh", return_value=ssh):
                 worker._validate_file(self.validate.validate.call_args[0][0])  # raises on a mismatch
+
+    def test_stopped_archive_is_not_auto_extracted_or_announced_when_its_remote_is_gone(self):
+        """The arr scan and the "download complete" notification fire on a row turning Downloaded (#852)"""
+        self._build(auto_validate=False, auto_extract=True)
+        listener = MagicMock()
+        self.registry.add_listener(listener)
+        self._cycle(remote=[_folder(**{"a.rar": 20})], job=LftpJobStatus.State.RUNNING)
+        self._cycle(local=[_folder(**{"a.rar": 5})], job=LftpJobStatus.State.RUNNING)
+        self._cycle()
+        self._cycle(remote=[SystemFile("Movie", 5)])
+        self.assertTrue(self.registry.get_file("Show").is_extractable)
+        self.queue_command.assert_not_called()
+        states = [c[0][1].state for c in listener.file_updated.call_args_list]
+        self.assertEqual({S.DOWNLOADING, S.DEFAULT}, set(states))
 
     def test_root_that_will_not_be_validated_any_more_leaves_staging(self):
         for reason in ("turned off", "remote copy gone"):
