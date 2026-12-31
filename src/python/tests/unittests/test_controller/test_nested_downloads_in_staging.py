@@ -12,6 +12,7 @@ from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 from common import Constants, PathPairsConfig
+from controller import extract
 from controller.auto_queue import AutoQueue, AutoQueuePersist
 from controller.command_pipeline import CleanupLocalProcess, CommandPipeline, dir_to_validate
 from controller.commands import Command
@@ -19,7 +20,6 @@ from controller.controller import Controller
 from controller.controller_persist import ControllerPersist
 from controller.delete import DeleteLocalProcess
 from controller.extract import ExtractCompletedResult, ExtractFailedResult
-from controller.extract.dispatch import ExtractDispatch
 from controller.model_registry import ModelRegistry
 from controller.model_updater import ModelUpdater
 from controller.move import MoveProcess
@@ -202,10 +202,10 @@ class _StagingHarness(unittest.TestCase):
         self.pc.active_scanner.set_active_files.side_effect = lambda names: setattr(self, "active_names", names)
         self.registry = ModelRegistry(Model())
         self.validate = _FakeValidateWorker(self.remote)
-        self.extract = extract = MagicMock()
-        extract.worker.pop_latest_statuses.return_value = None
-        extract.pop_completed.return_value = []
-        extract.pop_failed.return_value = []
+        self.extract = extract_process = MagicMock()
+        extract_process.worker.pop_latest_statuses.return_value = None
+        extract_process.pop_completed.return_value = []
+        extract_process.pop_failed.return_value = []
         sync = PersistSync([self.pc], self.persist)
         shared = {
             "pair_contexts": [self.pc],
@@ -213,7 +213,7 @@ class _StagingHarness(unittest.TestCase):
             "persist": self.persist,
             "context": self.context,
             "password": None,
-            "extract_process": extract,
+            "extract_process": extract_process,
             "validate_process": self.validate,
             "logger": self.context.logger,
         }
@@ -1406,7 +1406,7 @@ class TestNestedDownloadWhoseRemoteIsGone(_StagingHarness):
                 sent = [c[0][0] for c in controller.queue_command.call_args_list]
                 self.assertEqual([(action, "Top")], [(command.action, command.filename) for command in sent])
         self.command(Action.EXTRACT, "Top")
-        dispatch = ExtractDispatch()
+        dispatch = extract.ExtractDispatch()
         with patch("controller.extract.dispatch.Extract.is_archive", side_effect=os.path.exists):
             dispatch.extract(self.extract.extract.call_args[0][0])
         (task,) = dispatch._ExtractDispatch__task_queue.queue
