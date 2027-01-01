@@ -100,10 +100,10 @@ describe('view-file-capabilities', () => {
       expect(caps.isLocallyDeletable).toBe(false);
     });
 
-    it('keeps isExtractable and isLocallyDeletable in lockstep (shared allow-list)', () => {
+    it('keeps isExtractable and isLocallyDeletable in lockstep except for MOVE_FAILED', () => {
       for (const status of Object.values(ViewFileStatus)) {
         const caps = deriveCapabilities(status, 100, 100, 100, 100);
-        expect(caps.isExtractable).toBe(caps.isLocallyDeletable);
+        expect(caps.isLocallyDeletable).toBe(caps.isExtractable || status === ViewFileStatus.MOVE_FAILED);
       }
     });
 
@@ -167,13 +167,13 @@ describe('view-file-capabilities', () => {
       expect(caps.validateTooltip).toBeNull();
     });
 
-    it('exposes no actions for MOVE_FAILED (surfaced state only; backend auto-retries the move)', () => {
+    it('exposes only local delete for MOVE_FAILED (backend auto-retries the move)', () => {
       const caps = deriveCapabilities(ViewFileStatus.MOVE_FAILED, 100, 100, 100, 100);
       expect(caps).toEqual({
         isQueueable: false,
         isStoppable: false,
         isExtractable: false,
-        isLocallyDeletable: false,
+        isLocallyDeletable: true,
         isRemotelyDeletable: false,
         isValidatable: false,
         validateTooltip: null,
@@ -182,9 +182,9 @@ describe('view-file-capabilities', () => {
   });
 
   describe('allow-list constants are the single source of truth', () => {
-    it('shares the verbatim LOCAL_ACTION_STATUSES list for extraction and local deletion', () => {
-      // isExtractable and isLocallyDeletable both gate on this list; assert the
-      // exact membership so a divergence would fail here rather than silently.
+    it('LOCAL_ACTION_STATUSES has the exact membership', () => {
+      // Extraction gates on this list, and local deletion on it plus MOVE_FAILED; assert
+      // the exact membership so a divergence would fail here rather than silently.
       expect([...LOCAL_ACTION_STATUSES]).toEqual([
         ViewFileStatus.DEFAULT,
         ViewFileStatus.STOPPED,

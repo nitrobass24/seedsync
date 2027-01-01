@@ -28,8 +28,7 @@ export const STOPPABLE_STATUSES: readonly ViewFileStatus[] = [
 ];
 
 /**
- * Statuses that permit local-side actions (extraction and local deletion).
- * Both isExtractable and isLocallyDeletable gate on this verbatim list.
+ * Statuses that permit local-side actions (extraction, cleanup and local deletion).
  */
 export const LOCAL_ACTION_STATUSES: readonly ViewFileStatus[] = [
   ViewFileStatus.DEFAULT,
@@ -39,6 +38,12 @@ export const LOCAL_ACTION_STATUSES: readonly ViewFileStatus[] = [
   ViewFileStatus.EXTRACT_FAILED,
   ViewFileStatus.VALIDATED,
   ViewFileStatus.CORRUPT,
+];
+
+/** Statuses from which the local copy can be deleted: the way out of a move that keeps failing. */
+export const LOCALLY_DELETABLE_STATUSES: readonly ViewFileStatus[] = [
+  ...LOCAL_ACTION_STATUSES,
+  ViewFileStatus.MOVE_FAILED,
 ];
 
 /** Statuses from which the remote copy can be deleted. */
@@ -158,7 +163,7 @@ export function deriveCapabilities(
   const isExtractable =
     LOCAL_ACTION_STATUSES.includes(status) && localSize > 0 && tree.isTopLevel && !tree.hasDownloadingDescendant;
   const deleteBlocked = tree.ancestorActive || tree.hasDownloadingDescendant;
-  const isLocallyDeletable = LOCAL_ACTION_STATUSES.includes(status) && localSize > 0 && !deleteBlocked;
+  const isLocallyDeletable = LOCALLY_DELETABLE_STATUSES.includes(status) && localSize > 0 && !deleteBlocked;
   const isRemotelyDeletable = REMOTELY_DELETABLE_STATUSES.includes(status) && remoteSize > 0 && !deleteBlocked;
   const isValidatable =
     VALIDATABLE_STATUSES.includes(status) && localSizeRaw != null && remoteSizeRaw != null && tree.isTopLevel;
