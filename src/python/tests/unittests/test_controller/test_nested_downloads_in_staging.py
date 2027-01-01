@@ -2637,6 +2637,25 @@ class TestAutoDeleteWaitsForStaging(_StagingHarness):
                 self.cycle(2)
                 self.assert_delete_local_is_refused("Cannot delete 'Top': its remote copy is gone")
 
+    def test_delete_local_of_a_failed_move_before_the_first_remote_listing(self):
+        """Whether the remote copy is gone isn't known yet, so the refusal doesn't say so"""
+        self.write(self.F)
+        self.write(self.F, SIZE // 2, self.local)
+        for names in (self.persist.move_failed_file_names, self.persist.staged_nested_file_names):
+            names.add(persist_key(PAIR, self.F))
+        self.start()
+        self.pc.remote_scan_process.pop_latest_result.side_effect = lambda: None
+        command = Command(Action.DELETE_LOCAL, self.F, PAIR)
+        callback = MagicMock()
+        command.add_callback(callback)
+        with self.failing_moves():
+            self.cycle(2)
+            self.pipeline.queue(command)
+            self.cycle()
+        callback.on_failure.assert_called_once_with(f"Cannot delete '{self.F}': remote listing unavailable")
+        self.assertEqual({self.F: SIZE}, self.sizes(self.staging))
+        self.assertEqual({self.F: SIZE // 2}, self.sizes(self.local))
+
     def test_delete_local_of_a_failed_move_is_refused_when_another_pair_may_own_a_copy(self):
         self.fail_over_an_older_copy()
         other = MagicMock(pair_id="p2", local_path=self.local, remote_scan_in_model=True)

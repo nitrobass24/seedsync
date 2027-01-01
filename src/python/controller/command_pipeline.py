@@ -716,7 +716,7 @@ class CommandPipeline:
         if file.state != ModelFile.State.MOVE_FAILED or second_path is None:
             return None
         if file.remote_size is None:
-            return "its remote copy is gone"
+            return "its remote copy is gone" if pc.remote_scan_received else "remote listing unavailable"
         return self._shared_folder_reason(file.full_path, pc)
 
     def _forget_failed_moves(self, name: str, pc: PairContext) -> None:

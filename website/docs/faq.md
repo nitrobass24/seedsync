@@ -128,7 +128,7 @@ Use hard links with a dedicated completion directory and enable "Delete from rem
 
 With the [staging directory](./configuration.md#staging-directory) on, SeedSync does not move a download out of staging when that would replace a file in the final folder with a smaller or unfinished one. Look in the log for `Not moving '<name>' out of staging`; it names the file. Queue the item again to finish the download, or remove the unwanted copy from the staging folder.
 
-If the item shows as **Move Failed**, the log says why, for example that the disk is full. Fix that and restart SeedSync to try the move again, or give up on it with [**Delete Local**](./configuration.md#staging-directory), which is refused if that could delete the only complete copy or files of another path pair. Its remote copy is not deleted automatically while files are still in staging.
+If the item shows as **Move Failed**, the log says why, for example that the disk is full. Fix that and restart SeedSync to try the move again, or give up on it with [**Delete Local**](./configuration.md#staging-directory), which is refused when the item is in both folders and its remote copy is gone, or another path pair may have files of it there. Its remote copy is not deleted automatically while files are still in staging.
 
 ## Where are settings stored?
 

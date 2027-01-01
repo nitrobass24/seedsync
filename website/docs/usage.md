@@ -69,7 +69,7 @@ In those cases the button is disabled. Deletions are double-click confirmed, lik
 
 Cleanup Local refuses a folder that is, or sits below, a symlink to somewhere outside the download folder: nothing is removed and an error message is shown.
 
-When two path pairs use the same local folder, Cleanup Local is also refused, with an error message, for a folder the other pair has or had (downloaded earlier, its remote copy since deleted), and while the other pair's remote listing is not available yet: what is missing from one pair's remote may be the other's download. Delete Local still works.
+When two path pairs use the same local folder, Cleanup Local is also refused, with an error message, for a folder the other pair has or had (downloaded earlier, its remote copy since deleted), and while the other pair's remote listing is not available yet: what is missing from one pair's remote may be the other's download. Delete Local still works, except on a **Move Failed** item that is in both the staging folder and the final folder (see [Staging Directory](./configuration.md#staging-directory)).
 
 A path pair doesn't run in its local folder while it is disabled, or until the next restart if it is new, was just enabled or had its Local Path changed. The folder isn't scanned for it then, so SeedSync can't tell which files are its. Cleanup Local is refused, with an error message, for a folder that is inside, contains, or is the local folder of such a pair. Restart if the pair is new, was just enabled or had its Local Path changed. If you no longer need it, delete it or change its folder.
 
@@ -87,7 +87,7 @@ With it on:
 
 **Extract** and **Validate** are not available on nested items; use them on the top-level folder.
 
-With the [staging directory](./configuration.md#staging-directory) on, a nested download lands in staging and is moved to the final folder once all of its files are complete. A stopped nested download stays in staging until it is queued again or deleted. So does one, stopped or finished, whose remote copy is gone before it is moved: it stays listed, and Delete Local on it removes it.
+With the [staging directory](./configuration.md#staging-directory) on, a nested download lands in staging and is moved to the final folder once all of its files are complete. A stopped nested download stays in staging until it is queued again or deleted. So does one, stopped or finished, whose remote copy is gone before it is moved: it stays listed, and Delete Local on it removes it, unless it is **Move Failed** and in both folders (see [Staging Directory](./configuration.md#staging-directory)).
 
 Extracting the top-level folder leaves such an item out, except in two cases. Extraction then tries an archive in it, and fails if that is only partly downloaded:
 
