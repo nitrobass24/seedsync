@@ -1,12 +1,16 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import json
+from typing import override
 from unittest.mock import patch
 from urllib.parse import quote
+
+from webtest import TestApp
 
 from common import Config
 from ssh import SshcpError
 from tests.integration.test_web.test_web_app import BaseTestWebApp
+from web.web_app_job import _RequestLoggingMiddleware
 
 
 class TestConfigHandler(BaseTestWebApp):
@@ -438,3 +442,95 @@ class TestConfigHandler(BaseTestWebApp):
             resp = self._post_test_connection()
         self.assertEqual(200, resp.status_int)
         mock_sshcp.assert_called_once_with(host="example.com", port=22, user="user", password=None)
+
+
+class TestConfigHandlerPostSet(BaseTestWebApp):
+    """POST /server/config/set/<section>/<key> takes the value in the body (#923)."""
+
+    URL = "/server/config/set/lftp/remote_password"
+    LOOPBACK = {"REMOTE_ADDR": "127.0.0.1"}  # exempt from the CSRF check
+
+    @override
+    def setUp(self):
+        super().setUp()
+        self.test_app = TestApp(self.web_app, extra_environ=self.LOOPBACK)
+
+    def _reload(self) -> Config:
+        with open(self.context.config_path) as f:
+            return Config.from_str(f.read())
+
+    def test_sets_and_persists(self):
+        resp = self.test_app.post_json("/server/config/set/general/log_level", {"value": "DEBUG"})
+        self.assertEqual(200, resp.status_int)
+        self.assertEqual("general.log_level set to DEBUG", resp.text)
+        self.assertEqual("DEBUG", self.context.config.general.log_level)
+        self.assertEqual("DEBUG", self._reload().general.log_level)
+
+    def test_value_is_stored_as_sent(self):
+        """No URL decoding and no "__empty__" marker: the body needs neither."""
+        for value in ("a/b", "/", "100%", "%2F", "%252F", "a?b=c&d#e", "a+b", "pässwörd-密码-🔑", "", "__empty__"):
+            with self.subTest(value=value):
+                self.context.config.lftp.remote_password = "old"
+                resp = self.test_app.post_json(self.URL, {"value": value})
+                self.assertEqual(200, resp.status_int)
+                self.assertEqual("lftp.remote_password updated", resp.text)
+                self.assertEqual(value, self.context.config.lftp.remote_password)
+                # An empty setting loads as None
+                self.assertEqual(value or None, self._reload().lftp.remote_password)
+
+    def test_tuning_key_fires_lftp_callback(self):
+        resp = self.test_app.post_json("/server/config/set/lftp/num_max_parallel_downloads", {"value": "7"})
+        self.assertEqual(200, resp.status_int)
+        self.controller.request_lftp_reconfigure.assert_called_once()
+
+    def test_rejects_with_the_same_errors_as_get(self):
+        for section, key, value, error in (
+            ("bad_section", "option", "value", "There is no section 'bad_section' in config"),
+            ("general", "bad_option", "value", "Section 'general' in config has no option 'bad_option'"),
+            ("controller", "interval_ms_local_scan", "-1", None),
+            ("lftp", "protocol", "scp", None),
+            ("lftp", "remote_password", Config.REDACTED_SENTINEL, "Cannot set sensitive field to redacted value"),
+        ):
+            with self.subTest(section=section, key=key):
+                url = f"/server/config/set/{section}/{key}"
+                resp = self.test_app.post_json(url, {"value": value}, expect_errors=True)
+                old = self.test_app.get(f"{url}/{value}", expect_errors=True)
+                self.assertEqual(400, resp.status_int)
+                self.assertEqual((old.status_int, old.text), (resp.status_int, resp.text))
+                if error:
+                    self.assertEqual(error, resp.text)
+
+    def test_requires_api_key(self):
+        self.context.config.web.api_key = "the-key"
+        resp = self.test_app.post_json(self.URL, {"value": "S3CRET"}, expect_errors=True)
+        self.assertEqual(401, resp.status_int)
+        self.assertIsNone(self.context.config.lftp.remote_password)
+        resp = self.test_app.post_json(self.URL, {"value": "S3CRET"}, headers={"X-Api-Key": "the-key"})
+        self.assertEqual(200, resp.status_int)
+        self.assertEqual("S3CRET", self.context.config.lftp.remote_password)
+
+    def test_value_is_not_logged(self):
+        app = TestApp(_RequestLoggingMiddleware(self.web_app, self.context.logger), extra_environ=self.LOOPBACK)
+        with self.assertLogs(level="DEBUG") as log_ctx:
+            app.post_json(self.URL, {"value": "S3CRET"})
+            app.get(self.URL + "/S3CRET")
+        log = "\n".join(log_ctx.output)
+        self.assertIn(f"POST {self.URL} 200", log)
+        self.assertIn(f"GET {self.URL}/*** 200", log)
+        self.assertNotIn("S3CRET", log)
+
+    def test_rejects_bad_body(self):
+        for body, error in (
+            (b"", "Invalid JSON"),
+            (b"S3CRET", "Invalid JSON"),
+            (b'{"value": "\xff"}', "Invalid JSON"),
+            (b'["S3CRET"]', "Expected JSON object"),
+            (b"{}", "value must be a string"),
+            (b'{"value": null}', "value must be a string"),
+            (b'{"value": 7}', "value must be a string"),
+        ):
+            with self.subTest(body=body):
+                resp = self.test_app.post(self.URL, body, content_type="application/json", expect_errors=True)
+                self.assertEqual(400, resp.status_int)
+                self.assertEqual(error, resp.text)
+                self.assertIsNone(self.context.config.lftp.remote_password)

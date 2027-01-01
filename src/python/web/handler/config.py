@@ -4,10 +4,10 @@ import json
 import logging
 import threading
 from collections.abc import Callable
-from typing import override
+from typing import Any, cast, override
 from urllib.parse import unquote
 
-from bottle import HTTPResponse
+from bottle import HTTPResponse, request
 
 from common import Config, ConfigError
 from ssh import SshcpError, lftp_ssh
@@ -54,7 +54,7 @@ class ConfigHandler(IHandler):
         self.__on_lftp_config_change = on_lftp_config_change
         self.__logger = logging.getLogger(self.__class__.__name__)
         # Serializes the mutate → persist → rollback sequence in
-        # __handle_set_config. Without it, two concurrent writers can
+        # __set_config. Without it, two concurrent writers can
         # interleave (the in-memory mutation, the whole-config to_file,
         # or the post-failure rollback) and leave on-disk and in-memory
         # state diverged.
@@ -65,6 +65,8 @@ class ConfigHandler(IHandler):
         web_app.add_handler("/server/config/get", self.__handle_get_config)
         # The regex allows slashes in values
         web_app.add_handler("/server/config/set/<section>/<key>/<value:re:.+>", self.__handle_set_config)
+        # Same as above with the value in the body, so that secrets stay out of the URL
+        web_app.add_post_handler("/server/config/set/<section>/<key>", self.__handle_post_set_config)
         web_app.add_post_handler("/server/config/test-connection", self.__handle_test_connection)
 
     def __handle_get_config(self):
@@ -74,10 +76,24 @@ class ConfigHandler(IHandler):
     def __handle_set_config(self, section: str, key: str, value: str):
         # value is double encoded
         value = unquote(value)
-        # Handle empty value sentinel from frontend
+        # An empty value cannot be sent in the path, so it has a sentinel
         if value == "__empty__":
             value = ""
+        return self.__set_config(section, key, value)
 
+    def __handle_post_set_config(self, section: str, key: str):
+        try:
+            raw: Any = json.loads(request.body.read().decode("utf-8"))  # type: ignore[attr-defined]
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return HTTPResponse(body="Invalid JSON", status=400)
+        if not isinstance(raw, dict):
+            return HTTPResponse(body="Expected JSON object", status=400)
+        value = cast(dict[str, Any], raw).get("value")
+        if not isinstance(value, str):
+            return HTTPResponse(body="value must be a string", status=400)
+        return self.__set_config(section, key, value)
+
+    def __set_config(self, section: str, key: str, value: str):
         if not self.__config.has_section(section):
             return HTTPResponse(body=f"There is no section '{section}' in config", status=400)
         inner_config = getattr(self.__config, section)
