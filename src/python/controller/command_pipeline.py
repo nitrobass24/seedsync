@@ -19,7 +19,7 @@ from datetime import datetime
 from queue import Queue
 
 from common import AppOneShotProcess, Constants, Context, MultiprocessingLogger, UnrecoverableError
-from lftp import LftpError
+from lftp import LftpError, LftpNotSentError
 from model import ModelError, ModelFile, is_nested_name
 from system import SystemScanner, SystemScannerError
 
@@ -36,6 +36,9 @@ from .persist_keys import persist_key, strip_persist_key
 from .validate import ValidateProcess, ValidateRequest
 from .validation_retries import ValidationRetries
 from .worker_supervisor import WorkerSupervisor
+
+# How often an automatic Queue is sent before its LftpError counts as a failure
+MAX_AUTO_QUEUE_TRIES = 3
 
 _PGET_STATUS_SUFFIX = Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status"
 # Longest wait before an automatic delete whose process could not be started is tried again
@@ -212,6 +215,7 @@ class CommandPipeline:
                 _callback.on_failure(_msg)
 
         deferred: list[Command] = []
+        superseded: set[tuple[str | None, str]] = set()
         self._unconfirmed_queues = [(pc, path) for pc, path in self._unconfirmed_queues if pc.lftp_job_names is None]
 
         while not self.command_queue.empty():
@@ -234,20 +238,26 @@ class CommandPipeline:
 
             if not success:
                 continue
+            if command.action in (Command.Action.QUEUE, Command.Action.DELETE_REMOTE):
+                superseded.add((pc.pair_id, command.filename))
 
             for callback in command.callbacks:
                 callback.on_success()
 
-        # A held AutoQueue Queue would download again what the user just deleted
-        deleting = {
-            (wrapper.deletes_local_of.pair_id, wrapper.filename)
-            for wrapper in self.active_command_processes
-            if wrapper.deletes_local_of is not None and wrapper.deletes_all
-        }
+        self._keep_deferred(deferred, superseded)
+
+    def _keep_deferred(self, deferred: list[Command], superseded: set[tuple[str | None, str]]) -> None:
+        """Put commands back to retry, except AutoQueue Queues of what was queued or deleted
+        remotely in this step (`superseded`: pair id, name) or is being deleted locally."""
+        drop = dict.fromkeys(superseded, "it was queued, or deleted remotely, in the meantime")
+        for wrapper in self.active_command_processes:
+            if wrapper.deletes_local_of is not None and wrapper.deletes_all:
+                drop[(wrapper.deletes_local_of.pair_id, wrapper.filename)] = "a local delete of it is running"
         self._deferred = []
         for cmd in deferred:
-            if cmd.action == Command.Action.QUEUE and (cmd.pair_id, cmd.filename) in deleting:
-                self._logger.info(f"Dropping queue of '{cmd.filename}': a local delete of it is running")
+            reason = drop.get((cmd.pair_id, cmd.filename))
+            if cmd.action == Command.Action.QUEUE and reason is not None:
+                self._logger.info(f"Dropping queue of '{cmd.filename}': {reason}")
                 continue
             self._deferred.append(cmd)
             self.command_queue.put(cmd)
@@ -281,7 +291,7 @@ class CommandPipeline:
         if command.auto and command.action == Action.QUEUE and self._hold_queue(command, pc, deferred):
             return False
         handlers = {
-            Action.QUEUE: lambda: self._handle_queue(command, file, pc, _notify_failure),
+            Action.QUEUE: lambda: self._handle_queue(command, file, pc, deferred, _notify_failure),
             Action.STOP: lambda: self._handle_stop(command, file, pc, _notify_failure),
             Action.EXTRACT: lambda: self._handle_extract(command, file, pc, deferred, _notify_failure),
             Action.DELETE_LOCAL: lambda: self._handle_delete_local(command, file, pc, deferred, _notify_failure),
@@ -299,19 +309,13 @@ class CommandPipeline:
         command: Command,
         file: ModelFile,
         pc: PairContext,
+        deferred: list[Command],
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
-        """Handle the QUEUE action. Returns True on success, False on failure."""
-        conflict = self._job_conflict(file, pc)
-        if conflict is not None:
-            _notify_failure(command, conflict)
-            return False
-        if file.remote_size is None:
-            _notify_failure(command, f"File '{command.filename}' does not exist remotely")
-            return False
-        blocked = self._queue_blocked_reason(command.filename, pc)
-        if blocked is not None:
-            _notify_failure(command, blocked)
+        """Handle the QUEUE action. Returns True on success, False on failure/deferred."""
+        refusal = self._queue_refusal_reason(command, file, pc)
+        if refusal is not None:
+            _notify_failure(command, refusal)
             return False
         # Before the job can create it
         starts_over = file.parent is None and file.local_size is None and not self._is_on_disk(command.filename, pc)
@@ -319,7 +323,15 @@ class CommandPipeline:
             exclude = parse_exclude_patterns(self._context.config.general.exclude_patterns)
             pc.lftp.queue(command.filename, file.is_dir, exclude_patterns=exclude)
         except LftpError as e:
-            _notify_failure(command, f"Lftp error: {e!s}")
+            if not isinstance(e, LftpNotSentError):
+                command.lftp_errors += 1
+            error = f"Lftp error: {e!s}"
+            if command.auto:  # AutoQueue sends it once (#937)
+                if command.lftp_errors < MAX_AUTO_QUEUE_TRIES:  # the send may be what kills lftp
+                    self._defer_queue(command, error, deferred)
+                    return False
+                error = f"Automatic queue of '{command.filename}' given up: {error}"
+            _notify_failure(command, error)
             return False
         if is_nested_name(command.filename):
             if pc.effective_local_path != pc.local_path:
@@ -370,6 +382,18 @@ class CommandPipeline:
         paths = [os.path.join(folder, name) for folder in (pc.effective_local_path, pc.local_path)]
         return any(os.path.exists(path) or os.path.exists(path + Constants.LFTP_TEMP_FILE_SUFFIX) for path in paths)
 
+    def _queue_refusal_reason(self, command: Command, file: ModelFile, pc: PairContext) -> str | None:
+        """Why `file` can't be queued now, or None."""
+        if command.auto and file.state in (ModelFile.State.QUEUED, ModelFile.State.DOWNLOADING):
+            # It was held, and the file was queued in the meantime
+            return f"File '{command.filename}' is already queued/downloading"
+        conflict = self._job_conflict(file, pc)
+        if conflict is not None:
+            return conflict
+        if file.remote_size is None:
+            return f"File '{command.filename}' does not exist remotely"
+        return self._queue_blocked_reason(command.filename, pc)
+
     def _queue_blocked_reason(self, name: str, pc: PairContext) -> str | None:
         """Why `name` can't be queued until a staging move, a local delete, a validation or
         an extraction ends, or None."""
@@ -393,14 +417,28 @@ class CommandPipeline:
         """Defer an AutoQueue Queue that is blocked for now. True if it was. A
         validation can start the root's staging move, so all are waited out."""
         blocked = self._queue_blocked_reason(command.filename, pc)
+        if blocked is None and command in self._deferred and pc.lftp_job_names is None:
+            # Maybe deferred because lftp failed: each try can block for its whole timeout
+            blocked = "the lftp status is unknown"
+        if blocked is None and any(
+            not c.auto
+            and c.action in (Command.Action.DELETE_LOCAL, Command.Action.DELETE_REMOTE)
+            and c.filename == command.filename
+            and self._get_pair_context_for_command(c) is pc
+            for c in self._deferred
+        ):
+            blocked = "a delete of it is waiting"  # dropped if that starts, sent if it is refused
         if blocked is None:
             return False
+        self._defer_queue(command, blocked, deferred)
+        return True
+
+    def _defer_queue(self, command: Command, reason: str, deferred: list[Command]) -> None:
         # AutoQueue sends one each time the remote grows; one job covers them all
         if not _is_repeat(command, deferred):
             if command not in self._deferred:
-                self._logger.info(f"Holding queue of '{command.filename}': {blocked}")
+                self._logger.info(f"Holding queue of '{command.filename}': {reason}")
             deferred.append(command)
-        return True
 
     def find_overlapping_move(self, name: str, pc: PairContext) -> str | None:
         """Name of an in-flight staging move for this pair that `name` is, lies

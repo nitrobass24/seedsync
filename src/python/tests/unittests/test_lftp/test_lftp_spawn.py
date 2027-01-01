@@ -457,10 +457,10 @@ class TestLftpFailureIsAnLftpError(unittest.TestCase):
         lftp, fake = self._make()
         fake.expect = self._raise_timeout
         self.on_spawn = lambda new: setattr(new, "expect", self._die(new, self.EOF))
+        self.assertIsNone(lftp.status())
         for _ in range(lftp_mod.MAX_CONSECUTIVE_TIMEOUTS - 1):
-            self.assertIsNone(lftp.status())
-        with self.assertRaises(LftpError):
-            lftp.status()
+            with self.assertRaises(LftpError):
+                lftp.status()
 
         self.on_spawn = lambda new: None
         self.assertEqual([], lftp.status())
@@ -502,10 +502,10 @@ class TestLftpFailureIsAnLftpError(unittest.TestCase):
         stuck.expect = self._raise_timeout
         error = lftp_mod.pexpect.exceptions.ExceptionPexpect("Could not terminate the child.")
         with patch.object(stuck, "close", side_effect=error):  # still alive after it
+            self.assertIsNone(lftp.status())
             for _ in range(lftp_mod.MAX_CONSECUTIVE_TIMEOUTS - 1):
-                self.assertIsNone(lftp.status())
-            with self.assertRaises(LftpError):
-                lftp.status()
+                with self.assertRaises(LftpError):
+                    lftp.status()
             sent = list(stuck.sendlines)
             lftp.queue("a.mkv", False)
         self.assertEqual(sent, stuck.sendlines)

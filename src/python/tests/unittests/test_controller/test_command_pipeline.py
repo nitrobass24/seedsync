@@ -943,7 +943,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         command = Command(Command.Action.QUEUE, "Top/leaf.rar", pair_id="pair-1")
         calls, notify = self._make_notify()
 
-        result = pipeline._handle_queue(command, leaf, pc, notify)
+        result = pipeline._handle_queue(command, leaf, pc, [], notify)
 
         self.assertTrue(result)
         self.assertEqual([], calls)
@@ -961,7 +961,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         command = Command(Command.Action.QUEUE, "Top/leaf.rar", pair_id="pair-1")
         calls, notify = self._make_notify()
 
-        result = pipeline._handle_queue(command, leaf, pc, notify)
+        result = pipeline._handle_queue(command, leaf, pc, [], notify)
 
         self.assertFalse(result)
         self.assertEqual(1, len(calls))
@@ -1726,7 +1726,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         command = Command(Command.Action.QUEUE, "Top/leaf.rar", pair_id="pair-1")
         calls, notify = self._make_notify()
 
-        result = pipeline._handle_queue(command, leaf, pc, notify)
+        result = pipeline._handle_queue(command, leaf, pc, [], notify)
 
         self.assertTrue(result)
         self.assertEqual([], calls)
@@ -1748,7 +1748,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         command = Command(Command.Action.QUEUE, "Top/leaf.rar", pair_id="pair-1")
         _calls, notify = self._make_notify()
 
-        self.assertTrue(pipeline._handle_queue(command, leaf, pc, notify))
+        self.assertTrue(pipeline._handle_queue(command, leaf, pc, [], notify))
         self.assertEqual({persist_key("pair-1", "Top/leaf.rar")}, pipeline._persist.staged_nested_file_names)
 
     def test_nested_queue_without_staging_adds_no_pending_move(self):
@@ -1760,7 +1760,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         command = Command(Command.Action.QUEUE, "Top/leaf.rar", pair_id="pair-1")
         _calls, notify = self._make_notify()
 
-        self.assertTrue(pipeline._handle_queue(command, leaf, pc, notify))
+        self.assertTrue(pipeline._handle_queue(command, leaf, pc, [], notify))
         self.assertEqual(set(), pc.pending_nested_moves)
         self.assertEqual(set(), pc.staged_nested)
 
@@ -1780,7 +1780,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         command = Command(Command.Action.QUEUE, "Top", pair_id="pair-1")
         calls, notify = self._make_notify()
 
-        result = pipeline._handle_queue(command, top, pc, notify)
+        result = pipeline._handle_queue(command, top, pc, [], notify)
 
         self.assertTrue(result)
         self.assertEqual([], calls)
@@ -1852,7 +1852,7 @@ class TestCommandPipelineNestedNavigation(unittest.TestCase):
         command = Command(Command.Action.QUEUE, "Top/leaf.rar", pair_id="pair-1")
         calls, notify = self._make_notify()
 
-        result = pipeline._handle_queue(command, leaf, pc, notify)
+        result = pipeline._handle_queue(command, leaf, pc, [], notify)
 
         self.assertFalse(result)
         self.assertEqual(1, len(calls))

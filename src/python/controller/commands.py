@@ -67,6 +67,9 @@ class Command:
         self.auto = auto
         # Must still hold for the file when the command runs, which can be cycles later
         self.recheck = recheck
+        # How often lftp failed on it, not counting when it wasn't sent because an earlier
+        # command was still unanswered
+        self.lftp_errors = 0
         # Its process could not be started: how long it waits, and until when (time.monotonic)
         self.retry_delay = 0
         self.not_before = 0.0
