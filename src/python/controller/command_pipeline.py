@@ -744,8 +744,10 @@ class CommandPipeline:
         """Handle the DELETE_REMOTE action. Returns True on success, False on failure/deferred."""
         # A check would pass without having compared what is deleted (#979)
         validating = self._validation_reason(command.filename, pc)
-        if command.auto and _is_repeat(command, [c for c in deferred if c.auto]):
-            return False  # AutoQueue sends one for each finished state; one delete covers them all
+        # AutoQueue sends one for each finished state; one delete covers them all. Also one
+        # that waited until this step, and may have started in it
+        if command.auto and _is_repeat(command, [c for c in deferred + self._deferred if c.auto and c is not command]):
+            return False
         if command.auto and (
             # The file may be downloading again; the model can't show it until lftp answers
             pc.lftp_job_names is None

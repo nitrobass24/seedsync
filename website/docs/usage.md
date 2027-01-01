@@ -85,7 +85,7 @@ With it on:
 - A nested file or folder can be **queued**, **stopped**, and **deleted** (local or remote) by itself, without touching the rest of its parent.
 - Checking a folder checks everything in it; a folder with only some items checked shows a partial checkbox.
 - A folder with a nested download running shows **Nested Files Downloading** and offers **Stop Nested Downloads**, which stops every nested download under it.
-- Queue, delete and cleanup are refused while they would collide with a running download above or below the item.
+- Queue, Validate, delete and cleanup are refused while they would collide with a running download above or below the item.
 
 **Extract** and **Validate** are not available on nested items; use them on the top-level folder.
 

@@ -660,6 +660,29 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.assertEqual((S.DOWNLOADED, False, False), self._cycle(failed=self._error()))
         self.assertTrue(self._run_auto_commands())
 
+    def test_auto_delete_that_waited_for_a_check_runs_once(self):
+        """AutoQueue sends another when the check ends. Run after the first, it would delete
+        what was uploaded again under that name"""
+        for shown in (True, False):  # as Validating
+            for result in ({"passed": True}, {"failed": self._error()}):
+                with self.subTest(shown=shown, result=result):
+                    self._build(auto_validate=False)
+                    folder = [_folder(ep1=10)]
+                    self.assertTrue(self._cycle(remote=folder, local=folder)[2])
+                    self.pipeline.queue(Controller.Command(Action.VALIDATE, "Show"))  # ahead of the delete
+                    self.assertFalse(self._run_auto_commands())
+                    self._cycle(validating=shown)
+                    self._cycle(**result)
+                    started = 0
+                    for _ in range(4):  # the remote scan that shows it deleted isn't back yet
+                        started += self._run_auto_commands()
+                        for wrapper in self.pipeline.active_command_processes:
+                            wrapper.process.is_alive.return_value = False
+                        self.pipeline.cleanup()
+                        self._cycle()
+                    self.assertEqual(1, started)
+                    self.assertTrue(self.pipeline.command_queue.empty())
+
     def test_auto_delete_waits_for_an_lftp_status(self):
         """The model can't show a job that is downloading the folder again until lftp answers"""
         for running in (True, False):
