@@ -196,6 +196,7 @@ class TestSharedFolderChecks(ControllerHarness):
         self.context.config.validate.auto_validate = False
         self.start("extracted")
         self.assertEqual(S.EXTRACTED, self.state())
+        self.cycle(extracted=A)  # no extraction of A's own in the way of its job
         self.job(RUNNING)
         self.send(Action.QUEUE)
         self.assertFalse(self.has_record("extracted"))
@@ -418,6 +419,7 @@ class TestSharedFolderChecks(ControllerHarness):
         self.job(RUNNING)
         self.send(Action.QUEUE)
         self.finish_staged_job()
+        self.cycle(extracted=A)
         self.cycle(passed=A)  # A's copy moves while B's is still in staging
         self.assertFalse(self.has_record("extracted"))
         self.assertEqual(["download_complete", "DownloadedEpisodesScan"], sent())
