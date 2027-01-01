@@ -278,7 +278,7 @@ class CommandPipeline:
         if command.action in (Action.EXTRACT, Action.VALIDATE) and file.parent is not None:
             _notify_failure(command, f"Nested {command.action.name} is not supported")
             return False
-        if command.auto and command.action == Action.QUEUE and self._hold_queue(command, pc, deferred):
+        if command.auto and command.action == Action.QUEUE and self._hold_queue(command, file, pc, deferred):
             return False
         handlers = {
             Action.QUEUE: lambda: self._handle_queue(command, file, pc, _notify_failure),
@@ -397,10 +397,13 @@ class CommandPipeline:
             return f"A validation is in progress for '{root}'"
         return None
 
-    def _hold_queue(self, command: Command, pc: PairContext, deferred: list[Command]) -> bool:
+    def _hold_queue(self, command: Command, file: ModelFile, pc: PairContext, deferred: list[Command]) -> bool:
         """Defer an AutoQueue Queue that is blocked for now. True if it was. A
         validation can start the root's staging move, so all are waited out."""
         blocked = self._queue_blocked_reason(command.filename, pc)
+        # Not a job that is still downloading: that one may be stopped, or fetch everything
+        if blocked is None and self._shown_job_conflict(file, pc) is None:
+            blocked = self._listed_job_reason(file, pc)
         if blocked is None:
             return False
         # AutoQueue sends one each time the remote grows; one job covers them all
@@ -434,9 +437,12 @@ class CommandPipeline:
         return self.find_overlapping_local_delete(name, pc) is not None
 
     def _job_conflict(self, file: ModelFile, pc: PairContext) -> str | None:
-        """`_find_active_job_conflict`, plus jobs the model doesn't show as active:
-        accepted Queues it can't show yet, and a nested folder's job once all of its
-        files are at full size."""
+        """Why a job on `file`, or on something in or above it, rules out a command, or None."""
+        return self._shown_job_conflict(file, pc) or self._listed_job_reason(file, pc)
+
+    def _shown_job_conflict(self, file: ModelFile, pc: PairContext) -> str | None:
+        """`_find_active_job_conflict`, plus accepted Queues that the model
+        can't show as active yet."""
         conflict = self._find_active_job_conflict(file)
         if conflict is not None:
             return conflict
@@ -444,8 +450,14 @@ class CommandPipeline:
         for pair, queued in self._unconfirmed_queues:
             if pair is pc and _overlaps(path, queued):
                 return f"'{queued}' was just queued, which overlaps '{path}'"
+        return None
+
+    @staticmethod
+    def _listed_job_reason(file: ModelFile, pc: PairContext) -> str | None:
+        """For a job lftp lists, whatever the rows show: a nested folder reads Downloaded
+        once all of its files are at full size."""
         for job in pc.lftp_job_names or ():
-            if _overlaps(path, job):
+            if _overlaps(file.full_path, job):
                 return f"'{job}' is already queued/downloading"
         return None
 
@@ -521,7 +533,9 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the STOP action. Returns True on success, False on failure."""
-        if file.state in (ModelFile.State.DOWNLOADING, ModelFile.State.QUEUED):
+        # lftp can list a nested folder's job after its row turned Downloaded
+        listed = command.filename in (pc.lftp_job_names or ())
+        if listed or file.state in (ModelFile.State.DOWNLOADING, ModelFile.State.QUEUED):
             try:
                 killed = pc.lftp.kill(command.filename)
             except LftpError as e:
