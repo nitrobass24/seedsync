@@ -23,6 +23,7 @@ class SerializeStatusJson:
                     if status.controller.latest_local_scan_time
                     else None
                 ),
+                "latest_local_scan_failed": status.controller.latest_local_scan_failed,
                 "latest_remote_scan_time": (
                     str(status.controller.latest_remote_scan_time.timestamp())
                     if status.controller.latest_remote_scan_time

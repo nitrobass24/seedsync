@@ -129,6 +129,33 @@ class TestStagingMoveWaitsForExtraction(_StagingHarness):
                 self.assert_moved_whole()
                 self.assertEqual(S.VALIDATED, self.state())
 
+    def test_move_waits_for_the_extraction_and_the_local_folder(self):
+        """Whichever ends first. Until the extraction does, a restart must not see it Validated"""
+        for folder_back_first in (True, False):
+            with self.subTest(folder_back_first=folder_back_first):
+                self.setUp()
+                self.download()
+                self.extraction_runs()
+                os.rename(self.local, self.local + ".off")
+                self.cycle()
+                self.validate.finish()
+                self.cycle(2)
+                self.assertNotIn("Top", self.persist.to_str().split('"validated"')[1])
+                if folder_back_first:
+                    os.rename(self.local + ".off", self.local)
+                else:
+                    self.extraction_ends()
+                self.cycle(2)
+                self.assertEqual({ARCHIVE, MOVIE}, self.files(self.staging))
+                if folder_back_first:
+                    self.extraction_ends()
+                else:
+                    self.assertFalse(os.path.exists(self.local))
+                    os.rename(self.local + ".off", self.local)
+                self.cycle(2)
+                self.assert_moved_whole()
+                self.assertEqual(S.VALIDATED, self.state())
+
     def test_move_does_not_wait_forever(self):
         """Whatever becomes of the extraction. Delete Local is accepted until the row reads Extracting"""
 

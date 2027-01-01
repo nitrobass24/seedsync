@@ -71,6 +71,14 @@ class TestSerializeStatus(unittest.TestCase):
         data = json.loads(out["data"])
         self.assertEqual(str(1541799618.0), data["controller"]["latest_local_scan_time"])
 
+    def test_controller_status_latest_local_scan_failed(self):
+        serialize = SerializeStatus()
+        status = Status()
+        for failed in (False, True):
+            status.controller.latest_local_scan_failed = failed
+            data = json.loads(parse_stream(serialize.status(status))["data"])
+            self.assertIs(failed, data["controller"]["latest_local_scan_failed"])
+
     def test_controller_status_latest_remote_scan_time(self):
         serialize = SerializeStatus()
         status = Status()

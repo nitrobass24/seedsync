@@ -10,6 +10,7 @@ function disconnectedStatus(errorMessage: string): ServerStatus {
   return {
     server: { up: false, errorMessage, damagedFiles: [] },
     controller: {
+      latestLocalScanFailed: false,
       latestRemoteScanTime: null,
       latestRemoteScanFailed: false,
       latestRemoteScanError: null,

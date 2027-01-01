@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 from collections.abc import Callable, Iterator, Set
@@ -250,12 +251,32 @@ class Controller:
                 for names in (self.__persist.validated_file_names, self.__persist.extracted_file_names):
                     names.difference_update([key for key in names if strip_persist_key(key, pair.id) != key])
 
+    def _may_be_unmounted(self, pair_id: str | None, local_path: str) -> bool:
+        """True if a pair with records has its missing folder at, above or below local_path.
+        It may be on an unmounted disk: created, it would scan as empty and lose them (#916).
+        A new pair's folder may just not exist yet."""
+        records = set[str]().union(*self.__persist.all_sets().values())
+        target = os.path.realpath(local_path)
+        pairs = [(pair.id, pair.local_path) for pair in self.__context.path_pairs_config.pairs]
+        for other_id, other_path in [(pair_id, local_path), *pairs]:
+            folder = os.path.realpath(other_path)
+            if os.path.exists(folder):
+                continue
+            if os.path.commonpath([target, folder]) in (target, folder) and any(
+                other_id is None or strip_persist_key(key, other_id) != key for key in records
+            ):
+                return True
+        return False
+
     def _create_pair_context(self, pair_id: str | None, name: str, remote_path: str, local_path: str) -> PairContext:
         """
         Create a fully wired PairContext with its own LFTP, scanners, and model builder.
         """
         pair_label = name or pair_id or "default"
         pair_logger = self.logger.getChild(f"Pair[{pair_label}]")
+        # With a saved file damaged the records or pairs are unknown, and the controller won't
+        # start. The next start creates what is missing, unless it may be unmounted
+        may_create_folders = not self.__context.status.server.damaged_files
 
         # Determine effective local path: use staging_path when staging is enabled
         # Each pair gets its own staging subdirectory to prevent cross-pair collisions
@@ -264,9 +285,14 @@ class Controller:
                 effective_local_path = os.path.join(self.__context.config.controller.staging_path, pair_id)  # type: ignore[arg-type]
             else:
                 effective_local_path = self.__context.config.controller.staging_path  # type: ignore[arg-type]
-            os.makedirs(effective_local_path, exist_ok=True)
+            if may_create_folders:
+                os.makedirs(effective_local_path, exist_ok=True)
         else:
             effective_local_path = local_path
+
+        if may_create_folders and not self._may_be_unmounted(pair_id, local_path):
+            with contextlib.suppress(OSError):  # the local scan reports it
+                os.makedirs(local_path, exist_ok=True)
 
         # LFTP instance. Transfer port: SSH/SFTP control port for sftp, the
         # dedicated FTPS port for ftps (the Lftp class falls back to ``port``

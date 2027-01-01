@@ -106,6 +106,17 @@ class PairContext:
     latest_local_scan: ScannerResult | None = None
 
 
+def is_local_folder_unavailable(pc: PairContext) -> bool:
+    """True if the last local scan failed: local_path may be an unmounted disk, and
+    writing there would create it on the wrong one (#916)."""
+    return pc.latest_local_scan is not None and pc.latest_local_scan.failed is True
+
+
+def is_local_folder_ready(pc: PairContext) -> bool:
+    """True if the last local scan worked. False also before the first one."""
+    return pc.local_scan_received and not is_local_folder_unavailable(pc)
+
+
 def validate_config(context: Context) -> None:
     """Validate that all required config fields are set (non-None) at startup.
 

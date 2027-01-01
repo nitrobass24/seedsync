@@ -107,6 +107,8 @@ class AutoValidator:
         apart = set[str]() if pc.model_builder.has_active_root(name) else pc.staged_nested - pc.nested_moving_with_root
         if any(nested.startswith(name + "/") for nested in pc.lftp_job_names | apart):
             return True
+        if self._pipeline.is_local_copy_unavailable(name, pc):
+            return True
         if self._pipeline.has_active_command(name) or is_local_copy_deleted(name, pc):
             return True
         if self._pipeline.request_staging_scan(name, pc) is not None:

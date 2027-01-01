@@ -402,18 +402,6 @@ class TestController(unittest.TestCase):
         )
 
     @timeout_decorator.timeout(20)
-    def test_bad_config_local_path_raises_exception(self):
-        self.context.config.lftp.local_path = "<bad>"
-        self.controller = Controller(self.context, self.controller_persist)
-        self.controller.start()
-        # noinspection PyUnusedLocal
-        with self.assertRaises(AppError) as error:
-            while True:
-                self.controller.process()
-        # noinspection PyUnreachableCode
-        self.assertEqual(Localization.Error.LOCAL_SERVER_SCAN, str(error.exception))
-
-    @timeout_decorator.timeout(20)
     def test_bad_config_remote_path_to_scan_script_raises_exception(self):
         self.context.config.lftp.remote_path_to_scan_script = "<bad>"
         self.controller = Controller(self.context, self.controller_persist)

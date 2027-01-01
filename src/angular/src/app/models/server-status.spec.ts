@@ -7,6 +7,7 @@ describe('serverStatusFromJson', () => {
       server: { up: true, error_msg: '', damaged_files: [] },
       controller: {
         latest_local_scan_time: null,
+        latest_local_scan_failed: false,
         latest_remote_scan_time: null,
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,
@@ -21,6 +22,7 @@ describe('serverStatusFromJson', () => {
       server: { up: false, error_msg: 'Connection refused', damaged_files: [{ name: 'a.json', problem: 'bad' }] },
       controller: {
         latest_local_scan_time: null,
+        latest_local_scan_failed: true,
         latest_remote_scan_time: null,
         latest_remote_scan_failed: true,
         latest_remote_scan_error: 'Timeout',
@@ -32,6 +34,7 @@ describe('serverStatusFromJson', () => {
 
     expect(result.server.up).toBe(false);
     expect(result.server.errorMessage).toBe('Connection refused');
+    expect(result.controller.latestLocalScanFailed).toBe(true);
     expect(result.server.damagedFiles).toEqual([{ name: 'a.json', problem: 'bad' }]);
     expect(result.controller.latestRemoteScanFailed).toBe(true);
     expect(result.controller.latestRemoteScanError).toBe('Timeout');
@@ -42,6 +45,7 @@ describe('serverStatusFromJson', () => {
     const json = makeJson({
       controller: {
         latest_local_scan_time: '1700000000',
+        latest_local_scan_failed: false,
         latest_remote_scan_time: '1700000100',
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,
@@ -58,6 +62,7 @@ describe('serverStatusFromJson', () => {
     const json = makeJson({
       controller: {
         latest_local_scan_time: null,
+        latest_local_scan_failed: false,
         latest_remote_scan_time: null,
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,

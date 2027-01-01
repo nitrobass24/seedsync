@@ -56,6 +56,7 @@ describe("ServerStatusService", () => {
       server: { up: true, error_msg: "", damaged_files: [] },
       controller: {
         latest_local_scan_time: "1700000000",
+        latest_local_scan_failed: false,
         latest_remote_scan_time: null,
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,
@@ -78,6 +79,7 @@ describe("ServerStatusService", () => {
       server: { up: true, error_msg: "", damaged_files: [] },
       controller: {
         latest_local_scan_time: "1700000000",
+        latest_local_scan_failed: false,
         latest_remote_scan_time: "1700000000",
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,
@@ -106,6 +108,7 @@ describe("ServerStatusService", () => {
       server: { up: true, error_msg: "", damaged_files: [] },
       controller: {
         latest_local_scan_time: "1700000000",
+        latest_local_scan_failed: false,
         latest_remote_scan_time: null,
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,
@@ -130,6 +133,7 @@ describe("ServerStatusService", () => {
       server: { up: true, error_msg: "", damaged_files: [] },
       controller: {
         latest_local_scan_time: null,
+        latest_local_scan_failed: false,
         latest_remote_scan_time: null,
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,

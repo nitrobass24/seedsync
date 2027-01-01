@@ -31,7 +31,7 @@ from .exclude_patterns import parse_exclude_patterns
 from .extract import ExtractProcess, ExtractRequest
 from .model_registry import ModelRegistry
 from .move import MoveProcess, prune_empty_staging_parents
-from .pair_context import PairContext
+from .pair_context import PairContext, is_local_folder_ready, is_local_folder_unavailable
 from .persist_keys import persist_key, strip_persist_key
 from .validate import ValidateProcess, ValidateRequest
 from .validation_retries import ValidationRetries
@@ -40,6 +40,9 @@ from .worker_supervisor import WorkerSupervisor
 _PGET_STATUS_SUFFIX = Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status"
 # Longest wait before an automatic delete whose process could not be started is tried again
 _MAX_START_RETRY_DELAY_IN_SECS = 60
+
+
+_LOCAL_FOLDER_UNAVAILABLE = "The local folder is missing or can't be read"
 
 
 def _find_local_only_paths(file: ModelFile) -> list[str]:
@@ -280,6 +283,18 @@ class CommandPipeline:
             return False
         if command.auto and command.action == Action.QUEUE and self._hold_queue(command, pc, deferred):
             return False
+        uses_local_copy = command.action in (
+            Action.EXTRACT,
+            Action.VALIDATE,
+            Action.DELETE_LOCAL,
+            Action.CLEANUP_LOCAL,
+        )
+        if uses_local_copy and self.is_local_copy_unavailable(command.filename, pc):
+            if command.auto:
+                deferred.append(command)
+            else:
+                _notify_failure(command, _LOCAL_FOLDER_UNAVAILABLE)
+            return False
         handlers = {
             Action.QUEUE: lambda: self._handle_queue(command, file, pc, _notify_failure),
             Action.STOP: lambda: self._handle_stop(command, file, pc, _notify_failure),
@@ -308,6 +323,9 @@ class CommandPipeline:
             return False
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
+            return False
+        if command.waited_for_local_folder and command.recheck is not None and not command.recheck(file):
+            _notify_failure(command, f"File '{command.filename}' no longer needs to be auto-queued")
             return False
         blocked = self._queue_blocked_reason(command.filename, pc)
         if blocked is not None:
@@ -371,8 +389,10 @@ class CommandPipeline:
         return any(os.path.exists(path) or os.path.exists(path + Constants.LFTP_TEMP_FILE_SUFFIX) for path in paths)
 
     def _queue_blocked_reason(self, name: str, pc: PairContext) -> str | None:
-        """Why `name` can't be queued until a staging move, a local delete, a validation or
-        an extraction ends, or None."""
+        """Why `name` can't be queued until the local folder is back, or a staging move, a
+        local delete, a validation or an extraction ends, or None."""
+        if is_local_folder_unavailable(pc):
+            return _LOCAL_FOLDER_UNAVAILABLE
         moving = self.find_overlapping_move(name, pc)
         if moving is not None:
             return f"A staging move is in progress for '{moving}'"
@@ -393,6 +413,10 @@ class CommandPipeline:
         """Defer an AutoQueue Queue that is blocked for now. True if it was. A
         validation can start the root's staging move, so all are waited out."""
         blocked = self._queue_blocked_reason(command.filename, pc)
+        if not is_local_folder_ready(pc):
+            # What it has may be complete, or its folder missing (#916)
+            command.waited_for_local_folder = True
+            blocked = blocked or "The local folder has not been scanned yet"
         if blocked is None:
             return False
         # AutoQueue sends one each time the remote grows; one job covers them all
@@ -724,6 +748,8 @@ class CommandPipeline:
         if command.auto and (
             # The file may be downloading again; the model can't show it until lftp answers
             pc.lftp_job_names is None
+            # The local copy may be gone with its disk (#916)
+            or not is_local_folder_ready(pc)
             # Its local copy is being deleted, or was and the model doesn't show it yet
             or self.has_active_command(command.filename)
             or is_local_copy_deleted(command.filename, pc)
@@ -1288,10 +1314,11 @@ class CommandPipeline:
         Refused while it would put a partial copy over a better one (see
         would_overwrite_with_partial).
 
-        Held while its root is being extracted (#950), or a local delete or cleanup
-        overlaps file_name, and started by ModelUpdater._resume_held_moves after it.
-        Callers moving a nested name or retrying a failed move keep their own record,
-        and check pending_extraction_keys and local_delete_overlaps first.
+        Held while the local folder is missing or unreadable, its root is being extracted
+        (#950), or a local delete or cleanup overlaps file_name, and started by
+        ModelUpdater._resume_held_moves after it. Callers moving a nested name or retrying
+        a failed move keep their own record, and check is_local_folder_ready,
+        pending_extraction_keys and local_delete_overlaps first.
         """
         pc.held_moves.discard(file_name)  # added back below if it must still wait
         pair_id = pc.pair_id
@@ -1324,6 +1351,11 @@ class CommandPipeline:
             # Corrupt is saved: forgotten, it could let the good remote copy be deleted. So that
             # root does move after a restart, maybe with a partial extracted file (#997)
             self._persist.validated_until_restart.add(move_key)
+            pc.held_moves.add(file_name)
+            return False
+
+        if not is_local_folder_ready(pc):
+            self._logger.info(f"Holding move for {file_name}: the local folder is missing or not scanned yet")
             pc.held_moves.add(file_name)
             return False
 
@@ -1436,6 +1468,19 @@ class CommandPipeline:
             for name in pc.staged_nested
             if name.startswith(prefix) and not self.staged_nested_complete(name, pc)
         ]
+
+    def is_local_copy_unavailable(self, name: str, pc: PairContext) -> bool:
+        """True if the local folder is missing or unreadable and `name` isn't all in staging:
+        its row is from before, so acting on it could cost it its records (#916)."""
+        if not is_local_folder_unavailable(pc):
+            return False
+        staging = self._pair_staging_dir(pc)
+        if staging is None or not self.in_staging(name, pc):
+            return True
+        if any(staged.startswith(name + "/") for staged in pc.staged_nested):
+            return True  # the rest of it can be in local_path
+        path = os.path.join(staging, name)
+        return os.path.isdir(path) and not any(files for _, _, files in os.walk(path))
 
     def in_staging(self, name: str, pc: PairContext) -> bool:
         """True if `name`, or its lftp temp file, is in the pair's staging dir."""
