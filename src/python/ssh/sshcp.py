@@ -192,6 +192,21 @@ class Sshcp:
             opts += ["-o", "PubkeyAuthentication=no"]
         return opts
 
+    def __repeated_prompt_re(self) -> str:
+        """_PASSWORD_PROMPT_RE, or the same prompts for exactly the configured user name. That name
+        may contain a slash or a space, which the general pattern excludes because file paths do.
+        """
+        pattern = _PASSWORD_PROMPT_RE
+        if self.__user:
+            # As ssh prints it: without the backslashes that escape it on the command line. Written
+            # as byte escapes because pexpect only takes ASCII patterns.
+            user = "".join(rf"\x{byte:02x}" for byte in re.sub(r"\\(.)", r"\1", self.__user).encode())
+            host = r"@[^\s\0]{1,255}"
+            pattern += (
+                rf"|[\r\n](?:(?:Enter )?{user}{host}'s (?:old )?|\({user}{host}\) [^\0]{{0,4096}})(?i:password): "
+            )
+        return pattern
+
     def __run_command(self, command: str, flags: str, args: str, extra_timeout: float = 0) -> bytes:
         timeout: float = self.__TIMEOUT_SECS
         command_args = [
@@ -241,7 +256,9 @@ class Sshcp:
                 sp.sendline(self.__password)
 
             timeout += extra_timeout
-            i = sp.expect([pexpect.EOF, _PASSWORD_PROMPT_RE], timeout=timeout, searchwindowsize=_PROMPT_SEARCH_BYTES)
+            i = sp.expect(
+                [pexpect.EOF, self.__repeated_prompt_re()], timeout=timeout, searchwindowsize=_PROMPT_SEARCH_BYTES
+            )
             self._classify_expect_result(sp, i, eof_error=None, password_error="Incorrect password")
 
             before_val = sp.before

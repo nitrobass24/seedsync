@@ -131,7 +131,14 @@ class TestSshcpOutputMatching(unittest.TestCase):
     PROMPT_KBD_LINES = "\r(user@host) Your account expires in 3 days\r\npassword: "
     PROMPT_EXPIRED = "\rEnter user@host's old password: "
 
-    def _sshcp(self, password: str | None, prompts: tuple[str, ...] = (), output: str = "", status: int = 0) -> Sshcp:
+    def _sshcp(
+        self,
+        password: str | None,
+        prompts: tuple[str, ...] = (),
+        output: str = "",
+        status: int = 0,
+        user: str = "user",
+    ) -> Sshcp:
         """An Sshcp whose ssh asks each prompt in turn, then prints output and exits with status."""
         bin_dir = tempfile.TemporaryDirectory()
         self.addCleanup(bin_dir.cleanup)
@@ -156,7 +163,7 @@ class TestSshcpOutputMatching(unittest.TestCase):
         for patcher in (env, timeout):
             patcher.start()
             self.addCleanup(patcher.stop)
-        return Sshcp(host="host", port=22, user="user", password=password)
+        return Sshcp(host="host", port=22, user=user, password=password)
 
     def _assert_fails(self, expected: str, sshcp: Sshcp):
         for run in (lambda: sshcp.shell("scan"), lambda: sshcp.copy("a", "b")):
@@ -267,6 +274,34 @@ class TestSshcpOutputMatching(unittest.TestCase):
         ):
             with self.subTest(prompts=prompts):
                 self._assert_fails("Incorrect password", self._sshcp("S3CRET", prompts))
+
+    @timeout_decorator.timeout(20)
+    def test_repeated_prompt_for_a_user_name_with_a_slash_or_space_is_incorrect_password(self):
+        # A space must be entered escaped for the command line
+        for user, shown in (("DOMAIN/user", "DOMAIN/user"), ("two\\ words", "two words")):
+            password, pam = f"\r{shown}@host's password: ", f"\r({shown}@host) Password: "
+            for login, prompts in (("S3CRET", (password, password)), ("S3CRET", (pam, pam)), (None, (pam,))):
+                with self.subTest(prompts=prompts):
+                    self._assert_fails("Incorrect password", self._sshcp(login, prompts, user=user))
+
+    @timeout_decorator.timeout(20)
+    def test_file_names_are_output_for_a_user_name_with_a_slash(self):
+        prompt = "\rDOMAIN/user@host's password: "
+        for output in (
+            "/r/DOMAIN/user@host's password: 1\0",
+            "./line\n/r/DOMAIN/user@host's password: 1\0",
+            "./line\nDOMAIN/user@host\0./x's password: 1\0",
+            "./line\n(DOMAIN/user@host) break\0./password: 1.txt\0",
+            '[{"name": "DOMAIN/user@host\'s password: 1"}]',
+        ):
+            for login, prompts in ((None, ()), ("S3CRET", (prompt,))):
+                with self.subTest(prompts=prompts, output=output):
+                    sshcp = self._sshcp(login, prompts, output, user="DOMAIN/user")
+                    self.assertEqual(output.encode(), sshcp.shell("scan"))
+
+    def test_login_with_a_user_name_outside_ascii(self):
+        sshcp = self._sshcp("S3CRET", ("\rDOMAIN/müller@host's password: ",), "out", user="DOMAIN/müller")
+        self.assertEqual(b"out", sshcp.shell("scan"))
 
     @timeout_decorator.timeout(10)
     def test_password_prompt_with_key_login_is_incorrect_password(self):
