@@ -77,4 +77,18 @@ describe('AutoQueuePageComponent adding a pattern (#964)', () => {
     expect(input().value).toBe(expected);
     expect(show).toHaveBeenCalledOnce();
   });
+
+  it('puts back the latest pattern when two pending adds fail in order', async () => {
+    await submit('first');
+    await fixture.whenStable();
+    await submit('second');
+    await fixture.whenStable();
+
+    for (const pattern of ['first', 'second']) {
+      addRequest(pattern).flush('Failed to persist auto-queue', { status: 500, statusText: 'Error' });
+      await fixture.whenStable();
+    }
+
+    expect(input().value).toBe('second');
+  });
 });
