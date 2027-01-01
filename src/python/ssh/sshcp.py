@@ -1,6 +1,7 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import logging
+import re
 import time
 import warnings
 
@@ -8,6 +9,29 @@ import pexpect
 
 # my libs
 from common import AppError
+
+# A password prompt printed by ssh itself, at the start of a line: "user@host's password: ",
+# "Enter user@host's old password: " (expired password) or, for keyboard-interactive login,
+# "(user@host) <text from the server, maybe several lines>password: ". The remote command's
+# output is on the same terminal, so a bare "password: " also matches file names. No prompt
+# contains a NUL, which ends each name in a find -print0 listing: never match across it.
+_PASSWORD_PROMPT_RE = r"[\r\n](?:(?:Enter )?[^\s/]+@\S+'s (?:old )?|\([^\s/]+@\S+\) [^\0]*)(?i:password): "
+
+# The prompt to answer with the password. Same forms, but names may contain slashes and spaces:
+# missing a real prompt here would make login impossible. The server controls this text, so the
+# lengths are limited and only the user name may contain "@": otherwise a search can take minutes.
+_FIRST_PASSWORD_PROMPT_RE = (
+    r"[\r\n](?:[^\r\n]{1,255}@[^\r\n@]{1,255}'s |\([^\r\n]{1,255}@[^\r\n@]{1,255}\) [^\0]{0,4096})(?i:password): "
+)
+
+# How much of the latest output to search for a prompt. Without a limit pexpect searches all
+# output so far on every read, which takes minutes for a large scan.
+_PROMPT_SEARCH_BYTES = 16384
+
+_CONNECTION_ERROR_RE = re.compile("lost connection|Could not resolve hostname|Connection refused")
+
+# Exit status of ssh when ssh itself failed, otherwise it is the remote command's status
+_SSH_ERROR_STATUS = 255
 
 
 class SshcpError(AppError):
@@ -149,84 +173,15 @@ class Sshcp:
 
     def _sftp_stat(self, remote_path: str):
         """
-        Use sftp to check if a remote file exists.
+        Check that a remote file exists by downloading it to /dev/null with sftp.
         SFTP uses a subsystem, not the login shell, so it works even
-        when the login shell is broken.
+        when the login shell is broken. Not sftp's batch mode (-b): that never
+        asks for a password.
         :raises SshcpError: if the file does not exist or the command fails
         """
-        flags = [
-            "-P",
-            str(self.__port),
-            "-o",
-            "BatchMode=yes",
-        ]
-
-        # Use sftp batch mode to run 'ls' on the path
-        args = [
-            "-b",
-            "-",  # read commands from stdin
-            self._remote_address(),
-        ]
-
-        command_args = ["sftp", *self.__common_ssh_opts(), *flags]
-        command_args += args
-
-        command = " ".join(command_args)
-        self.logger.debug(f"SFTP stat command: {command}")
-
-        # Suppress DeprecationWarning from pexpect.spawn's internal forkpty call.
-        # Scoped here so it doesn't affect the parent process.
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", message=".*fork.*", category=DeprecationWarning)
-            sp = pexpect.spawn(command)
-        try:
-            if self.__password is not None:
-                i = sp.expect(
-                    [
-                        "password: ",
-                        pexpect.EOF,
-                    ],
-                    timeout=30,
-                )
-                if i == 1:
-                    sp.close()
-                    raise SshcpError("SFTP connection failed")
-                sp.sendline(self.__password)
-
-            # Wait for sftp prompt
-            i = sp.expect(
-                [
-                    "sftp>",
-                    pexpect.EOF,
-                    "password: ",
-                ],
-                timeout=30,
-            )
-            if i != 0:
-                sp.close()
-                raise SshcpError("SFTP connection failed")
-
-            # Send ls command to check if file exists
-            sp.sendline(f"ls {remote_path}")
-            i = sp.expect(
-                [
-                    "sftp>",
-                    pexpect.EOF,
-                ],
-                timeout=30,
-            )
-
-            output = sp.before.decode() if sp.before else ""
-            sp.sendline("bye")
-            sp.expect(pexpect.EOF, timeout=10)
-            sp.close()
-
-            if "No such file" in output or "not found" in output or "Can't ls" in output:
-                raise SshcpError(f"File not found: {remote_path}")
-
-        except pexpect.exceptions.TIMEOUT:
-            sp.close()
-            raise SshcpError("SFTP timed out") from None
+        self.__run_command(
+            command="sftp", flags=f"-P {self.__port}", args=f"{self._remote_address()}:{remote_path} /dev/null"
+        )
 
     def __common_ssh_opts(self) -> list[str]:
         """``-o`` options shared by ssh/scp/sftp invocations."""
@@ -273,22 +228,20 @@ class Sshcp:
                 # before __TIMEOUT_SECS — the bug this branch previously had.
                 i = sp.expect(
                     [
-                        "password: ",
+                        _FIRST_PASSWORD_PROMPT_RE,
                         pexpect.EOF,
                         "lost connection",
                         "Could not resolve hostname",
                         "Connection refused",
                     ],
                     timeout=timeout,
+                    searchwindowsize=_PROMPT_SEARCH_BYTES,
                 )
                 self._classify_expect_result(sp, i, eof_error="Unknown error", password_error=None)
                 sp.sendline(self.__password)
 
             timeout += extra_timeout
-            i = sp.expect(
-                [pexpect.EOF, "password: ", "lost connection", "Could not resolve hostname", "Connection refused"],
-                timeout=timeout,
-            )
+            i = sp.expect([pexpect.EOF, _PASSWORD_PROMPT_RE], timeout=timeout, searchwindowsize=_PROMPT_SEARCH_BYTES)
             self._classify_expect_result(sp, i, eof_error=None, password_error="Incorrect password")
 
             before_val = sp.before
@@ -313,6 +266,8 @@ class Sshcp:
         self.logger.debug(f"Command took {end_time - start_time:.3f}s")
         if exit_status != 0:
             self.logger.warning(f"Command failed: '{out_before} - {out_after}'")
+            if exit_status == _SSH_ERROR_STATUS:
+                self._check_connection_error(out_before)
             self._check_shell_not_found(out_before)
             raise SshcpError(out_before)
 
@@ -352,13 +307,20 @@ class Sshcp:
                 raise SshcpError(msg)
             if password_error is not None:
                 raise SshcpError(password_error)
-        if i == 3:
+        self._check_connection_error(before + after)
+
+    def _check_connection_error(self, output: str) -> None:
+        """Raise if ssh's output says that it could not connect."""
+        match = _CONNECTION_ERROR_RE.search(output)
+        if match is None:
+            return
+        if match.group() == "Could not resolve hostname":
             raise SshcpError(f"Bad hostname: {self.__host}")
-        if i in {2, 4}:
-            msg = "Connection refused by server"
-            if before:
-                msg += " - " + before
-            raise SshcpError(msg)
+        msg = "Connection refused by server"
+        before = output[: match.start()].strip()
+        if before:
+            msg += " - " + before
+        raise SshcpError(msg)
 
     def _check_shell_not_found(self, output: str) -> None:
         """Check if a command failure is due to a missing login shell."""
@@ -420,7 +382,6 @@ class Sshcp:
             raise ValueError("Remote path cannot be empty")
 
         flags = [
-            "-q",  # quiet
             "-P",
             str(self.__port),  # port
         ]

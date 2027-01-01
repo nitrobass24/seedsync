@@ -46,6 +46,7 @@ class ModelBuilder:
         self.__local_files: dict[str, SystemFile] = {}
         self.__active_files: dict[str, SystemFile] = {}
         self.__staged_nested_files: dict[str, SystemFile] = {}
+        self.__staged_only_paths: set[str] = set()
         self.__remote_files: dict[str, SystemFile] = {}
         # False until the first remote listing: until then a missing remote
         # size means "not scanned yet", not "deleted remotely". The builder's
@@ -83,6 +84,14 @@ class ModelBuilder:
         """True if the last active scan found nested download `name` in staging,
         so its row's local side is the staging copy and not local_path's."""
         return name in self.__staged_nested_files
+
+    def staged_only_paths(self) -> frozenset[str]:
+        """Full paths of the rows the last build listed only because a nested download
+        is in staging: neither the remote nor the root's own local copy has them."""
+        return frozenset(self.__staged_only_paths)
+
+    def _is_staged_only(self, path: str) -> bool:
+        return any((path + "/").startswith(staged + "/") for staged in self.__staged_only_paths)
 
     def has_active_root(self, name: str) -> bool:
         """True if the last active scan found top-level `name`, so with staging on
@@ -187,6 +196,7 @@ class ModelBuilder:
         self.__local_files.clear()
         self.__active_files.clear()
         self.__staged_nested_files.clear()
+        self.__staged_only_paths.clear()
         self.__remote_files.clear()
         self.__remote_listing_received = False
         self.__lftp_statuses.clear()
@@ -229,6 +239,16 @@ class ModelBuilder:
         # toggle is turned off must not show up as a phantom top-level entry.
         top_level_statuses = {n: s for n, s in self.__lftp_statuses.items() if not is_nested_name(n)}
         nested_statuses = {n: s for n, s in self.__lftp_statuses.items() if is_nested_name(n)}
+
+        # Roots that only staging has, to hold nested downloads. Not before the remote
+        # listing, nor for a root recorded as downloaded. That may have just moved: once a
+        # local scan shows it, its row would turn Downloaded and be reported again. And if
+        # it is gone, ModelUpdater only drops the record while the root has no row.
+        self.__staged_only_paths = set()
+        if self.__remote_listing_received:
+            known = effective_local.keys() | self.__remote_files.keys() | top_level_statuses.keys()
+            known |= self.__downloaded_files
+            effective_local.update({n: f for n, f in self._staged_nested_in("").items() if n not in known})
 
         all_file_names: set[str] = set[str]().union(
             effective_local.keys(), self.__remote_files.keys(), top_level_statuses.keys()
@@ -274,6 +294,7 @@ class ModelBuilder:
                 local,
                 status.total_transfer_state if status and status.state == LftpJobStatus.State.RUNNING else None,
             )
+            ModelBuilder._update_extractable_flag(model_file)
 
             nested_dirs_to_finalize: list[ModelFile] = []
             self._build_children(remote, local, status, model_file, nested_statuses, nested_dirs_to_finalize)
@@ -293,6 +314,18 @@ class ModelBuilder:
 
         self.__cached_model = model
         return model
+
+    def _staged_nested_in(self, prefix: str) -> dict[str, SystemFile]:
+        """What nested downloads put in staging directly under `prefix` ("" or "Top/"),
+        by name. A folder that just holds some is sized as what they have there."""
+        staged = {n: f for n, f in self.__staged_nested_files.items() if n.startswith(prefix)}
+        outermost = {n: f for n, f in staged.items() if not any(n.startswith(other + "/") for other in staged)}
+        result: dict[str, SystemFile] = {}
+        for name in {n.removeprefix(prefix).split("/", 1)[0] for n in staged}:
+            path = prefix + name
+            size = sum(f.size for n, f in outermost.items() if n.startswith(path + "/"))
+            result[name] = staged.get(path) or SystemFile(name, size, True)
+        return result
 
     def _build_children(
         self,
@@ -317,6 +350,12 @@ class ModelBuilder:
             _remote, _local, _status, _model_file = frontier.popleft()
             _remote_children: dict[str, SystemFile] = {sf.name: sf for sf in _remote.children} if _remote else {}
             _local_children: dict[str, SystemFile] = {sf.name: sf for sf in _local.children} if _local else {}
+            if _model_file.is_dir:
+                # Nested downloads whose remote copy is gone may be in neither tree
+                for _name, _staged in self._staged_nested_in(_model_file.full_path + "/").items():
+                    if _name not in _remote_children and _name not in _local_children:
+                        _local_children[_name] = _staged
+                        self.__staged_only_paths.add(f"{_model_file.full_path}/{_name}")
             _all_children_names: set[str] = set[str]().union(_remote_children.keys(), _local_children.keys())
             for _child_name in _all_children_names:
                 _remote_child = _remote_children.get(_child_name)
@@ -364,6 +403,9 @@ class ModelBuilder:
 
                 # fill the rest
                 ModelBuilder._fill_model_file(_child_model_file, _remote_child, _local_child, _effective_transfer_state)
+                # Extracting the root leaves these out, so they don't make it extractable
+                if not self._is_staged_only(_child_model_file.full_path):
+                    ModelBuilder._update_extractable_flag(_child_model_file)
                 # add child to frontier
                 frontier.append((_remote_child, _local_child, _status, _child_model_file))
 
@@ -478,9 +520,6 @@ class ModelBuilder:
         # set the transferred size (only if file or dir exists on both ends)
         if local and remote:
             ModelBuilder._update_transferred_size(model_file, remote, local)
-
-        # set the is_extractable flag
-        ModelBuilder._update_extractable_flag(model_file)
 
         # set the timestamps
         ModelBuilder._update_timestamps(model_file, remote, local)

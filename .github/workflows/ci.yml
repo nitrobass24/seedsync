@@ -203,17 +203,22 @@ jobs:
         working-directory: src/python
         run: uv pip install --system -r pyproject.toml --group test
 
-      - name: Run web handler integration tests
+      # test_extract creates rar archives and unpacks them with 7z.
+      - name: Install archive tools
+        run: sudo apt-get update && sudo apt-get install -y rar 7zip 7zip-rar
+
+      - name: Run integration tests
         working-directory: src/python
         env:
           PYTHONPATH: .
-        # Only the web-handler integration tests run in CI. The
-        # tests/integration/test_controller and test_lftp suites drive a real
-        # lftp/SSH transfer against the seedsynctest account (gated by
+        # Left out: test_controller/test_controller.py and test_lftp drive a
+        # real lftp/SSH transfer against the seedsynctest account (gated by
         # SEEDSYNC_LIVE_SSH_TESTS) and have no mock subset, so they cannot run
         # without that live server (#529).
         run: >-
-          pytest tests/integration/test_web -v --tb=short
+          pytest tests/integration/test_web
+          tests/integration/test_controller/test_extract
+          -v --tb=short
           --timeout=30
 
   angular-build:

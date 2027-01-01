@@ -15,3 +15,4 @@ class ExtractRequest:
     pair_id: str | None = None
     local_path_fallback: str | None = None
     out_dir_path_fallback: str | None = None
+    skip_paths: frozenset[str] = frozenset()  # full paths in model_file to leave out, with all in them

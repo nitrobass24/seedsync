@@ -14,7 +14,7 @@ from controller.command_pipeline import CommandPipeline
 from controller.commands import Command
 from controller.controller_persist import ControllerPersist
 from controller.delete import CleanupLocalProcess, DeleteLocalProcess
-from controller.extract import ExtractStatus, ExtractStatusResult
+from controller.extract import ExtractFailedResult, ExtractStatus, ExtractStatusResult
 from controller.model_builder import ModelBuilder
 from controller.model_registry import ModelRegistry
 from controller.model_updater import ModelUpdater
@@ -464,6 +464,9 @@ class TestHeldMoves(unittest.TestCase):
         self._assert_still_staged()
 
         latest.return_value = ExtractStatusResult(datetime.now(), [])
+        self.extract_process.pop_failed.return_value = [
+            ExtractFailedResult(datetime.now(), "Show", True, "pair-1"),
+        ]
         self._cycle()
 
         self._assert_moved()

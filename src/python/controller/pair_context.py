@@ -86,11 +86,16 @@ class PairContext:
     # staging (finished or not). A top-level move leaves the incomplete ones
     # behind (see CommandPipeline.spawn_move_process).
     staged_nested: set[str] = field(default_factory=set[str])
+    # Roots scanned in staging because a validation would read them there, until their
+    # move starts or they are gone. Unlike pending_completion, this never starts a move
+    staging_scan_requests: set[str] = field(default_factory=set[str])
+    # Roots that can't be, as staging can't be read, with when the last scan began then
+    unreadable_in_staging: dict[str, datetime] = field(default_factory=dict[str, datetime])
     # Downloaded roots whose validation/move waits for an overlapping move (see
     # ModelUpdater._handle_downloaded_file)
     deferred_post_download: set[str] = field(default_factory=set[str])
-    # Roots due to move, whatever their state turns into, once no local delete or
-    # cleanup overlaps them (see CommandPipeline.spawn_move_process)
+    # Roots due to move, whatever their state turns into, once their extraction has ended
+    # and no local delete or cleanup overlaps them (see CommandPipeline.spawn_move_process)
     held_moves: set[str] = field(default_factory=set[str])
     remote_scan_received: bool = False
     # True once a model built from a remote scan is in the registry, so a
