@@ -240,3 +240,25 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
         self.finish_check()
         self.assert_no_result()
         self.assertTrue(self.pipeline.validation_retries.is_owed(KEY))
+
+    def test_comparison_error_beside_a_deleted_file_is_a_failed_attempt(self):
+        """The deleted file is ignored, the error is not: the check is retried later"""
+
+        def fail_ep2(name):
+            if name == "Show/ep2":
+                raise SshcpError("Timed out")
+
+        for auto in (False, True):
+            for corrupt in (set(), {KEY}):
+                with self.subTest(auto=auto, corrupt=corrupt):
+                    self.setUp()
+                    self.request_check(auto)
+                    self.persist.corrupt_file_names.update(corrupt)
+                    self.delete("Show/ep1")
+                    self.on_hash = fail_ep2
+                    self.finish_check()
+                    self.assertEqual(corrupt, self.persist.corrupt_file_names)
+                    self.assertEqual(set(), self.persist.validated_file_names)
+                    retries = self.pipeline.validation_retries
+                    self.assertTrue(retries.is_owed(KEY))
+                    self.assertGreater(retries.not_before(KEY), 0)

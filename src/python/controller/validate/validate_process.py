@@ -74,14 +74,17 @@ class ValidateFailedResult:
     is_checksum_mismatch: bool = False
     # Set if the mismatch is only that the local copy lacks these files
     missing_files: list[str] = field(default_factory=list[str])
+    # Set if, beside the mismatch, some files couldn't be compared
+    has_errors: bool = False
 
 
 class ChecksumMismatchError(ValueError):
     """Raised when local and remote checksums don't match."""
 
-    def __init__(self, message: str, missing_files: list[str] | None = None):
+    def __init__(self, message: str, missing_files: list[str] | None = None, has_errors: bool = False):
         super().__init__(message)
         self.missing_files = missing_files or []
+        self.has_errors = has_errors
 
 
 _ALLOWED_ALGORITHMS = frozenset({"md5", "sha1", "sha256"})
@@ -163,6 +166,7 @@ class ValidateProcess(AppProcess):
                     error_message=str(e),
                     is_checksum_mismatch=True,
                     missing_files=e.missing_files,
+                    has_errors=e.has_errors,
                 )
                 self.__failed_result_queue.put(failed)
             except Exception as e:
@@ -295,6 +299,7 @@ class ValidateProcess(AppProcess):
             raise ChecksumMismatchError(
                 "Directory validation failed for {}: {}".format(req.name, "; ".join(mismatches + errors)),
                 missing_files=missing_files if len(missing_files) == len(mismatches) else None,
+                has_errors=bool(errors),
             )
         if errors:
             raise ValueError("Directory validation failed for {}: {}".format(req.name, "; ".join(errors)))
