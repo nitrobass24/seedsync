@@ -9,7 +9,11 @@ import shutil
 import tarfile
 import tempfile
 import unittest
+import zipfile
+from typing import override
 from unittest.mock import patch
+
+import timeout_decorator
 
 from controller.extract import Extract, ExtractError
 
@@ -346,3 +350,36 @@ class TestExtractPathValidation(unittest.TestCase):
             with self.assertRaises(ExtractError) as ctx:
                 Extract.extract_archive(self.zip_path, self.out_dir)
         self.assertIn("escapes target directory", str(ctx.exception))
+
+
+class TestExtractNonUtf8Output(unittest.TestCase):
+    """7z prints member names as they are in the archive, in whatever encoding (#992)."""
+
+    @override
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.temp_dir = folder.name
+        self.zip_path = os.path.join(self.temp_dir, "a.zip")
+        with zipfile.ZipFile(self.zip_path, "w") as archive:
+            archive.writestr("x", "x")
+        path_patcher = patch.dict(os.environ, {"PATH": self.temp_dir + os.pathsep + os.environ["PATH"]})
+        self.addCleanup(path_patcher.stop)
+        path_patcher.start()
+
+    def _extract_with_7z_script(self, script: str):
+        seven_zip = os.path.join(self.temp_dir, "7z")
+        with open(seven_zip, "w") as f:
+            f.write(f"#!/bin/sh\n{script}\n")
+        os.chmod(seven_zip, 0o755)
+        Extract.extract_archive(self.zip_path, os.path.join(self.temp_dir, "out"))
+
+    @timeout_decorator.timeout(10)
+    def test_does_not_fail_a_good_extraction(self):
+        self._extract_with_7z_script(r"printf 'caf\351\n'")
+
+    @timeout_decorator.timeout(10)
+    def test_failure_keeps_the_7z_error(self):
+        with self.assertRaises(ExtractError) as ctx:
+            self._extract_with_7z_script(r"printf 'CRC Failed : caf\351\n' >&2; exit 2")
+        self.assertIn("7z failed (exit 2): CRC Failed : caf", str(ctx.exception))

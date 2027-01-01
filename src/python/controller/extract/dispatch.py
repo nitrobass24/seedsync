@@ -78,6 +78,9 @@ class ExtractDispatch:
         self.__worker_shutdown.set()
         self.__worker_thread.join()
 
+    def is_alive(self) -> bool:
+        return self.__worker_thread.is_alive()
+
     def add_listener(self, listener: ExtractListener):
         self.__listeners_lock.acquire()
         self.__listeners.append(listener)
@@ -190,7 +193,8 @@ class ExtractDispatch:
                         self.logger.debug(f"Extracting {archive_path}")
                         Extract.extract_archive(archive_path=archive_path, out_dir_path=out_dir_path)
 
-                except Exception:  # any, or this thread ends and no extraction gets a result again
+                except Exception:
+                    # Any error fails this extraction only: an escape would end the thread (#992)
                     self.logger.exception("Caught an extraction error")
                     completed = False
                 finally:
