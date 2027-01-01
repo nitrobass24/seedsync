@@ -122,7 +122,10 @@ class ExtractProcess(AppProcess):
                     self.__dispatch.extract(req)
                 except Exception as e:
                     # Only an unexpected error needs its traceback (#992)
-                    self.logger.warning(str(e), exc_info=not isinstance(e, ExtractDispatchError))
+                    self.logger.warning(
+                        f"Could not extract {req.model_file.name}: {e}",
+                        exc_info=not isinstance(e, ExtractDispatchError),
+                    )
                     # Report dispatch errors as failures so the controller
                     # can transition the file to EXTRACT_FAILED state
                     failed_result = ExtractFailedResult(

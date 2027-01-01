@@ -189,7 +189,7 @@ class TestExtractProcess(unittest.TestCase):
 
     @timeout_decorator.timeout(10)
     def test_unexpected_error_listing_archives_fails_that_item_only(self):
-        # tarfile raises a plain ValueError for some damaged tars (#992)
+        # An escape would end the whole process (#992)
         self.mock_dispatch.extract.side_effect = [ValueError("invalid literal for int()"), None]
         self.process.run_init()
         for name in ("bad.tar", "good.zip"):
@@ -200,6 +200,7 @@ class TestExtractProcess(unittest.TestCase):
         self.assertEqual(
             [("bad.tar", False, "pair")], [(r.name, r.is_dir, r.pair_id) for r in self.process.pop_failed()]
         )
+        self.assertIn("bad.tar", logs.records[0].getMessage())
         self.assertIn("ValueError: invalid literal for int()", "\n".join(logs.output))
 
     @timeout_decorator.timeout(10)

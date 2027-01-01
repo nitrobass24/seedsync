@@ -65,7 +65,7 @@ class Extract:
         try:
             with tarfile.open(archive_path):
                 return "TAR"
-        except (tarfile.TarError, OSError):
+        except (tarfile.TarError, OSError, ValueError):  # ValueError: some damaged headers
             pass
         return None
 

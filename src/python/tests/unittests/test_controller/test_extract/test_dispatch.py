@@ -1,10 +1,12 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import gzip
+import io
 import logging
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -803,3 +805,29 @@ class TestExtractDispatchUnexpectedError(unittest.TestCase):
         os.symlink("nowhere", os.path.join(bad_out, "link"))
         with patch("controller.extract.extract.os.remove", side_effect=PermissionError("read-only")):
             self._assert_only_bad_fails("bad.zip", "read-only", bad_out)
+
+    @timeout_decorator.timeout(10)
+    def test_damaged_tar_in_a_folder_is_skipped_like_any_unreadable_tar(self):
+        folder = ModelFile("Show", True)
+        os.mkdir(os.path.join(self.local_path, "Show"))
+        # tarfile raises a plain ValueError for this one, and a TarError for the other
+        odd = tarfile.TarInfo("x")
+        odd.pax_headers = {"GNU.sparse.map": "not,numbers"}
+        with tarfile.open(os.path.join(self.local_path, "Show", "odd.tar"), "w", format=tarfile.PAX_FORMAT) as archive:
+            archive.addfile(odd, io.BytesIO())
+        with open(os.path.join(self.local_path, "Show", "junk.tar"), "wb") as junk:
+            junk.write(b"junk" * 300)
+        os.rename(os.path.join(self.local_path, "good.zip"), os.path.join(self.local_path, "Show", "good.zip"))
+        for name in ("odd.tar", "junk.tar", "good.zip"):
+            child = ModelFile(name, False)
+            child.local_size = 100
+            folder.add_child(child)
+
+        done = threading.Event()
+        with patch.object(self, "_record", side_effect=lambda *result: (self.results.append(result), done.set())):
+            self.dispatch.extract(ExtractRequest(folder, self.local_path, self.out_dir_path))
+            self.dispatch.start()
+            self.assertTrue(done.wait(3))
+        self.assertEqual([("completed", "Show")], self.results)
+        self.assertTrue(os.path.isfile(os.path.join(self.out_dir_path, "Show", "x")))
+        self.assertEqual(1, self.seven_zip.call_count)
