@@ -45,7 +45,12 @@ export class HeaderComponent implements OnInit {
       key: 'server',
       shouldShow: status => !status.server.up,
       level: NotificationLevel.DANGER,
-      text: status => status.server.errorMessage ?? '',
+      text: status => status.server.damagedFiles.length
+        ? Localization.Notification.STATUS_DAMAGED_FILES
+        : status.server.errorMessage ?? '',
+      params: status => status.server.damagedFiles.length
+        ? { files: status.server.damagedFiles.map(file => `${file.name}: ${file.problem}`).join('<br />') }
+        : undefined,
     },
     {
       key: 'waitingForRemoteScan',

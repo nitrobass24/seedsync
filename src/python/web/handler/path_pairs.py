@@ -36,9 +36,9 @@ class PathPairsHandler(IHandler):
     @override
     def add_routes(self, web_app: WebApp):
         web_app.add_handler("/server/pathpairs", self.__handle_list)
-        web_app.add_post_handler("/server/pathpairs", self.__handle_create)
-        web_app.add_put_handler("/server/pathpairs/<pair_id>", self.__handle_update)
-        web_app.add_delete_handler("/server/pathpairs/<pair_id>", self.__handle_delete)
+        web_app.add_post_handler("/server/pathpairs", web_app.saves(self.__handle_create))
+        web_app.add_put_handler("/server/pathpairs/<pair_id>", web_app.saves(self.__handle_update))
+        web_app.add_delete_handler("/server/pathpairs/<pair_id>", web_app.saves(self.__handle_delete))
 
     def __handle_list(self):
         pairs = [p.to_dict() for p in self.__config.pairs]

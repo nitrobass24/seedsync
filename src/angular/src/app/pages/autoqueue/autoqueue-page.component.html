@@ -1,5 +1,5 @@
 <div id="autoqueue">
-  @if (connected) {
+  @if (connected && configLoaded) {
     <span id="description">
       @if (enabled && patternsOnly) {
         {{ 'autoqueue.matching' | transloco }}
@@ -10,12 +10,12 @@
         {{ 'autoqueue.restrict' | transloco }}
       } @else {
         {{ 'autoqueue.disabled' | transloco }} <br />
-        {{ 'autoqueue.enableHint' | transloco }}
+        {{ (overriddenByPairs ? 'autoqueue.enablePairHint' : 'autoqueue.enableHint') | transloco }}
       }
     </span>
   }
 
-  <div id="controls" [attr.disabled]="enabled && patternsOnly ? null : true">
+  <div id="controls" [attr.disabled]="connected && patternsOnly ? null : true">
     @for (pattern of patterns$ | async; track pattern.pattern) {
       <div class="pattern">
         <button
@@ -23,8 +23,8 @@
           class="button"
           appClickStopPropagation
           [attr.aria-label]="'autoqueue.removePattern' | transloco: { pattern: pattern.pattern }"
-          [disabled]="!(enabled && patternsOnly)"
-          (click)="!(enabled && patternsOnly) || onRemovePattern(pattern)">
+          [disabled]="!(connected && patternsOnly)"
+          (click)="!(connected && patternsOnly) || onRemovePattern(pattern)">
           <span>&#8722;</span>
         </button>
         <span class="text">{{ pattern.pattern }}</span>
@@ -36,17 +36,17 @@
         class="button"
         appClickStopPropagation
         [attr.aria-label]="'autoqueue.addPattern' | transloco"
-        (click)="!(newPattern && enabled && patternsOnly) || onAddPattern()"
-        [disabled]="!(newPattern && enabled && patternsOnly)">
+        (click)="!(newPattern && connected && patternsOnly) || onAddPattern()"
+        [disabled]="!(newPattern && connected && patternsOnly)">
         <span>&#43;</span>
       </button>
       <label>
         <input
           type="search"
           class="form-control"
-          (keyup.enter)="!(newPattern && enabled && patternsOnly) || onAddPattern()"
+          (keyup.enter)="!(newPattern && connected && patternsOnly) || onAddPattern()"
           [(ngModel)]="newPattern"
-          [disabled]="!connected || !enabled || !patternsOnly" />
+          [disabled]="!(connected && patternsOnly)" />
       </label>
     </div>
   </div>

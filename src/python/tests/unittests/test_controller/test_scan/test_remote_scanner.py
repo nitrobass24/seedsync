@@ -515,6 +515,30 @@ class TestRemoteScanner(unittest.TestCase):
             self.assertIn(message, str(ctx.exception))
             self.assertEqual(expected_recoverable, ctx.exception.recoverable)
 
+    def test_key_rejected_during_copy_is_not_retried_in_the_home_folder(self):
+        message = "user@host: Permission denied (publickey)."
+        scanner = self._make_scanner()
+        self.mock_ssh.shell.side_effect = self._make_shell_side_effect([b"", b"OK", b"/home/u", b"OK"])
+        self.mock_ssh.copy.side_effect = SshcpError(message)
+
+        with self.assertRaises(ScannerError) as ctx:
+            scanner.scan()
+        self.assertEqual(Localization.Error.REMOTE_SERVER_INSTALL.format(message), str(ctx.exception))
+        self.assertFalse(ctx.exception.recoverable)
+        self.mock_ssh.copy.assert_called_once()
+        self.assertEqual(2, self.mock_ssh.shell.call_count)  # md5sum and directory check, before the copy
+
+    def test_unwritable_script_path_installs_to_the_home_folder(self):
+        scanner = self._make_scanner()
+        self.mock_ssh.shell.side_effect = self._make_shell_side_effect([b"", b"OK", b"/home/u", b"OK", b"[]"])
+        self.mock_ssh.copy.side_effect = [
+            SshcpError('scp: dest open "/remote/path/to/scan/script": Permission denied'),
+            None,
+        ]
+
+        scanner.scan()
+        self.assertEqual("/home/u/script", self.mock_ssh.copy.call_args.kwargs["remote_path"])
+
     def test_uses_custom_python_path(self):
         """When remote_python_path is set, uses it instead of 'python3'"""
         scanner = RemoteScanner(

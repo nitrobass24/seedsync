@@ -1,11 +1,17 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import logging
+import multiprocessing
+import multiprocessing.resource_tracker
+import multiprocessing.spawn
+import multiprocessing.util
+import os
 import sys
 import threading
 import unittest
 from multiprocessing import Event, Value
 from typing import override
+from unittest.mock import patch
 
 import timeout_decorator
 
@@ -254,6 +260,27 @@ class TestAppOneShotProcess(unittest.TestCase):
         self.process.start()
         self.process.join()  # it exits on its own after one run
         self.assertEqual(self.process.time.value, 1)
+
+    @timeout_decorator.timeout(10)
+    def test_child_of_a_failed_start_is_reaped(self):
+        """start() raises after the fork when the child can't run Python (#975)"""
+        self.addCleanup(multiprocessing.set_start_method, multiprocessing.get_start_method(), force=True)
+        multiprocessing.set_start_method("spawn", force=True)
+        multiprocessing.resource_tracker.ensure_running()  # or it would be the one to fail
+        self.addCleanup(multiprocessing.spawn.set_executable, multiprocessing.spawn.get_executable())
+        multiprocessing.spawn.set_executable("/missing")
+        pids = []
+        spawn = multiprocessing.util.spawnv_passfds
+
+        def spawn_and_wait_for_exit(*args):
+            pids.append(spawn(*args))
+            os.waitid(os.P_PID, pids[0], os.WEXITED | os.WNOWAIT)  # leaves it a zombie
+            return pids[0]
+
+        with patch("multiprocessing.util.spawnv_passfds", spawn_and_wait_for_exit), self.assertRaises(BrokenPipeError):
+            DummyOneShotProcess().start()
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(pids[0], os.WNOHANG)
 
     @timeout_decorator.timeout(15)
     def test_long_running_process_is_force_terminated(self):
