@@ -2,9 +2,12 @@
 
 import logging
 import sys
+import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+import timeout_decorator
 
 from controller.extract import ExtractProcess, ExtractRequest, ExtractStatus
 from model import ModelFile
@@ -183,3 +186,43 @@ class TestExtractProcess(unittest.TestCase):
         self.process.run_loop()
         # close_queues() should not raise
         self.process.close_queues()
+
+    @timeout_decorator.timeout(10)
+    def test_unexpected_error_listing_archives_fails_that_item_only(self):
+        # tarfile raises a plain ValueError for some damaged tars (#992)
+        self.mock_dispatch.extract.side_effect = [ValueError("invalid literal for int()"), None]
+        self.process.run_init()
+        for name in ("bad.tar", "good.zip"):
+            self.process.extract(ExtractRequest(ModelFile(name, False), "/local", "/out", pair_id="pair"))
+        with self.assertLogs(self.process.logger, logging.WARNING) as logs:
+            while self.mock_dispatch.extract.call_count < 2:
+                self.process.run_loop()
+        self.assertEqual(
+            [("bad.tar", False, "pair")], [(r.name, r.is_dir, r.pair_id) for r in self.process.pop_failed()]
+        )
+        self.assertIn("ValueError: invalid literal for int()", "\n".join(logs.output))
+
+    @timeout_decorator.timeout(10)
+    def test_ends_when_the_worker_thread_has_died(self):
+        # A process that lives on without its thread is never restarted (#992)
+        self.dispatch_patcher.stop()
+        self.process.run_init()
+        self.addCleanup(self.process.run_cleanup)
+        dispatch = self.process._ExtractProcess__dispatch
+        self.process.run_loop()
+
+        died = threading.Event()
+        listener = MagicMock()
+        listener.extract_completed.side_effect = MemoryError
+        dispatch.add_listener(listener)
+        with (
+            patch("threading.excepthook", side_effect=lambda _: died.set()),
+            patch("controller.extract.dispatch.Extract"),
+        ):
+            file = ModelFile("a.zip", False)
+            file.local_size = 100
+            dispatch.extract(ExtractRequest(file, "/local", "/out"))
+            self.assertTrue(died.wait(3))
+        dispatch._ExtractDispatch__worker_thread.join(3)
+        with self.assertRaises(RuntimeError):
+            self.process.run_loop()

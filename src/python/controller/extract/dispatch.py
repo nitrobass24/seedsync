@@ -12,7 +12,7 @@ from enum import Enum
 
 from common import AppError
 
-from .extract import Extract, ExtractError
+from .extract import Extract
 from .extract_request import ExtractRequest
 
 
@@ -77,6 +77,9 @@ class ExtractDispatch:
     def stop(self):
         self.__worker_shutdown.set()
         self.__worker_thread.join()
+
+    def is_alive(self) -> bool:
+        return self.__worker_thread.is_alive()
 
     def add_listener(self, listener: ExtractListener):
         self.__listeners_lock.acquire()
@@ -190,7 +193,8 @@ class ExtractDispatch:
                         self.logger.debug(f"Extracting {archive_path}")
                         Extract.extract_archive(archive_path=archive_path, out_dir_path=out_dir_path)
 
-                except ExtractError:
+                except Exception:
+                    # Any error fails this extraction only: an escape would end the thread (#992)
                     self.logger.exception("Caught an extraction error")
                     completed = False
                 finally:

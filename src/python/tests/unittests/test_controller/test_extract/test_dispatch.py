@@ -1,10 +1,15 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
+import gzip
 import logging
 import os
+import subprocess
 import sys
+import tempfile
+import threading
 import time
 import unittest
+import zipfile
 from typing import override
 from unittest.mock import MagicMock, call, patch
 
@@ -707,3 +712,94 @@ class TestExtractDispatch(unittest.TestCase):
         self.listener.extract_completed.assert_called_once_with("a", False, None)
         self.listener.extract_failed.assert_not_called()
         self.assertEqual(1, self.mock_extract_archive.call_count)
+
+
+class TestExtractDispatchUnexpectedError(unittest.TestCase):
+    """An error other than ExtractError fails its own extraction only (#992). Only 7z is faked."""
+
+    @override
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.local_path = folder.name
+        self.out_dir_path = os.path.join(self.local_path, "out")
+        for name in ("bad.zip", "good.zip"):
+            with zipfile.ZipFile(os.path.join(self.local_path, name), "w") as archive:
+                archive.writestr("x", "x")
+        with gzip.open(os.path.join(self.local_path, "bad.gz"), "wb") as archive:
+            archive.write(b"x")
+        # A file where a folder is needed: OSErrors that root gets as well
+        self.not_a_folder = os.path.join(self.local_path, "file")
+        with open(self.not_a_folder, "w"):
+            pass
+
+        seven_zip_patcher = patch("controller.extract.extract.subprocess.run", side_effect=self._seven_zip)
+        self.addCleanup(seven_zip_patcher.stop)
+        self.seven_zip = seven_zip_patcher.start()
+
+        self.results: list[tuple[str, str]] = []
+        self.good_done = threading.Event()
+        listener = DummyExtractListener()
+        listener.extract_completed = lambda name, *_: self._record("completed", name)
+        listener.extract_failed = lambda name, *_: self._record("failed", name)
+        self.dispatch = ExtractDispatch()
+        self.dispatch.add_listener(listener)
+        self.addCleanup(self.dispatch.stop)
+
+    def _record(self, result: str, name: str):
+        self.results.append((result, name))
+        if name == "good.zip":
+            self.good_done.set()
+
+    @staticmethod
+    def _seven_zip(args: list[str], **_):
+        out_dir_path = next(arg[2:] for arg in args if arg.startswith("-o"))
+        with open(os.path.join(out_dir_path, "x"), "w"):
+            pass
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def _extract(self, name: str, out_dir_path: str):
+        file = ModelFile(name, False)
+        file.local_size = 100
+        self.dispatch.extract(ExtractRequest(file, self.local_path, out_dir_path))
+
+    def _assert_only_bad_fails(self, bad: str, error: str, out_dir_path: str | None = None):
+        self._extract(bad, out_dir_path or self.out_dir_path)
+        self._extract("good.zip", self.out_dir_path)
+        with self.assertLogs(self.dispatch.logger, logging.DEBUG) as logs:
+            self.dispatch.start()
+            self.good_done.wait(3)
+        self.assertEqual([("failed", bad), ("completed", "good.zip")], self.results)
+        self.assertEqual([], self.dispatch.status())
+        self.assertIn(error, "\n".join(logs.output))
+
+    @timeout_decorator.timeout(10)
+    def test_output_folder_cannot_be_created(self):
+        self._assert_only_bad_fails("bad.zip", "NotADirectoryError", os.path.join(self.not_a_folder, "out"))
+
+    @timeout_decorator.timeout(10)
+    def test_temporary_folder_cannot_be_created(self):
+        self._assert_only_bad_fails("bad.gz", "NotADirectoryError", self.not_a_folder)
+
+    @timeout_decorator.timeout(10)
+    def test_7z_cannot_be_run(self):
+        def _run(args: list[str], **kwargs):
+            if args[-1].endswith("bad.zip"):
+                raise PermissionError("7z not executable")
+            return self._seven_zip(args, **kwargs)
+
+        self.seven_zip.side_effect = _run
+        self._assert_only_bad_fails("bad.zip", "7z not executable")
+
+    @timeout_decorator.timeout(10)
+    def test_disk_full_while_moving_into_place(self):
+        with patch("shutil.move", side_effect=OSError("No space left on device")):
+            self._assert_only_bad_fails("bad.gz", "No space left on device")
+
+    @timeout_decorator.timeout(10)
+    def test_extracted_symlink_cannot_be_removed(self):
+        bad_out = os.path.join(self.local_path, "bad_out")
+        os.mkdir(bad_out)
+        os.symlink("nowhere", os.path.join(bad_out, "link"))
+        with patch("controller.extract.extract.os.remove", side_effect=PermissionError("read-only")):
+            self._assert_only_bad_fails("bad.zip", "read-only", bad_out)

@@ -144,6 +144,7 @@ class Extract:
                 ["7z", "x", "-o" + out_dir_path, "-y", "-aoa", "--", archive_path],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=Extract._7Z_TIMEOUT_SECS,
             )
         except subprocess.TimeoutExpired:
