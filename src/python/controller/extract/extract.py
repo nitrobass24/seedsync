@@ -161,7 +161,6 @@ class Extract:
         First pass decompresses to a temp location; if the result is a tar,
         second pass extracts the tar. Otherwise moves the decompressed file.
         """
-        import shutil
         import tempfile
 
         # Decompress to a temp directory first
@@ -181,9 +180,11 @@ class Extract:
             for item in extracted:
                 src = os.path.join(tmp_dir, item)
                 dst = os.path.join(out_dir_path, item)
-                if os.path.exists(dst):
-                    if os.path.isdir(dst):
-                        shutil.rmtree(dst)
-                    else:
-                        os.remove(dst)
-                shutil.move(src, dst)
+                # The archive chooses the name, so a folder (or a link to one) there is not ours to replace
+                if os.path.isdir(dst):
+                    raise ExtractError(f"Cannot extract {archive_path}: a folder is in the way: {dst}")
+                try:
+                    # In one step: if it fails, a file that was already there is still there
+                    os.replace(src, dst)
+                except OSError as e:
+                    raise ExtractError(f"Cannot extract {archive_path} to {dst}: {e.strerror}") from e
