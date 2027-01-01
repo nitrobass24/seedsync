@@ -39,6 +39,7 @@ export class AutoQueuePageComponent implements OnInit {
   enabled = false;
   overriddenByPairs = false;
   patternsOnly = false;
+  private lastSubmitted = '';
 
   ngOnInit(): void {
     this.connectedService.connected$.subscribe({
@@ -74,11 +75,18 @@ export class AutoQueuePageComponent implements OnInit {
   }
 
   onAddPattern(): void {
-    this.autoqueueService.add(this.newPattern).subscribe({
+    // Clear on submit, not on the response, so text typed while the request is in flight is kept.
+    const pattern = this.newPattern;
+    this.lastSubmitted = pattern;
+    this.newPattern = '';
+    this.autoqueueService.add(pattern).subscribe({
       next: (reaction) => {
-        if (reaction.success) {
-          this.newPattern = '';
-        } else {
+        if (!reaction.success) {
+          // An older failed add must not take the input from a newer one.
+          if (pattern === this.lastSubmitted) {
+            this.newPattern ||= pattern;
+          }
+          this.changeDetector.markForCheck();
           const notif = createNotification(
             NotificationLevel.DANGER,
             reaction.errorMessage!,
