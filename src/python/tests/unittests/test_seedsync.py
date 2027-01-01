@@ -5,13 +5,26 @@ import json
 import logging
 import os
 import tempfile
+import traceback
 import unittest
 from logging.handlers import RotatingFileHandler
 from unittest.mock import MagicMock, patch
 
-from common import Config, IntegrationsConfig, PathPairsConfig, ServiceExit, ServiceRestart, UnrecoverableError
+from common import (
+    AppError,
+    Config,
+    DamagedFile,
+    IntegrationsConfig,
+    Localization,
+    PathPairsConfig,
+    ServiceExit,
+    ServiceRestart,
+    UnrecoverableError,
+)
+from controller import ControllerPersist
 from controller.scan import ScannerError
 from seedsync import Seedsync, parse_umask
+from web.serialize.serialize_status import SerializeStatusJson
 
 
 class TestSeedsync(unittest.TestCase):
@@ -187,10 +200,103 @@ class TestSeedsync(unittest.TestCase):
         config.lftp.remote_path_to_scan_script = "value"
 
 
-class TestConfigLoadWarning(unittest.TestCase):
-    """The warning must say what is wrong without quoting settings.cfg (#920)."""
+# settings.cfg as v1.0.3, v1.2.0 and v1.2.1 wrote it
+_SETTINGS_V1_0_3 = """\
+[General]
+log_level = INFO
+verbose = False
+exclude_patterns = *.nfo,[x]*
 
-    def test_bad_config_is_reported_without_the_password(self):
+[Lftp]
+remote_address = host
+remote_username = user
+remote_password = p%a=ss;#[x]
+remote_port = 22
+remote_path = /remote
+local_path = /local
+remote_path_to_scan_script = /tmp
+remote_python_path =
+use_ssh_key = False
+num_max_parallel_downloads = 2
+num_max_parallel_files_per_download = 3
+num_max_connections_per_root_file = 20
+num_max_connections_per_dir_file = 20
+num_max_total_connections = 0
+use_temp_file = False
+net_limit_rate =
+net_socket_buffer = 8M
+pget_min_chunk_size = 100M
+mirror_parallel_directories = True
+net_timeout = 20
+net_max_retries = 2
+net_reconnect_interval_base = 3
+net_reconnect_interval_multiplier = 1
+protocol = sftp
+remote_ftp_port = 21
+ftp_ssl_verify_certificate = False
+
+[Controller]
+interval_ms_remote_scan = 30000
+interval_ms_local_scan = 10000
+interval_ms_downloading_scan = 1000
+extract_path = /tmp
+use_local_path_as_extract_path = True
+use_staging = False
+staging_path = /staging
+
+[Web]
+port = 8800
+api_key = KEY
+
+[AutoQueue]
+enabled = False
+patterns_only = False
+auto_extract = True
+auto_delete_remote = False
+
+[Logging]
+log_format = standard
+
+[Notifications]
+webhook_url =
+notify_on_download_start = False
+notify_on_download_complete = True
+notify_on_extraction_complete = True
+notify_on_extraction_failed = True
+notify_on_delete_complete = True
+discord_webhook_url =
+telegram_bot_token =
+telegram_chat_id =
+
+[Validate]
+enabled = False
+algorithm = md5
+auto_validate = True
+xfer_verify = True
+"""
+
+
+def _start(config_dir, *extra_args):
+    argv = ["seedsync.py", "-c", config_dir, "--html", config_dir, "--scanfs", config_dir, *extra_args]
+    with patch("sys.argv", argv), patch("seedsync.signal.signal"), patch.object(Seedsync, "logger", None):
+        return Seedsync()
+
+
+def _read_dir(config_dir):
+    """The content of every file in config_dir, by path."""
+    contents = {}
+    for dirpath, _, names in os.walk(config_dir):
+        for name in names:
+            path = os.path.join(dirpath, name)
+            with open(path, "rb") as f:
+                contents[os.path.relpath(path, config_dir)] = f.read()
+    return contents
+
+
+class TestDamagedSettings(unittest.TestCase):
+    """A damaged settings.cfg stops startup: defaults would serve the UI with no API key (#926, #947)."""
+
+    def test_startup_stops_naming_the_problem_without_quoting_the_file(self):
         good = Seedsync._create_default_config().to_str()
         for content, reason in (
             ("remote_password S3CRET\n", "MissingSectionHeaderError at line 1"),
@@ -200,20 +306,257 @@ class TestConfigLoadWarning(unittest.TestCase):
                 good.replace("remote_port = 22", "remote_port = 22\n  remote_password = S3CRET"),
                 "Bad config: Lftp.remote_port must be an integer value",
             ),
+            ("[Lftp]\nremote_password = S3CRET\nRemote_Password = S3CRET\n", "DuplicateOptionError at line 3"),
+            # Without a separator after the name, a password containing "=" becomes part of the option name
+            ("[Lftp]\nremote_password S3CRET==\nremote_password S3CRET==\n", "DuplicateOptionError at line 3"),
+            ("[Lftp]\nremote_password = S3CRET\n[Lftp]\n", "DuplicateSectionError at line 3"),
+            ("[Lftp]\nremote_password = S3CRET\u00e9\n", "not valid utf-8: bad byte at position 31"),
+            ("# remote_password = S3CRET\n", "missing section [Lftp], [Web], [AutoQueue], the file may be cut off"),
+            (good[: good.index("[Web]")], "missing section [Web], [AutoQueue], the file may be cut off"),
+            # Cut off inside [Web], before the API key
+            (good[: good.index("api_key")], "missing section [AutoQueue], the file may be cut off"),
+            (good.replace("[Lftp]", "[Other]"), "missing section [Lftp], the file may be cut off"),
         ):
-            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as config_dir:
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as config_dir:
+                config_path = os.path.join(config_dir, "settings.cfg")
+                with open(config_path, "w", encoding="latin-1") as f:
+                    f.write(content)
+                before = _read_dir(config_dir)
+
+                with self.assertRaises(SystemExit) as raised, self.assertNoLogs():
+                    _start(config_dir)
+
+                # A string code is printed to stderr and exits with status 1
+                self.assertIn(f"{config_path} is damaged or can't be read: {reason}.", raised.exception.code)
+                # configparser lowercases option names
+                shown = "".join(traceback.format_exception(raised.exception)).lower()
+                self.assertNotIn("s3cret", shown)
+                self.assertEqual(before, _read_dir(config_dir))
+
+    def test_unreadable_file_is_not_called_damaged_only(self):
+        with tempfile.TemporaryDirectory() as config_dir:
+            Seedsync._create_default_config().to_file(os.path.join(config_dir, "settings.cfg"))
+            with (
+                patch.object(Config, "from_file", side_effect=PermissionError(13, "Permission denied")),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                _start(config_dir)
+            self.assertIn("the file can't be read: Permission denied", raised.exception.code)
+            self.assertNotIn("remove", raised.exception.code.lower())
+
+    def test_settings_written_by_older_releases_load(self):
+        v1_3_0 = _SETTINGS_V1_0_3.replace(
+            "pget_min_chunk_size", "sftp_max_packets_in_flight = 128\nsftp_size_read = 131072\npget_min_chunk_size"
+        ).replace("[Web]", "enable_nested_navigation = False\n\n[Web]")
+        # Before v0.13.0 [AutoQueue] was the last section; [Integrations] was written until it got its own file
+        v0_12 = _SETTINGS_V1_0_3[: _SETTINGS_V1_0_3.index("[Logging]")]
+        legacy = _SETTINGS_V1_0_3 + "\n[Integrations]\nsonarr_url = http://sonarr\nsonarr_api_key = k\n"
+        for name, content, instances in (
+            ("v1.0.3 to v1.2.1", _SETTINGS_V1_0_3, 0),
+            ("v1.3.0", v1_3_0, 0),
+            ("v0.12", v0_12, 0),
+            ("legacy integrations", legacy, 1),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as config_dir:
                 with open(os.path.join(config_dir, "settings.cfg"), "w") as f:
                     f.write(content)
-                argv = ["seedsync.py", "-c", config_dir, "--html", config_dir, "--scanfs", config_dir]
-                with (
-                    patch("sys.argv", argv),
-                    patch("seedsync.signal.signal"),
-                    patch.object(Seedsync, "logger", None),
-                    self.assertLogs(level="WARNING") as logs,
+                seedsync = _start(config_dir)
+                self.assertTrue(seedsync._can_start_controller())
+                self.assertEqual("KEY", seedsync.context.config.web.api_key)
+                self.assertEqual("p%a=ss;#[x]", seedsync.context.config.lftp.remote_password)
+                self.assertEqual(["/remote"], [pair.remote_path for pair in seedsync.context.path_pairs_config.pairs])
+                self.assertEqual(instances, len(seedsync.context.integrations_config.instances))
+
+    def test_empty_file_is_a_first_run(self):
+        for content in ("", " \n\n"):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as config_dir:
+                with open(os.path.join(config_dir, "settings.cfg"), "w") as f:
+                    f.write(content)
+                seedsync = _start(config_dir)
+                self.assertFalse(seedsync._can_start_controller())
+                self.assertEqual(Localization.Error.SETTINGS_INCOMPLETE, seedsync.context.status.server.error_msg)
+
+
+class TestDamagedFiles(unittest.TestCase):
+    """Any other damaged file leaves the controller stopped and every file as it is (#926, #945, #947)."""
+
+    _PAIR = {"id": "S3CRET", "name": "S3CRET", "remote_path": "/r", "local_path": "/l"}
+    _DAMAGE = (
+        ("path_pairs.json", b"{S3CRET", "invalid JSON at line 1 column 2"),
+        ("path_pairs.json", b'"S3CRET\xe9"', "not valid utf-8: bad byte at position 7"),
+        ("path_pairs.json", b"[]", "Expected JSON object in PathPairsConfig"),
+        (
+            "path_pairs.json",
+            json.dumps({"path_pairs": [_PAIR, _PAIR]}).encode(),
+            "an entry has a duplicate or invalid value",
+        ),
+        ("integrations.json", b"{S3CRET", "invalid JSON at line 1 column 2"),
+        ("integrations.json", b'"S3CRET\xe9"', "not valid utf-8: bad byte at position 7"),
+        ("integrations.json", b'{"instances": "S3CRET"}', "Expected 'instances' to be a list"),
+        (
+            "integrations.json",
+            b'{"instances": [{"id": "1", "kind": "S3CRET"}]}',
+            "an entry has a duplicate or invalid value",
+        ),
+        ("controller.persist", b"{S3CRET", "invalid JSON at line 1 column 2"),
+        ("controller.persist", b'"S3CRET\xe9"', "not valid utf-8: bad byte at position 7"),
+        ("controller.persist", b'["S3CRET"]', "Expected JSON object in ControllerPersist"),
+        (
+            "controller.persist",
+            b'{"downloaded": null, "extracted": []}',
+            "Expected 'downloaded' to be a list of strings",
+        ),
+        ("controller.persist", b'{"downloaded": "S3CRET", "extracted": []}', "Expected 'downloaded' to be a list"),
+        ("controller.persist", b'{"downloaded": [], "extracted": [1]}', "Expected 'extracted' to be a list of strings"),
+        ("controller.persist", b'{"downloaded": []}', "'extracted' is missing"),
+        ("autoqueue.persist", b"{S3CRET", "invalid JSON at line 1 column 2"),
+        ("autoqueue.persist", b'"S3CRET\xe9"', "not valid utf-8: bad byte at position 7"),
+        ("autoqueue.persist", b"[]", "Expected JSON object in AutoQueuePersist"),
+        ("autoqueue.persist", b'{"patterns": "S3CRET"}', "Expected 'patterns' to be a list"),
+        ("autoqueue.persist", b'{"patterns": [1]}', "Malformed auto-queue pattern: entry 1"),
+        ("autoqueue.persist", b'{"patterns": ["S3CRET"]}', "Malformed auto-queue pattern: entry 1"),
+        ("autoqueue.persist", b'{"patterns": ["{\\"pattern\\": \\"\\"}"]}', "Malformed auto-queue pattern: entry 1"),
+    )
+
+    def _write_settings(self, config_dir):
+        """An older settings.cfg: startup would migrate its paths and [Integrations], and rewrite it."""
+        config = Seedsync._create_default_config()
+        config.web.api_key = "KEY"
+        config.lftp.remote_address = config.lftp.remote_username = config.lftp.remote_password = "value"
+        config.lftp.remote_path = config.lftp.local_path = "/value"
+        content = config.to_str().replace("net_timeout = 20\n", "")
+        with open(os.path.join(config_dir, "settings.cfg"), "w") as f:
+            f.write(content + "[Integrations]\nsonarr_url = http://sonarr\nsonarr_api_key = S3CRET\n")
+
+    def test_controller_stays_stopped_and_no_file_changes(self):
+        for name, content, problem in self._DAMAGE:
+            with self.subTest(name=name, content=content), tempfile.TemporaryDirectory() as config_dir:
+                self._write_settings(config_dir)
+                with open(os.path.join(config_dir, name), "wb") as f:
+                    f.write(content)
+                before = _read_dir(config_dir)
+
+                with self.assertLogs(level="DEBUG") as logs:
+                    seedsync = _start(config_dir, "--debug")
+                    can_start = seedsync._can_start_controller()
+                    seedsync._persist_periodic()
+                    seedsync._final_persist()
+                self.assertFalse(can_start)
+
+                server = json.loads(SerializeStatusJson.status(seedsync.context.status))["server"]
+                self.assertFalse(server["up"])
+                self.assertEqual([name], [file["name"] for file in server["damaged_files"]])
+                self.assertIn(problem, server["damaged_files"][0]["problem"])
+                self.assertIn(f"{name}: {problem}", server["error_msg"])
+                self.assertNotIn("S3CRET", json.dumps(server) + "\n".join(logs.output))
+                self.assertFalse([record for record in logs.records if record.exc_info])
+                self.assertEqual("KEY", seedsync.context.config.web.api_key)
+                # Also when a web handler tries to save
+                for persist in (
+                    seedsync.context.config,
+                    seedsync.context.path_pairs_config,
+                    seedsync.context.integrations_config,
+                    seedsync.controller_persist,
+                    seedsync.auto_queue_persist,
                 ):
-                    Seedsync()
-                self.assertIn(f"Failed to load config ({reason})", logs.output[0])
-                self.assertNotIn("S3CRET", "\n".join(logs.output))
+                    with self.assertRaises(OSError):
+                        persist.to_file(os.path.join(config_dir, name))
+                self.assertEqual(before, _read_dir(config_dir))
+
+    def test_any_load_failure_counts_as_damage(self):
+        for error, problem in (
+            (
+                PermissionError(13, "Permission denied"),
+                "the file can't be read: Permission denied (check its owner and permissions, PUID and PGID)",
+            ),
+            (OSError(5, "Input/output error"), "the file can't be read: Input/output error"),
+            (RecursionError("S3CRET"), "RecursionError"),
+        ):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as config_dir:
+                self._write_settings(config_dir)
+                ControllerPersist().to_file(os.path.join(config_dir, "controller.persist"))
+                with patch.object(ControllerPersist, "from_file", side_effect=error):
+                    seedsync = _start(config_dir)
+                self.assertEqual(
+                    (DamagedFile("controller.persist", problem),), seedsync.context.status.server.damaged_files
+                )
+                self.assertFalse(seedsync._can_start_controller())
+                self.assertNotIn("remove", seedsync.context.status.server.error_msg.lower())
+
+    def test_exit_flag_raises(self):
+        with tempfile.TemporaryDirectory() as config_dir:
+            self._write_settings(config_dir)
+            with open(os.path.join(config_dir, "controller.persist"), "w") as f:
+                f.write("{")
+            with self.assertRaisesRegex(AppError, "controller.persist"):
+                _start(config_dir, "--exit")._can_start_controller()
+
+    def test_starts_normally_once_the_file_is_repaired(self):
+        with tempfile.TemporaryDirectory() as config_dir:
+            self._write_settings(config_dir)
+            path = os.path.join(config_dir, "controller.persist")
+            with open(path, "w") as f:
+                f.write("{")
+            self.assertFalse(_start(config_dir)._can_start_controller())
+
+            with open(path, "w") as f:
+                f.write('{"downloaded": ["a"], "extracted": []}')
+            seedsync = _start(config_dir)
+            self.assertTrue(seedsync._can_start_controller())
+            self.assertEqual((), seedsync.context.status.server.damaged_files)
+            self.assertEqual({"a"}, seedsync.controller_persist.downloaded_file_names)
+            # The migrations put off by the damage have run, and saving works again
+            self.assertEqual(1, len(seedsync.context.path_pairs_config.pairs))
+            self.assertEqual(1, len(seedsync.context.integrations_config.instances))
+            seedsync.persist()
+            self.assertIn("autoqueue.persist", _read_dir(config_dir))
+
+
+class TestRunStartsController(unittest.TestCase):
+    """run() starts the web app in every case, and the controller only when nothing is wrong."""
+
+    def _run(self, seedsync):
+        """Run until the first check for a restart. Returns the controller and web app jobs."""
+        with (
+            patch("seedsync.Controller"),
+            patch("seedsync.AutoQueue"),
+            patch("seedsync.WebAppBuilder") as builder,
+            patch("seedsync.ControllerJob", __name__="ControllerJob") as controller_job,
+            patch("seedsync.WebAppJob", __name__="WebAppJob") as webapp_job,
+            patch("seedsync.time.sleep"),
+            self.assertRaises(ServiceRestart),
+        ):
+            builder.return_value.server_handler.is_restart_requested.return_value = True
+            seedsync.run()
+        return controller_job.return_value, webapp_job.return_value
+
+    def test_run(self):
+        incomplete = Seedsync._create_default_config().to_str()
+        for name, settings, damaged, error in (
+            ("complete", _SETTINGS_V1_0_3, False, None),
+            ("damaged", _SETTINGS_V1_0_3, True, "controller.persist: invalid JSON at line 1 column 2"),
+            ("incomplete", incomplete, False, Localization.Error.SETTINGS_INCOMPLETE),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as config_dir:
+                with open(os.path.join(config_dir, "settings.cfg"), "w") as f:
+                    f.write(settings)
+                if damaged:
+                    with open(os.path.join(config_dir, "controller.persist"), "w") as f:
+                        f.write("{")
+                before = _read_dir(config_dir)
+                seedsync = _start(config_dir)
+                controller_job, webapp_job = self._run(seedsync)
+
+                webapp_job.start.assert_called_once_with()
+                self.assertEqual(error is None, controller_job.start.called)
+                self.assertEqual(error is None, seedsync.context.status.server.up)
+                self.assertIn(error or "", seedsync.context.status.server.error_msg or "")
+                # The save at shutdown runs unless a file is damaged
+                self.assertEqual(damaged, before == _read_dir(config_dir))
+
+    def test_exit_flag_with_incomplete_settings(self):
+        with tempfile.TemporaryDirectory() as config_dir, self.assertRaisesRegex(AppError, "^Config is incomplete$"):
+            _start(config_dir, "--exit")._can_start_controller()
 
 
 class TestLoadIntegrationsConfig(unittest.TestCase):
@@ -441,21 +784,6 @@ class TestLoadPathPairsConfig(unittest.TestCase):
 
         self.assertEqual(1, len(loaded.pairs))
         self.assertEqual("Movies", loaded.pairs[0].name)
-
-    def test_corrupt_file_backs_up_and_migrates(self):
-        """path_pairs.json exists with bad content -> backs up and falls through to migration."""
-        with open(self.path_pairs_path, "w") as f:
-            f.write("NOT VALID JSON {{{")
-
-        config = self._make_config_with_paths("/remote/data", "/local/data")
-        ppc = Seedsync._load_path_pairs_config(self.path_pairs_path, config)
-
-        # Should have fallen through to migration
-        self.assertEqual(1, len(ppc.pairs))
-        self.assertEqual("Default", ppc.pairs[0].name)
-        # Backup file should exist
-        backup_files = [f for f in os.listdir(self.tmpdir) if f.endswith(".bak")]
-        self.assertTrue(len(backup_files) > 0, "Expected a backup file to be created")
 
 
 class TestPersistResilience(unittest.TestCase):

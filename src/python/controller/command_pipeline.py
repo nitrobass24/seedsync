@@ -12,14 +12,16 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from queue import Queue
 
-from common import Constants, Context, MultiprocessingLogger, UnrecoverableError
+from common import AppOneShotProcess, Constants, Context, MultiprocessingLogger, UnrecoverableError
 from lftp import LftpError, LftpNotSentError
 from model import ModelError, ModelFile, is_nested_name
+from system import SystemScanner, SystemScannerError
 
 from .commands import MAX_CONCURRENT_COMMAND_PROCESSES, Command, CommandProcessWrapper
 from .controller_persist import ControllerPersist
@@ -39,6 +41,8 @@ from .worker_supervisor import WorkerSupervisor
 MAX_AUTO_QUEUE_TRIES = 3
 
 _PGET_STATUS_SUFFIX = Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status"
+# Longest wait before an automatic delete whose process could not be started is tried again
+_MAX_START_RETRY_DELAY_IN_SECS = 60
 
 
 def _find_local_only_paths(file: ModelFile) -> list[str]:
@@ -76,6 +80,13 @@ def _is_empty_leftover(staging_path: str, local_path: str) -> bool:
         and os.path.isdir(local_path)
         and not any(filenames for _, _, filenames in os.walk(staging_path, onerror=errors.append))
         and not errors
+    )
+
+
+def _is_repeat(command: Command, deferred: list[Command]) -> bool:
+    """True if one of `deferred` already asks for the same."""
+    return any(
+        (c.action, c.filename, c.pair_id) == (command.action, command.filename, command.pair_id) for c in deferred
     )
 
 
@@ -176,6 +187,11 @@ class CommandPipeline:
         # Of those, the ones a dead validate worker took with it
         self._lost_validation_keys: set[str] = set()
         self.validation_retries = ValidationRetries()
+        # Roots with an extraction requested and its result not applied yet: the worker's
+        # status can trail both
+        self.pending_extraction_keys: set[str] = set()
+        # Of those, the ones a dead extract worker took with it
+        self._lost_extraction_keys: set[str] = set()
 
         # Worker ids already reported as dead, so a permanently-dead extract/
         # validate worker is surfaced once at ERROR rather than every cycle.
@@ -379,8 +395,8 @@ class CommandPipeline:
         return self._queue_blocked_reason(command.filename, pc)
 
     def _queue_blocked_reason(self, name: str, pc: PairContext) -> str | None:
-        """Why `name` can't be queued until a staging move, a local delete or a validation
-        ends, or None."""
+        """Why `name` can't be queued until a staging move, a local delete, a validation or
+        an extraction ends, or None."""
         moving = self.find_overlapping_move(name, pc)
         if moving is not None:
             return f"A staging move is in progress for '{moving}'"
@@ -392,6 +408,9 @@ class CommandPipeline:
         root = name.split("/", 1)[0]
         if persist_key(pc.pair_id, root) in self.pending_validation_keys:
             return f"A validation is in progress for '{root}'"
+        # Its end starts the root's move, which would take along what lftp is writing
+        if persist_key(pc.pair_id, root) in self.pending_extraction_keys:
+            return f"An extraction is in progress for '{root}'"
         return None
 
     def _hold_queue(self, command: Command, pc: PairContext, deferred: list[Command]) -> bool:
@@ -416,9 +435,7 @@ class CommandPipeline:
 
     def _defer_queue(self, command: Command, reason: str, deferred: list[Command]) -> None:
         # AutoQueue sends one each time the remote grows; one job covers them all
-        if not any(
-            (c.action, c.filename, c.pair_id) == (command.action, command.filename, command.pair_id) for c in deferred
-        ):
+        if not _is_repeat(command, deferred):
             if command not in self._deferred:
                 self._logger.info(f"Holding queue of '{command.filename}': {reason}")
             deferred.append(command)
@@ -588,18 +605,29 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the EXTRACT action. Returns True on success, False on failure/deferred."""
-        if file.state not in (
+        pkey = persist_key(pc.pair_id, file.name)
+        # The row can trail the request. One at a time, so a key leaving the set means none runs
+        state = ModelFile.State.EXTRACTING if pkey in self.pending_extraction_keys else file.state
+        # A pass turns the row Validated, which AutoQueue sends no new Extract for
+        if command.auto and state == ModelFile.State.VALIDATING:
+            deferred.append(command)
+            return False
+        if state not in (
             ModelFile.State.DEFAULT,
             ModelFile.State.DOWNLOADED,
             ModelFile.State.EXTRACTED,
             ModelFile.State.EXTRACT_FAILED,
             ModelFile.State.VALIDATED,
             ModelFile.State.CORRUPT,
-        ) or (command.auto and file.state == ModelFile.State.DEFAULT):  # sent again once it is Downloaded
-            _notify_failure(command, f"File '{command.filename}' in state {file.state!s} cannot be extracted")
+        ) or (command.auto and state == ModelFile.State.DEFAULT):  # sent again once it is Downloaded
+            _notify_failure(command, f"File '{command.filename}' in state {state!s} cannot be extracted")
             return False
-        # Extraction overwrites files in the folder a nested job is writing to
+        # Extraction overwrites files in the folder a nested job is writing to, and a move
+        # would take the archives away and delete what is extracted to staging (#950)
         conflict = self._job_conflict(file, pc)
+        moving = self.find_overlapping_move(command.filename, pc)
+        if conflict is None and moving is not None:
+            conflict = f"A staging move is in progress for '{moving}'"
         if conflict is not None:
             if command.auto:  # AutoQueue sends it once, when the row turns Downloaded
                 deferred.append(command)
@@ -609,11 +637,11 @@ class CommandPipeline:
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
-        pkey = persist_key(pc.pair_id, file.name)
         self._persist.extract_failed_file_names.discard(pkey)
         self.sync_persist_callback()
         req = self._build_extract_request(file, pc)
         self._extract_process.extract(req)
+        self.pending_extraction_keys.add(pkey)
         return True
 
     def _handle_delete_local(
@@ -659,11 +687,6 @@ class CommandPipeline:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
         delete_path, staged_nested_path = self._local_copy_dirs(command.filename, pc)
-        process = DeleteLocalProcess(
-            local_path=delete_path, file_name=command.filename, second_local_path=staged_nested_path
-        )
-        process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
-
         touched_staging = delete_path != pc.local_path or staged_nested_path is not None
         checked_pairs = self._pairs_with_checked_copy(command.filename, delete_path, pc)
 
@@ -677,6 +700,17 @@ class CommandPipeline:
                 _pc.active_scan_process.force_scan()
                 self.sweep_staged_nested(_pc)
 
+        process = self._start_process(
+            lambda: DeleteLocalProcess(
+                local_path=delete_path, file_name=command.filename, second_local_path=staged_nested_path
+            ),
+            "local delete",
+            command,
+            deferred,
+            _notify_failure,
+        )
+        if process is None:
+            return False
         command_wrapper = CommandProcessWrapper(
             process=process,
             post_callback=post_callback,
@@ -685,7 +719,6 @@ class CommandPipeline:
             deletes_all=True,
         )
         self.active_command_processes.append(command_wrapper)
-        command_wrapper.process.start()
         for checked in checked_pairs:
             # A second click can start another one meanwhile, for the copy the first leaves
             touched = checked.deleted_since_scan.get(command.filename, (None, False))[1]
@@ -724,12 +757,16 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the DELETE_REMOTE action. Returns True on success, False on failure/deferred."""
+        if command.auto and _is_repeat(command, [c for c in deferred if c.auto]):
+            return False  # AutoQueue sends one for each finished state; one delete covers them all
         if command.auto and (
             # The file may be downloading again; the model can't show it until lftp answers
             pc.lftp_job_names is None
             # Its local copy is being deleted, or was and the model doesn't show it yet
             or self.has_active_command(command.filename)
             or is_local_copy_deleted(command.filename, pc)
+            # Its move is due but waits, so the copy in staging may be the only one
+            or command.filename in pc.held_moves
         ):
             deferred.append(command)
             return False
@@ -766,20 +803,26 @@ class CommandPipeline:
         if command.recheck is not None and not command.recheck(file):
             _notify_failure(command, f"Remote file '{command.filename}' is no longer ready for auto-delete")
             return False
-        process = DeleteRemoteProcess(
-            remote_address=self._context.config.lftp.remote_address,  # type: ignore[arg-type]
-            remote_username=self._context.config.lftp.remote_username,  # type: ignore[arg-type]
-            remote_password=self._password,
-            remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
-            remote_path=pc.remote_path,
-            file_name=command.filename,
+        process = self._start_process(
+            lambda: DeleteRemoteProcess(
+                remote_address=self._context.config.lftp.remote_address,  # type: ignore[arg-type]
+                remote_username=self._context.config.lftp.remote_username,  # type: ignore[arg-type]
+                remote_password=self._password,
+                remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
+                remote_path=pc.remote_path,
+                file_name=command.filename,
+            ),
+            "remote delete",
+            command,
+            deferred,
+            _notify_failure,
         )
-        process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
+        if process is None:
+            return False
         command_wrapper = CommandProcessWrapper(
             process=process, post_callback=pc.remote_scan_process.force_scan, filename=command.filename
         )
         self.active_command_processes.append(command_wrapper)
-        command_wrapper.process.start()
         return True
 
     def _handle_cleanup_local(
@@ -839,14 +882,6 @@ class CommandPipeline:
             if root is not None and not is_contained(root, os.path.join(root, command.filename)):
                 _notify_failure(command, f"Cannot clean up '{command.filename}': it is outside the download folder")
                 return False
-        process = CleanupLocalProcess(
-            local_path=cleanup_path,
-            file_name=command.filename,
-            relative_paths=local_only_paths,
-            second_local_path=staged_nested_path,
-        )
-        process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
-
         touched_staging = cleanup_path != pc.local_path or staged_nested_path is not None
 
         def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
@@ -855,18 +890,60 @@ class CommandPipeline:
                 _pc.active_scan_process.force_scan()
                 self.sweep_staged_nested(_pc)
 
+        process = self._start_process(
+            lambda: CleanupLocalProcess(
+                local_path=cleanup_path,
+                file_name=command.filename,
+                relative_paths=local_only_paths,
+                second_local_path=staged_nested_path,
+            ),
+            "local cleanup",
+            command,
+            deferred,
+            _notify_failure,
+        )
+        if process is None:
+            return False
         command_wrapper = CommandProcessWrapper(
             process=process, post_callback=post_callback, filename=command.filename, deletes_local_of=pc
         )
-        try:
-            command_wrapper.process.start()
-        except OSError as exc:
-            self._logger.error(f"Failed to start local cleanup for '{command.filename}'", exc_info=True)
-            command_wrapper.process.close_queues()
-            _notify_failure(command, f"Failed to start local cleanup for '{command.filename}': {exc!s}")
-            return False
         self.active_command_processes.append(command_wrapper)
         return True
+
+    def _start_process(
+        self,
+        create: Callable[[], AppOneShotProcess],
+        description: str,
+        command: Command,
+        deferred: list[Command],
+        _notify_failure: Callable[[Command, str], None],
+    ) -> AppOneShotProcess | None:
+        """Create and start a delete or cleanup process. None if the system is out of
+        file descriptors, processes or memory for it: the command fails, or is retried
+        later if AutoQueue sent it, as it isn't sent again."""
+        if time.monotonic() < command.not_before:
+            deferred.append(command)
+            return None
+        process = None
+        try:
+            process = create()
+            process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
+            process.start()
+        except OSError as exc:
+            if process is not None:
+                process.close_queues()
+            message = f"Failed to start {description} for '{command.filename}': {exc!s}"
+            if not command.retry_delay:
+                # No traceback: the web log cache would keep the process's file descriptors open
+                self._logger.error(message)
+            if command.auto:
+                command.retry_delay = min(max(2, 2 * command.retry_delay), _MAX_START_RETRY_DELAY_IN_SECS)
+                command.not_before = time.monotonic() + command.retry_delay
+                deferred.append(command)
+            else:
+                _notify_failure(command, message)
+            return None
+        return process
 
     def _local_copy_dirs(self, name: str, pc: PairContext) -> tuple[str, str | None]:
         """Where `name`'s local copy is: staging while it is there, else local_path.
@@ -966,6 +1043,10 @@ class CommandPipeline:
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
+        unscanned = self.request_staging_scan(file.name, pc)
+        if unscanned is not None:
+            _notify_failure(command, unscanned)
+            return False
         pkey = persist_key(pc.pair_id, file.name)
         # Corrupt stays until the check passes: if it errors, nothing vouches for the file
         self._persist.validated_file_names.discard(pkey)
@@ -988,6 +1069,36 @@ class CommandPipeline:
             self._validate_process.validate(req)
             self.validation_requested(pkey)
         return True
+
+    def request_staging_scan(self, name: str, pc: PairContext) -> str | None:
+        """Why root `name` can't be validated yet, or None. The check would read its copy in
+        staging while its row still shows the one in local_path, so this has it scanned there."""
+        if dir_to_validate(name, pc) == pc.local_path or pc.model_builder.has_active_root(name):
+            pc.unreadable_in_staging.pop(name, None)
+            return None
+        moving = self.find_overlapping_move(name, pc)
+        if moving is not None:
+            return f"A staging move is in progress for '{moving}'"
+        # The root's copy in staging would hide its files in local_path, beside this one
+        for nested in sorted(pc.staged_nested - pc.nested_moving_with_root):
+            if nested.startswith(name + "/"):
+                return f"Cannot validate '{name}' while '{nested}' is in staging"
+        if name not in pc.staging_scan_requests:
+            unreadable = f"The staging copy of '{name}' can't be read"
+            # Until the next scan, so a big tree isn't walked every cycle
+            if pc.unreadable_in_staging.get(name) == pc.active_scan_began:
+                return unreadable
+            scanner = SystemScanner(pc.effective_local_path)
+            scanner.set_lftp_temp_suffix(Constants.LFTP_TEMP_FILE_SUFFIX)
+            try:
+                scanner.scan_single(name)
+            except (OSError, SystemScannerError) as e:  # such an OSError would end the active scanner
+                if name not in pc.unreadable_in_staging:
+                    self._logger.warning(f"Not validating '{name}': its staging copy can't be read: {e!s}")
+                pc.unreadable_in_staging[name] = pc.active_scan_began
+                return unreadable
+            pc.staging_scan_requests.add(name)
+        return f"The staging copy of '{name}' has not been scanned yet, try again in a moment"
 
     def has_active_command(self, root: str) -> bool:
         """True while a delete or cleanup of `root`, or of something in it, runs. They don't
@@ -1118,7 +1229,8 @@ class CommandPipeline:
         # pipeline and updater (which share the same supervisor) both see it.
         self.__report_if_worker_dead(self._extract_process, "Extract")
         self.__report_if_worker_dead(self._validate_process, "Validate")
-        self._extract_process.recreate_if_dead()
+        if self._extract_process.recreate_if_dead():
+            self._lost_extraction_keys.update(self.pending_extraction_keys)
         if self._validate_process.recreate_if_dead():
             self._lost_validation_keys.update(self.pending_validation_keys)
             # The new worker reports nothing until it gets a request, so the row the
@@ -1159,6 +1271,12 @@ class CommandPipeline:
         it isn't lost with a dead one, whatever that one was asked."""
         self.pending_validation_keys.add(key)
         self._lost_validation_keys.discard(key)
+
+    def release_lost_extractions(self) -> None:
+        """Stop waiting for results that died with the extract worker. Called once those it
+        did deliver are applied: until then a new Extract is refused, or one could end its wait."""
+        self.pending_extraction_keys -= self._lost_extraction_keys
+        self._lost_extraction_keys.clear()
 
     def release_lost_validations(self) -> None:
         """Stop waiting for results that died with the validate worker, and move
@@ -1208,14 +1326,16 @@ class CommandPipeline:
         Refused while it would put a partial copy over a better one (see
         would_overwrite_with_partial).
 
-        Held while a local delete or cleanup overlaps file_name, and started by
-        ModelUpdater._resume_held_moves after it. Callers moving a nested name or
-        retrying a failed move keep their own record, and check
-        local_delete_overlaps first.
+        Held while its root is being extracted (#950), or a local delete or cleanup
+        overlaps file_name, and started by ModelUpdater._resume_held_moves after it.
+        Callers moving a nested name or retrying a failed move keep their own record,
+        and check pending_extraction_keys and local_delete_overlaps first.
         """
         pc.held_moves.discard(file_name)  # added back below if it must still wait
         pair_id = pc.pair_id
         move_key = persist_key(pair_id, file_name)
+        if not is_local_copy_deleted(file_name, pc):  # likewise; a delete has its own use for it
+            self._persist.validated_until_restart.discard(move_key)
         if move_key in self.moved_file_keys:
             self._logger.debug(f"Skipping move for {file_name} - already moved")
             return False
@@ -1231,6 +1351,18 @@ class CommandPipeline:
         if not os.path.exists(staging_file):
             self._logger.debug(f"Skipping move for {file_name} - not found in staging")
             self.moved_file_keys.add(move_key)
+            return False
+
+        # Before looking for partial files: the extraction may be writing one
+        if persist_key(pair_id, file_name.split("/", 1)[0]) in self.pending_extraction_keys:
+            self._logger.info(f"Holding move for {file_name}: an extraction is running on it")
+            # A restart would cut the extraction short. Saved as Validated, the root would then
+            # move with what was written so far. As Downloaded, auto-extract extracts it again
+            # first. An extraction that auto-extract would not request is not repeated (#997).
+            # Corrupt is saved: forgotten, it could let the good remote copy be deleted. So that
+            # root does move after a restart, maybe with a partial extracted file (#997)
+            self._persist.validated_until_restart.add(move_key)
+            pc.held_moves.add(file_name)
             return False
 
         if self.would_overwrite_with_partial(file_name, pc):
@@ -1256,6 +1388,8 @@ class CommandPipeline:
         # join()/close_queues() it and raise AssertionError).
         process.start()
         self.moved_file_keys.add(move_key)
+        # What a scan still finds there is half moved, or a nested download left behind
+        pc.staging_scan_requests.discard(file_name)
         self.active_move_processes.append(process)
         self._logger.info(f"Spawned move process for {file_name} (staging -> local)")
         return True

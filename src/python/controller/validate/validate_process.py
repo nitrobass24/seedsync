@@ -74,14 +74,17 @@ class ValidateFailedResult:
     is_checksum_mismatch: bool = False
     # Set if the mismatch is only that the local copy lacks these files
     missing_files: list[str] = field(default_factory=list[str])
+    # Set if, beside the mismatch, some files couldn't be compared
+    has_errors: bool = False
 
 
 class ChecksumMismatchError(ValueError):
     """Raised when local and remote checksums don't match."""
 
-    def __init__(self, message: str, missing_files: list[str] | None = None):
+    def __init__(self, message: str, missing_files: list[str] | None = None, has_errors: bool = False):
         super().__init__(message)
         self.missing_files = missing_files or []
+        self.has_errors = has_errors
 
 
 _ALLOWED_ALGORITHMS = frozenset({"md5", "sha1", "sha256"})
@@ -163,6 +166,7 @@ class ValidateProcess(AppProcess):
                     error_message=str(e),
                     is_checksum_mismatch=True,
                     missing_files=e.missing_files,
+                    has_errors=e.has_errors,
                 )
                 self.__failed_result_queue.put(failed)
             except Exception as e:
@@ -251,7 +255,8 @@ class ValidateProcess(AppProcess):
             raise ValueError(f"Failed to list remote directory {remote_dir}: {e!s}") from e
         remote_paths = {path.removeprefix("./") for path in listing.split("\0") if path}
         if local_paths and not remote_paths:
-            raise ChecksumMismatchError(f"Directory validation failed for {req.name}: No remote files to compare")
+            # Not a mismatch: they may have been deleted since the check was requested
+            raise ValueError(f"Directory validation failed for {req.name}: No remote files to compare")
 
         # lftp excludes less than is_excluded_file does (it is case-sensitive, and "Sample"
         # doesn't match a folder), so skip only what really wasn't downloaded
@@ -262,8 +267,14 @@ class ValidateProcess(AppProcess):
         for path in sorted(local_paths - remote_paths):
             self.logger.debug(f"Not validated, local-only: {os.path.join(req.name, path)}")
 
+        self._compare_files(req, local_paths, remote_paths, sshcp)
+
+    def _compare_files(self, req: ValidateRequest, local_paths: set[str], remote_paths: set[str], sshcp: Sshcp) -> None:
+        """Compare each remote file with its local copy. A file that can't be compared fails
+        the check, but never hides a mismatch found in another one (#973)."""
         mismatches: list[str] = []
         missing_files: list[str] = []
+        errors: list[str] = []
         for path in sorted(remote_paths):
             rel_path = os.path.join(req.name, path)
             if path not in local_paths:
@@ -271,8 +282,14 @@ class ValidateProcess(AppProcess):
                 missing_files.append(rel_path)
                 continue
 
-            local_hash = self._hash_local_file(os.path.join(req.local_path, rel_path), req.algorithm)
-            remote_hash = self._hash_remote_file(req, rel_path, req.algorithm, sshcp)
+            try:
+                local_hash = self._hash_local_file(os.path.join(req.local_path, rel_path), req.algorithm)
+                remote_hash = self._hash_remote_file(req, rel_path, req.algorithm, sshcp)
+            except Exception as e:
+                errors.append(f"Could not compare {rel_path}: {e!s}")
+                if isinstance(e, OSError):  # only this local file, such as one deleted since it was listed
+                    continue
+                break  # the remote may be unreachable: don't wait for a timeout on every file
             if not hmac.compare_digest(local_hash, remote_hash):
                 mismatches.append(f"Checksum mismatch for {rel_path}: local={local_hash} remote={remote_hash}")
             else:
@@ -280,9 +297,12 @@ class ValidateProcess(AppProcess):
 
         if mismatches:
             raise ChecksumMismatchError(
-                "Directory validation failed for {}: {}".format(req.name, "; ".join(mismatches)),
+                "Directory validation failed for {}: {}".format(req.name, "; ".join(mismatches + errors)),
                 missing_files=missing_files if len(missing_files) == len(mismatches) else None,
+                has_errors=bool(errors),
             )
+        if errors:
+            raise ValueError("Directory validation failed for {}: {}".format(req.name, "; ".join(errors)))
         self.logger.info(f"Validated directory {req.name}")
 
     @staticmethod

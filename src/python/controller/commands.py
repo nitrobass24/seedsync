@@ -70,6 +70,9 @@ class Command:
         # How often lftp failed on it, not counting when it wasn't sent because an earlier
         # command was still unanswered
         self.lftp_errors = 0
+        # Its process could not be started: how long it waits, and until when (time.monotonic)
+        self.retry_delay = 0
+        self.not_before = 0.0
         self.callbacks: list[Command.ICallback] = []
 
     def add_callback(self, callback: ICallback):

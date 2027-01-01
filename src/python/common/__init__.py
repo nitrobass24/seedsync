@@ -14,6 +14,7 @@ from .persist import Persist as Persist, PersistError as PersistError, Serializa
 from .localization import Localization as Localization
 from .multiprocessing_logger import MultiprocessingLogger as MultiprocessingLogger
 from .status import (
+    DamagedFile as DamagedFile,
     Status as Status,
     StatusComponent as StatusComponent,
 )

@@ -127,6 +127,7 @@ class TestSshcpOutputMatching(unittest.TestCase):
 
     PROMPT = "\ruser@host's password: "
     PROMPT_KBD = "\r(user@host) LDAP password: "
+    PROMPT_PAM = "\r(user@host) Password: "
     PROMPT_KBD_LINES = "\r(user@host) Your account expires in 3 days\r\npassword: "
     PROMPT_EXPIRED = "\rEnter user@host's old password: "
 
@@ -140,6 +141,9 @@ class TestSshcpOutputMatching(unittest.TestCase):
         output_path = os.path.join(bin_dir.name, "output")
         with open(output_path, "w", newline="") as f:
             f.write(output)
+        if status == 255:
+            # scp -q also silences ssh, leaving only this line of its own
+            lines.append('case " $* " in *" -q "*) echo scp: Connection closed; exit 255;; esac')
         lines += [f"cat {shlex.quote(output_path)}", f"exit {status}"]
         for name in ("ssh", "scp"):
             path = os.path.join(bin_dir.name, name)
@@ -195,6 +199,60 @@ class TestSshcpOutputMatching(unittest.TestCase):
         self._assert_fails(output, self._sshcp(None, (), output, status=1))
 
     @timeout_decorator.timeout(10)
+    def test_login_with_capital_p_prompt(self):
+        sshcp = self._sshcp("S3CRET", (self.PROMPT_PAM,), "out")
+        with self.assertLogs(sshcp.logger, "DEBUG") as logs:
+            self.assertEqual(b"out", sshcp.shell("scan"))
+            sshcp.copy("a", "b")
+        self.assertNotIn("S3CRET", "".join(logs.output))
+
+    @timeout_decorator.timeout(10)
+    def test_password_is_not_sent_to_a_server_that_does_not_ask(self):
+        output = "a.txt\nPassword: \npassword: 1\n"
+        for password in (None, "S3CRET"):
+            sshcp = self._sshcp(password, (), output)
+            with (
+                self.subTest(password=password),
+                patch.object(pexpect.spawn, "sendline") as sendline,
+                self.assertLogs(sshcp.logger, "DEBUG") as logs,
+            ):
+                if password is None:
+                    self.assertEqual(output.strip().encode(), sshcp.shell("scan"))
+                else:
+                    # Login without the configured password is an error, whatever the output
+                    with self.assertRaisesRegex(SshcpError, "^Unknown error - a.txt"):
+                        sshcp.shell("scan")
+                sendline.assert_not_called()
+                self.assertNotIn("S3CRET", "".join(logs.output))
+
+    @timeout_decorator.timeout(10)
+    def test_first_prompt_accepts_every_form_ssh_prints(self):
+        for prompt in (
+            self.PROMPT,
+            self.PROMPT_KBD,
+            self.PROMPT_KBD_LINES,
+            "\rDOMAIN/user@host's password: ",
+            "Some banner\r\n\r(DOMAIN/user@::1) Password: ",
+            "\rtwo words@host's password: ",
+            "\r(user@my alias) Password: ",
+            "\r(user@domain@host) Password: ",
+            "\r(user@host) " + "Your account expires soon\r\n" * 100 + "Password: ",
+            "Some long banner\r\n" * 2000 + self.PROMPT_PAM,
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(b"out", self._sshcp("S3CRET", (prompt,), "out").shell("scan"))
+
+    @timeout_decorator.timeout(60)
+    def test_waiting_for_the_prompt_is_fast_for_any_output(self):
+        # Output that almost looks like a prompt, over and over: a slow search runs into the 3 s limit
+        size = 32768
+        for text in ("a@", "@", "(a@b)", "(a@b) ", "\n(a@b) ", "a@b's "):
+            for start in ("\n", "\n("):
+                sshcp = self._sshcp("S3CRET", (), start + text * (size // len(text)))
+                with self.subTest(start=start, text=text), self.assertRaisesRegex(SshcpError, "^Unknown error"):
+                    sshcp.shell("scan")
+
+    @timeout_decorator.timeout(10)
     def test_repeated_password_prompt_is_incorrect_password(self):
         # The second prompt is never answered: anything but an immediate match hangs
         denied = "\nPermission denied, please try again.\r\n"
@@ -203,6 +261,7 @@ class TestSshcpOutputMatching(unittest.TestCase):
             (self.PROMPT, self.PROMPT),
             (self.PROMPT_KBD, self.PROMPT_KBD),
             (self.PROMPT_KBD, self.PROMPT),
+            (self.PROMPT_PAM, self.PROMPT_PAM),
             (self.PROMPT_KBD_LINES, self.PROMPT_KBD_LINES),
             (self.PROMPT, self.PROMPT_EXPIRED),
         ):
@@ -239,3 +298,31 @@ class TestSshcpOutputMatching(unittest.TestCase):
             with self.subTest(output=output):
                 self._assert_fails(output, self._sshcp(None, (), output, status=255))
                 self._assert_fails(f"Unknown error - {output}", self._sshcp("S3CRET", (), output, status=255))
+
+    @timeout_decorator.timeout(20)
+    def test_missing_login_shell_error_lists_the_shells_found_over_sftp(self):
+        for password, prompts in ((None, ()), ("S3CRET", (self.PROMPT,)), ("S3CRET", (self.PROMPT_PAM,))):
+            with self.subTest(prompts=prompts):
+                sshcp = self._sshcp(password, prompts, "/bin/zsh: No such file or directory", status=1)
+                # sftp on a server that only has /bin/sh. Batch mode never asks for a password,
+                # and without a remote path sftp waits for commands.
+                lines = ["#!/bin/sh", 'case "$*" in *BatchMode=yes*) test -z "$PROMPT" || exit 255;; esac']
+                lines += ['if test -n "$PROMPT"; then stty -echo; printf %s "$PROMPT"; read -r _; echo; fi']
+                lines += ['case "$*" in *"user@host:/bin/sh "*) exit 0;; *user@host:/*) ;; *) read -r _;; esac']
+                lines += ["echo 'File not found.'; exit 1"]
+                path = os.path.join(os.environ["PATH"].split(":")[0], "sftp")
+                with open(path, "w", newline="") as f:
+                    f.write("\n".join(lines))
+                os.chmod(path, 0o700)
+                with (
+                    patch.dict(os.environ, {"PROMPT": "".join(prompts)}),
+                    self.assertLogs(sshcp.logger, "DEBUG") as logs,
+                    self.assertRaises(SshcpError) as ctx,
+                ):
+                    sshcp.detect_shell()
+                self.assertEqual(
+                    "Remote user's login shell not found. Available shells on the remote server: /bin/sh. "
+                    "Fix by running on the remote server: sudo chsh -s /bin/sh user",
+                    str(ctx.exception),
+                )
+                self.assertNotIn("S3CRET", "".join(logs.output))
