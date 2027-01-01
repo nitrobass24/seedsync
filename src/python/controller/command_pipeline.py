@@ -20,6 +20,7 @@ from queue import Queue
 from common import Constants, Context, MultiprocessingLogger, UnrecoverableError
 from lftp import LftpError
 from model import ModelError, ModelFile, is_nested_name
+from system import SystemScanner, SystemScannerError
 
 from .commands import MAX_CONCURRENT_COMMAND_PROCESSES, Command, CommandProcessWrapper
 from .controller_persist import ControllerPersist
@@ -949,6 +950,10 @@ class CommandPipeline:
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
+        unscanned = self.request_staging_scan(file.name, pc)
+        if unscanned is not None:
+            _notify_failure(command, unscanned)
+            return False
         pkey = persist_key(pc.pair_id, file.name)
         # Corrupt stays until the check passes: if it errors, nothing vouches for the file
         self._persist.validated_file_names.discard(pkey)
@@ -971,6 +976,36 @@ class CommandPipeline:
             self._validate_process.validate(req)
             self.validation_requested(pkey)
         return True
+
+    def request_staging_scan(self, name: str, pc: PairContext) -> str | None:
+        """Why root `name` can't be validated yet, or None. The check would read its copy in
+        staging while its row still shows the one in local_path, so this has it scanned there."""
+        if dir_to_validate(name, pc) == pc.local_path or pc.model_builder.has_active_root(name):
+            pc.unreadable_in_staging.pop(name, None)
+            return None
+        moving = self.find_overlapping_move(name, pc)
+        if moving is not None:
+            return f"A staging move is in progress for '{moving}'"
+        # The root's copy in staging would hide its files in local_path, beside this one
+        for nested in sorted(pc.staged_nested - pc.nested_moving_with_root):
+            if nested.startswith(name + "/"):
+                return f"Cannot validate '{name}' while '{nested}' is in staging"
+        if name not in pc.staging_scan_requests:
+            unreadable = f"The staging copy of '{name}' can't be read"
+            # Until the next scan, so a big tree isn't walked every cycle
+            if pc.unreadable_in_staging.get(name) == pc.active_scan_began:
+                return unreadable
+            scanner = SystemScanner(pc.effective_local_path)
+            scanner.set_lftp_temp_suffix(Constants.LFTP_TEMP_FILE_SUFFIX)
+            try:
+                scanner.scan_single(name)
+            except (OSError, SystemScannerError) as e:  # such an OSError would end the active scanner
+                if name not in pc.unreadable_in_staging:
+                    self._logger.warning(f"Not validating '{name}': its staging copy can't be read: {e!s}")
+                pc.unreadable_in_staging[name] = pc.active_scan_began
+                return unreadable
+            pc.staging_scan_requests.add(name)
+        return f"The staging copy of '{name}' has not been scanned yet, try again in a moment"
 
     def has_active_command(self, root: str) -> bool:
         """True while a delete or cleanup of `root`, or of something in it, runs. They don't
@@ -1260,6 +1295,8 @@ class CommandPipeline:
         # join()/close_queues() it and raise AssertionError).
         process.start()
         self.moved_file_keys.add(move_key)
+        # What a scan still finds there is half moved, or a nested download left behind
+        pc.staging_scan_requests.discard(file_name)
         self.active_move_processes.append(process)
         self._logger.info(f"Spawned move process for {file_name} (staging -> local)")
         return True

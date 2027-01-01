@@ -1084,6 +1084,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             with self.subTest(expected=expected):
                 self._build(staging=True)
                 self._start()
+                self._scan_staging(in_staging)
                 self._cycle(failed=self._error(mismatch=True))
                 self.validate.validate.reset_mock()
                 with patch("controller.command_pipeline.os.path.exists", side_effect=in_staging.__contains__):
@@ -1109,6 +1110,12 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                     self.pipeline.active_move_processes = []
                     self._cycle()
                     move.assert_called_once_with("Show", self.pc)
+
+    def _scan_staging(self, in_staging):
+        """The next cycles have a staging scan, which lists the root if it is there"""
+        self.pc.active_scan_process.pop_latest_result.return_value = ScannerResult(
+            timestamp=datetime.now(), files=[_folder(ep1=10)] if in_staging else []
+        )
 
     def _start(self):
         folder = [_folder(ep1=10)]
@@ -1387,6 +1394,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         for in_staging, expected in (({"/staging/Show"}, "/staging"), (set[str](), "/local")):
             with self.subTest(expected=expected):
                 self._build(staging=True)
+                self._scan_staging(in_staging)
                 with patch("controller.command_pipeline.os.path.exists", side_effect=in_staging.__contains__):
                     self._start()
                 self.assertEqual(expected, self.validate.validate.call_args[0][0].local_path)
