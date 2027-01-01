@@ -10,7 +10,7 @@ import os
 import tempfile
 import unittest
 from datetime import datetime
-from typing import override
+from typing import ClassVar, override
 from unittest.mock import MagicMock, patch
 
 from common import Constants, PathPairsConfig
@@ -2346,6 +2346,260 @@ class TestJobThatEndedShort(_StagingHarness):
                 self.assertRaises(ModelError, self.state, root)
                 self.assertEqual(files, self.files(self.staging))
                 self.assertEqual(set(), self.files(self.local))
+
+
+class _InlineDeleteRemoteProcess(_Inline):
+    """Takes `file_name` out of the fake remote listing."""
+
+    remote: ClassVar[list[str]]
+
+    def __init__(self, file_name, **_):
+        self.file_name = file_name
+        self.name = "DeleteRemote"
+
+    def set_mp_log_queue(self, queue, level):
+        pass
+
+    def propagate_exception(self):
+        pass
+
+    def run_once(self):
+        self.remote[:] = [f for f in self.remote if f.split("/", 1)[0] != self.file_name]
+
+
+class TestAutoDeleteWaitsForStaging(_StagingHarness):
+    """The remote copy is deleted automatically only once nothing of the root is
+    in staging any more (#912). AutoQueue runs after each cycle, as in production."""
+
+    @override
+    def setUp(self):
+        super().setUp()
+        patcher = patch("controller.command_pipeline.DeleteRemoteProcess", _InlineDeleteRemoteProcess)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        _InlineDeleteRemoteProcess.remote = self.remote
+        autoqueue = self.context.config.autoqueue
+        autoqueue.enabled = False
+        autoqueue.patterns_only = False
+        autoqueue.auto_delete_remote = True
+        self.start()
+
+    @override
+    def start(self):
+        # A restart loads what was saved
+        self.persist = ControllerPersist.from_str(self.persist.to_str())
+        super().start()
+        controller = MagicMock(pending_validation_keys=self.pipeline.pending_validation_keys)
+        controller.get_model_files.side_effect = self.registry.get_files
+        controller.get_model_files_and_add_listener.side_effect = self.registry.get_files_and_add_listener
+        controller.queue_command.side_effect = self.pipeline.queue
+        self.auto_queue = AutoQueue(self.context, AutoQueuePersist(), controller)
+
+    @override
+    def cycle(self, times=1, staging_scan=None, local_scan=True):
+        for _ in range(times):
+            super().cycle(staging_scan=staging_scan, local_scan=local_scan)
+            self.auto_queue.process()
+
+    def write_all(self, size=SIZE, root=None):
+        for name in self.remote:
+            self.write(name, size, root)
+
+    def sizes(self, root):
+        return {name: os.path.getsize(os.path.join(root, name)) for name in self.files(root)}
+
+    def download(self):
+        """Top is downloaded to staging and its job has just ended"""
+        self.cycle()
+        self.queue("Top")
+        self.write_all()
+        self.cycle()
+        self.jobs = []
+
+    def assert_remote_kept(self):
+        self.assertEqual([self.F, self.G], self.remote)
+
+    def test_waits_while_the_move_fails_and_goes_after_it_succeeds(self):
+        self.fail_to_move()
+        self.assert_remote_kept()
+        self.start()  # with retries again
+        self.cycle(4)
+        self.assertEqual({self.F: SIZE, self.G: SIZE}, self.sizes(self.local))
+        self.assertEqual([], self.remote)
+
+    def test_waits_for_a_running_move(self):
+        """Also in its last step, when it has emptied staging: it can still fail"""
+        self.download()
+        running = True
+        with patch.object(_InlineMoveProcess, "is_alive", lambda _: running):
+            self.cycle(3)
+            self.assertEqual(set(), self.files(self.staging))
+            self.assert_remote_kept()
+            running = False
+            self.cycle(3)
+        self.assertEqual([], self.remote)
+
+    def test_smaller_version_reaches_local_path_before_its_remote_goes(self):
+        """A Corrupt root is downloaded again, as smaller files, and passes before a scan
+        of staging confirmed them: the move is refused until one does (cases A and B)"""
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self.setUp()
+                self.persist.corrupt_file_names.add(persist_key(PAIR, "Top"))
+                self.auto_validate()
+                self.start()
+                self.write_all(SIZE * 2, self.local)
+                self.cycle()
+                self.queue("Top")
+                self.write_all()
+                self.cycle()
+                before = self.scan_staging()
+                self.jobs = []
+                if restart:
+                    self.start()
+                self.cycle(staging_scan=before)
+                self.validate.finish()
+                self.cycle(3, staging_scan=before)
+                if self.files(self.staging):
+                    self.assert_remote_kept()
+                self.cycle(2)
+                self.validate.finish()
+                self.cycle(4)
+                self.assertEqual({self.F: SIZE, self.G: SIZE}, self.sizes(self.local))
+                self.assertEqual([], self.remote)
+
+    def test_restart_during_a_copy_finishes_the_move_first(self):
+        """Case C: local_path has a part of the new version, staging all of it"""
+        self.download()
+        half = lambda _: self.write(self.F, SIZE // 2, self.local)  # noqa: E731
+        with (
+            patch.object(_InlineMoveProcess, "run_once", half),
+            patch.object(_InlineMoveProcess, "is_alive", lambda _: True),
+        ):
+            self.cycle(3)
+            self.assert_remote_kept()
+        self.start()
+        self.cycle(4)
+        self.assertEqual({self.F: SIZE, self.G: SIZE}, self.sizes(self.local))
+        self.assertEqual([], self.remote)
+
+    def test_waits_for_a_nested_download_in_staging(self):
+        """Top is complete in local_path; a file of it was downloaded again and can't move"""
+        self.write_all(root=self.local)
+        self.write(self.F)
+        self.persist.staged_nested_file_names.add(persist_key(PAIR, self.F))
+        self.start()
+        with self.failing_moves():
+            self.cycle(8)
+        self.assertEqual({self.F}, self.files(self.staging))
+        self.assert_remote_kept()
+        self.start()
+        self.cycle(4)
+        self.assertEqual([], os.listdir(self.staging))
+        self.assertEqual([], self.remote)
+
+    def test_waits_for_an_unfinished_single_file(self):
+        """Only its temp file is in staging, and no scan of it has come in"""
+        self.remote[:] = ["m"]
+        self.write("m", root=self.local)
+        self.write("m" + Constants.LFTP_TEMP_FILE_SUFFIX, SIZE // 2)
+        self.start()
+        with patch.object(self, "scan_staging", return_value=None):
+            self.cycle(3)
+        self.assertEqual(S.DOWNLOADED, self.state("m"))
+        self.assertEqual(["m"], self.remote)
+
+    def test_waits_when_staging_is_turned_off_without_a_restart(self):
+        """Nothing moves it any more, and lftp writes there until the restart"""
+        self.download()
+        self.context.config.controller.use_staging = False
+        self.cycle(4)
+        self.assertEqual({self.F, self.G}, self.files(self.staging))
+        self.assert_remote_kept()
+
+    def test_does_not_wait_without_files_in_staging(self):
+        """An empty leftover dir there doesn't count; with staging off nothing does"""
+        for staging in (True, False):
+            with self.subTest(staging=staging):
+                self.setUp()
+                self.context.config.controller.use_staging = staging
+                os.makedirs(os.path.join(self.staging, "Top", "Sub"))
+                self.write_all(root=self.local)
+                self.start()
+                self.cycle(3)
+                self.assertEqual([], self.remote)
+
+    def test_manual_delete_does_not_wait(self):
+        self.download()
+        with patch.object(_InlineMoveProcess, "is_alive", lambda _: True), self.failing_moves():
+            self.cycle(2)
+            self.assertEqual({self.F, self.G}, self.files(self.staging))
+            self.command(Action.DELETE_REMOTE, "Top")
+        self.assertEqual([], self.remote)
+
+    def fail_to_move(self, times=8):
+        """Top is in staging and its retries are used up, unless `times` is lower"""
+        self.download()
+        with self.failing_moves():
+            self.cycle(times)
+        self.assertEqual(S.MOVE_FAILED, self.state())
+
+    def test_delete_local_of_a_failed_move(self):
+        """It is the way out once the retries are used up. What the move had copied to
+        local_path goes too: it would read Downloaded, and release the remote copy"""
+        for copied in ((), (self.F,), (self.F, self.G)):
+            for times in (2, 8):
+                with self.subTest(copied=copied, times=times):
+                    self.setUp()
+                    self.fail_to_move(times)
+                    for name in copied:
+                        self.write(name, root=self.local)
+                    with self.failing_moves():
+                        self.command(Action.DELETE_LOCAL, "Top")
+                        self.cycle(4)
+                    self.assertEqual(set(), self.files(self.staging) | self.files(self.local))
+                    self.assertEqual(set(), self.persist.move_failed_file_names)
+                    self.assertIn(self.state(), (S.DEFAULT, S.DELETED))
+                    self.assert_remote_kept()
+                    self.assertTrue(self.pipeline.command_queue.empty())
+                    self.download()
+                    self.cycle(4)
+                    self.assertEqual({self.F, self.G}, self.files(self.local))
+                    self.assertEqual([], self.remote)
+
+    def test_delete_local_of_a_failed_nested_move(self):
+        self.cycle()
+        self.queue(self.F)
+        self.write(self.F)
+        self.cycle()
+        self.jobs = []
+        with self.failing_moves():
+            self.cycle(8)
+        self.command(Action.DELETE_LOCAL, self.F)
+        self.cycle(3)
+        self.assertEqual(set(), self.files(self.staging))
+        self.assertEqual(set(), self.persist.move_failed_file_names)
+        self.assert_remote_kept()
+
+    def test_delete_local_that_fails_keeps_the_move_failure(self):
+        self.fail_to_move()
+        with patch.object(_InlineDeleteLocalProcess, "run_once"):
+            self.command(Action.DELETE_LOCAL, "Top")
+            self.cycle(3)
+        self.assertEqual({self.F, self.G}, self.files(self.staging))
+        self.assertEqual(S.MOVE_FAILED, self.state())
+        self.assert_remote_kept()
+
+    def test_delete_local_of_a_failed_move_stays_inside_both_folders(self):
+        """Top is a link out of local_path: what it points at is not deleted"""
+        outside = self._tempdir()
+        self.fail_to_move()
+        self.write(self.F, root=outside)
+        os.symlink(os.path.join(outside, "Top"), os.path.join(self.local, "Top"))
+        self.command(Action.DELETE_LOCAL, "Top")
+        self.cycle(2)
+        self.assertEqual(set(), self.files(self.staging))
+        self.assertEqual({self.F}, self.files(outside))
 
 
 # The harness itself has no tests to run

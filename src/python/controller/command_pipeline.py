@@ -631,6 +631,7 @@ class CommandPipeline:
             ModelFile.State.EXTRACT_FAILED,
             ModelFile.State.VALIDATED,
             ModelFile.State.CORRUPT,
+            ModelFile.State.MOVE_FAILED,
         ):
             _notify_failure(
                 command,
@@ -648,8 +649,16 @@ class CommandPipeline:
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
-        delete_path, staged_nested_path = self._local_copy_dirs(command.filename, pc)
-        touched_staging = delete_path != pc.local_path or staged_nested_path is not None
+        delete_path, second_path = self._local_copy_dirs(command.filename, pc)
+        touched_staging = delete_path != pc.local_path or second_path is not None
+        if (
+            file.state == ModelFile.State.MOVE_FAILED
+            and delete_path != pc.local_path
+            and os.path.exists(os.path.join(pc.local_path, command.filename))
+        ):
+            # What the failed move copied goes too. Left there it can read Downloaded, and
+            # AutoQueue would delete the remote copy
+            delete_path, second_path = pc.local_path, delete_path
         checked_pairs = self._pairs_with_checked_copy(command.filename, delete_path, pc)
 
         def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
@@ -661,10 +670,11 @@ class CommandPipeline:
             if touched_staging:
                 _pc.active_scan_process.force_scan()
                 self.sweep_staged_nested(_pc)
+            self._forget_failed_moves(command.filename, _pc)
 
         process = self._start_process(
             lambda: DeleteLocalProcess(
-                local_path=delete_path, file_name=command.filename, second_local_path=staged_nested_path
+                local_path=delete_path, file_name=command.filename, second_local_path=second_path
             ),
             "local delete",
             command,
@@ -689,6 +699,17 @@ class CommandPipeline:
             root_key = persist_key(checked.pair_id, command.filename.split("/", 1)[0])
             self._persist.validated_until_restart.add(root_key)
         return True
+
+    def _forget_failed_moves(self, name: str, pc: PairContext) -> None:
+        """Clear the failed moves of `name` and what was in it, if nothing of it is left.
+        Once the retries are used up nothing else does, and the row would stay Move Failed."""
+        if self._is_on_disk(name, pc):
+            return
+        deleted = persist_key(pc.pair_id, name) + "/"
+        failed = {key for key in self._persist.move_failed_file_names if (key + "/").startswith(deleted)}
+        if failed:
+            self._persist.move_failed_file_names.difference_update(failed)
+            self.sync_persist_callback()
 
     def _pairs_with_checked_copy(self, name: str, delete_path: str, pc: PairContext) -> list[PairContext]:
         """The pairs whose checks may have covered the copy of `name` in `delete_path`:
@@ -727,8 +748,12 @@ class CommandPipeline:
             # Its local copy is being deleted, or was and the model doesn't show it yet
             or self.has_active_command(command.filename)
             or is_local_copy_deleted(command.filename, pc)
-            # Its move is due but waits, so the copy in staging may be the only one
-            or command.filename in pc.held_moves
+            # Part of it is still in staging, so that copy may be the only one (#912)
+            or self._local_copy_dirs(command.filename, pc) != (pc.local_path, None)
+            # Staging was turned off: nothing moves it, and lftp writes there until a restart
+            or dir_to_validate(command.filename, pc) != pc.local_path
+            # The move has emptied staging but can still fail
+            or self.find_overlapping_move(command.filename, pc) is not None
         ):
             deferred.append(command)
             return False
@@ -1137,6 +1162,9 @@ class CommandPipeline:
         # The move only changed the owning pair's local_path, so rescan just that
         # pair; fall back to all pairs only if the owner can't be located.
         owner = next((pc for pc in self._pair_contexts if pc.pair_id == move_process.pair_id), None)
+        if failed and owner is not None and not is_nested_name(move_process.file_name):
+            # Its row would lose its local copy otherwise: the local scan doesn't cover staging
+            owner.staging_scan_requests.add(move_process.file_name)
         if owner is not None:
             staging = self._pair_staging_dir(owner)
             if not failed:
