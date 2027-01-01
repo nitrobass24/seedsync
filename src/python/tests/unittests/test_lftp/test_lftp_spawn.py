@@ -471,20 +471,20 @@ class TestLftpFailureIsAnLftpError(unittest.TestCase):
     def test_half_started_ftps_process_is_never_used(self):
         """The replacement stays alive but hangs before its first prompt, so TLS
         was never forced on it. The app goes on after both of these."""
-        for name, attempts in (("settings change", 1), ("timeouts", lftp_mod.MAX_CONSECUTIVE_TIMEOUTS - 1)):
+        for name, attempts in (("settings change", 1), ("timeouts", lftp_mod.MAX_CONSECUTIVE_TIMEOUTS)):
             with self.subTest(name):
                 self.spawned.clear()
                 self.on_spawn = lambda new: None
                 lftp, fake = self._make(protocol="ftps")
                 if name == "timeouts":
                     fake.expect = self._raise_timeout
-                    lftp.rate_limit = "1M"  # the first one is not an error
                 else:
                     fake.close()
                 self.on_spawn = lambda new: setattr(new, "expect", self._raise_timeout)
-                for _ in range(attempts):
-                    with self.assertRaises(LftpError):
-                        lftp.rate_limit = "1M"
+                for _ in range(attempts - 1):
+                    lftp.rate_limit = "1M"
+                with self.assertRaises(LftpError):
+                    lftp.rate_limit = "1M"
 
                 self.on_spawn = lambda new: None
                 lftp.queue("a.mkv", False)

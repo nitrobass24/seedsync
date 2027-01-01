@@ -9,6 +9,8 @@ from unittest.mock import patch
 import timeout_decorator
 
 import lftp.lftp as lftp_mod
+from common import Config
+from controller.pair_context import configure_lftp
 from lftp import Lftp, LftpError
 
 from .test_lftp_spawn import FakeSpawn
@@ -30,6 +32,7 @@ class StreamSpawn(FakeSpawn):
         self.buffer = b""
         self.unread: list[bytes | None] = [PROMPT]
         self.stall = 0  # reads that time out before the next command (not an echo) is answered
+        self.echo_stall = 0  # the same for the prompt after an echo's output
         self.jobs = b""
         self.rate = b"0"
 
@@ -40,10 +43,12 @@ class StreamSpawn(FakeSpawn):
         if self.unread:
             self.buffer += line  # typed ahead: the terminal echoes it at once
         self.unread.append(line)
-        if not command.startswith("echo "):
-            self.unread += [None] * self.stall
+        if command.startswith("echo "):
+            self.unread += [self._output(command), *[None] * self.echo_stall, PROMPT]
+            self.echo_stall = 0
+        else:
+            self.unread += [None] * self.stall + [self._output(command) + PROMPT]
             self.stall = 0
-        self.unread.append(self._output(command) + PROMPT)
 
     def _output(self, command: str) -> bytes:
         if command.startswith("queue '"):
@@ -74,9 +79,11 @@ class TestLftpLateReply(unittest.TestCase):
     @override
     def setUp(self):
         self.spawned: list[StreamSpawn] = []
+        self.first_stall = 0
 
         def spawn(command, args, env=None):
             self.spawned.append(StreamSpawn(command, args, env=env))
+            self.spawned[-1].stall = self.first_stall
             return self.spawned[-1]
 
         patcher = patch.object(lftp_mod.pexpect, "spawn", side_effect=spawn)
@@ -106,6 +113,18 @@ class TestLftpLateReply(unittest.TestCase):
         self.assertEqual([], self.lftp.status())
         with self.assertRaisesRegex(LftpError, "Login failed"):
             self.lftp.raise_pending_error()
+
+    @timeout_decorator.timeout(5)
+    def test_error_in_a_late_reply_is_reported_when_lftp_stalls_again(self):
+        self.fake.stall = self.fake.echo_stall = 1
+        self.fake.jobs = b"mirror: Login failed: Login incorrect\r\n"
+        self.assertIsNone(self.lftp.status())
+        self.fake.jobs = b""
+        with self.assertRaisesRegex(LftpError, "not answered"):
+            self.lftp.status()
+        with self.assertRaisesRegex(LftpError, "Login failed"):
+            self.lftp.raise_pending_error()
+        self.assertEqual([], self.lftp.status())
 
     @timeout_decorator.timeout(5)
     def test_exit_closes_lftp_that_does_not_answer(self):
@@ -165,8 +184,71 @@ class TestLftpLateReply(unittest.TestCase):
         self.assertFalse([c for c in self.spawned[1].sendlines if c.startswith("echo")])
 
     @timeout_decorator.timeout(5)
-    def test_nothing_extra_is_sent_without_a_timeout(self):
-        self.lftp.rate_limit = "1M"
+    def test_command_stream_without_a_timeout(self):
+        """The `set` stream is a contract: pin every command, in order. No echo in it."""
+        configure_lftp(self.lftp, self._config())
         self.lftp.status()
-        setup = ['set cmd:at-exit "kill all"', "set mirror:set-permissions false", "set sftp:auto-confirm 1"]
-        self.assertEqual([*setup, "set net:limit-rate 1M", "jobs -v"], self.fake.sendlines)
+        self.assertEqual(
+            [
+                'set cmd:at-exit "kill all"',
+                "set mirror:set-permissions false",
+                "set sftp:auto-confirm 1",
+                "set cmd:queue-parallel 1",
+                "set mirror:parallel-transfer-count 2",
+                "set pget:default-n 3",
+                "set mirror:use-pget-n 4",
+                "set net:connection-limit 5",
+                "set xfer:use-temp-file 1",
+                "set xfer:temp-file-name *.lftp",
+                "set net:limit-rate 6",
+                "set net:socket-buffer 7",
+                "set sftp:max-packets-in-flight 8",
+                "set sftp:size-read 9",
+                "set pget:min-chunk-size 10",
+                "set mirror:parallel-directories 1",
+                "set net:timeout 11",
+                "set net:max-retries 12",
+                "set net:reconnect-interval-base 13",
+                "set net:reconnect-interval-multiplier 14",
+                "set xfer:verify 1",
+                "set xfer:verify-command sha256sum",
+                "jobs -v",
+            ],
+            self.fake.sendlines,
+        )
+
+    @staticmethod
+    def _config() -> Config:
+        config = Config()
+        config.lftp.num_max_parallel_downloads = 1
+        config.lftp.num_max_parallel_files_per_download = 2
+        config.lftp.num_max_connections_per_root_file = 3
+        config.lftp.num_max_connections_per_dir_file = 4
+        config.lftp.num_max_total_connections = 5
+        config.lftp.use_temp_file = True
+        config.lftp.net_limit_rate = "6"
+        config.lftp.net_socket_buffer = "7"
+        config.lftp.sftp_max_packets_in_flight = 8
+        config.lftp.sftp_size_read = 9
+        config.lftp.pget_min_chunk_size = "10"
+        config.lftp.mirror_parallel_directories = True
+        config.lftp.net_timeout = 11
+        config.lftp.net_max_retries = 12
+        config.lftp.net_reconnect_interval_base = 13
+        config.lftp.net_reconnect_interval_multiplier = 14
+        config.validate.xfer_verify = True
+        config.validate.algorithm = "sha256"
+        return config
+
+    @timeout_decorator.timeout(5)
+    def test_startup_survives_two_timeouts_in_a_row(self):
+        """An LftpError there stops the app (#943). Nothing reads the reply of a set, so
+        the next one doesn't have to wait for it."""
+        self.first_stall = 2  # in the constructor
+        lftp = Lftp(address="h", port=22, user="u", password=None)
+        fake = self.spawned[-1]
+        fake.stall = 2
+        configure_lftp(lftp, self._config())
+        self.assertEqual("6", lftp.rate_limit)
+        self.assertEqual([], lftp.status())
+        self.assertEqual(2, len(self.spawned))

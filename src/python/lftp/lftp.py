@@ -116,9 +116,9 @@ class Lftp:
         self.__timeout = 10  # in seconds
         self.__consecutive_status_errors = 0
         self.__consecutive_timeouts = 0
-        # Set by __run_command: its "" on a timeout reads the same as no output, and
-        # the reply is still to come
-        self.__last_command_timed_out = False
+        # A command timed out and its reply is still to come. status() checks it too:
+        # the "" that __run_command returns for a timeout reads the same as no output
+        self.__reply_owed = False
         self.__sync_count = 0
         self.__settings_cache: dict[str, str] = {}
 
@@ -159,7 +159,7 @@ class Lftp:
             self.__process = pexpect.spawn("/usr/bin/lftp", args, env=spawn_env)  # type: ignore[arg-type]
         self.__process.setwinsize(24, 10000)
         self.__process.expect(self.__expect_pattern)
-        self.__last_command_timed_out = False  # a new process owes no reply
+        self.__reply_owed = False
         self.__setup()
 
     def __restart_process(self):
@@ -176,7 +176,7 @@ class Lftp:
             self.__spawn_process()
             # Replay cached settings
             for setting, value in self.__settings_cache.items():
-                self.__run_command(f"set {setting} {value}")  # type: ignore[arg-type]
+                self.__run_command(f"set {setting} {value}", ignores_reply=True)  # type: ignore[arg-type]
         except Exception:
             # Callers go on after this: a live process without its settings would take
             # the next command, on FTPS without forced TLS. With none, that restarts again.
@@ -307,7 +307,7 @@ class Lftp:
             raise LftpError(error)
 
     def __handle_timeout(self):
-        self.__last_command_timed_out = True
+        self.__reply_owed = True
         self.__consecutive_timeouts += 1
         self.logger.warning(f"Lftp timeout on command (consecutive timeouts: {self.__consecutive_timeouts})")
         if self.__consecutive_timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
@@ -329,21 +329,26 @@ class Lftp:
             # Not the typed command, which the terminal prints too
             self.__process.expect(rf"(?<!echo ){marker}[\r\n]", timeout=self.__timeout)
             late = self.__process.before
+            assert isinstance(late, bytes)
+            out = late.decode("utf8", "replace").strip()
+            if self.__detect_errors_from_output(out):
+                self.logger.error(f"Lftp detected error: {redact_credentials(out)}")
+                self.__pending_error = redact_credentials(out)
             self.__process.expect(self.__expect_pattern, timeout=self.__timeout)
         except pexpect.exceptions.TIMEOUT:
             self.__handle_timeout()
             raise LftpError("lftp has not answered an earlier command yet") from None
+        self.__reply_owed = False
         self.__consecutive_timeouts = 0
-        assert isinstance(late, bytes)
-        out = late.decode("utf8", "replace").strip()
-        if self.__detect_errors_from_output(out):
-            self.logger.error(f"Lftp detected error: {redact_credentials(out)}")
-            self.__pending_error = redact_credentials(out)
 
     @with_check_process
-    def __run_command(self, command: str):  # type: ignore[arg-type]
+    def __run_command(self, command: str, ignores_reply: bool = False):  # type: ignore[arg-type]
+        """
+        :param ignores_reply: the command may be sent while lftp still owes an earlier
+                              reply, and may get that one. It stays owed for the next.
+        """
         assert self.__process is not None
-        if self.__last_command_timed_out:
+        if self.__reply_owed and not ignores_reply:
             self.__skip_late_reply()
         if self.__log_command_output:
             self.logger.debug("command: {}".format(command.encode("utf8", "surrogateescape")))
@@ -356,7 +361,6 @@ class Lftp:
             return ""
 
         # Success — reset consecutive timeout counter
-        self.__last_command_timed_out = False
         self.__consecutive_timeouts = 0
         before = self.__process.before
         assert isinstance(before, bytes)
@@ -383,7 +387,7 @@ class Lftp:
                 self.logger.warning("Lftp timeout while consuming error output")
                 self.__pending_error = redact_credentials(error_out)
                 # Same as the first-read timeout: empty output must not parse as "no jobs"
-                self.__last_command_timed_out = True
+                self.__reply_owed = True
                 return ""
             before = self.__process.before
             assert isinstance(before, bytes)
@@ -432,7 +436,7 @@ class Lftp:
         :return:
         """
         self.__settings_cache[setting] = value
-        self.__run_command(f"set {setting} {value}")  # type: ignore[arg-type]
+        self.__run_command(f"set {setting} {value}", ignores_reply=True)  # type: ignore[arg-type]
 
     def __get(self, setting: str) -> str:
         """
@@ -662,7 +666,7 @@ class Lftp:
         :return:
         """
         out = self.__run_command("jobs -v")  # type: ignore[arg-type]
-        if self.__last_command_timed_out:
+        if self.__reply_owed:
             # Empty output here isn't "no jobs"; it would read as every job finished
             return None
         try:
