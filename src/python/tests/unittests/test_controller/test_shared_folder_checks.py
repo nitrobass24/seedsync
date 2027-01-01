@@ -2,19 +2,24 @@
 checked (#966), through the real controller, pipeline, model and auto queue. Only the
 processes, lftp and the scan results are faked."""
 
+import json
 import os
 import tempfile
+from concurrent.futures import Future
 from datetime import datetime
 from typing import override
 from unittest.mock import MagicMock, patch
 
+from common import ArrInstance, IntegrationsConfig
 from controller import AutoQueue, AutoQueuePersist
+from controller.arr_notifier import ArrNotifier
 from controller.controller import Controller
 from controller.controller_persist import ControllerPersist
 from controller.extract import ExtractCompletedResult
+from controller.notifier import WebhookNotifier
 from controller.persist_keys import persist_key
 from controller.scan.scanner_process import ScannerResult
-from controller.validate import ValidateCompletedResult
+from controller.validate import ValidateCompletedResult, ValidateFailedResult
 from lftp import LftpJobStatus
 from model import ModelFile
 from system import SystemFile
@@ -22,6 +27,14 @@ from tests.unittests.test_controller.test_disabled_pair_records import A, Action
 
 S = ModelFile.State
 RUNNING = LftpJobStatus.State.RUNNING
+
+
+class _InlineExecutor:
+    def submit(self, function, *args):
+        function(*args)
+        future = Future()
+        future.set_result(None)
+        return future
 
 
 class TestSharedFolderChecks(ControllerHarness):
@@ -70,7 +83,7 @@ class TestSharedFolderChecks(ControllerHarness):
             self.cycle(passed=A)  # A can't queue the file while its own check runs
         self.assertEqual([], self.deleting_pairs())
 
-    def cycle(self, passed=None, extracted=None):
+    def cycle(self, passed=None, extracted=None, failed=None):
         now = datetime.now()
         local = [] if self.local is None else [SystemFile(self.name, self.local)]
         for pc in (self.a, self.b):
@@ -82,6 +95,16 @@ class TestSharedFolderChecks(ControllerHarness):
                 process.pop_latest_result.return_value = ScannerResult(now, files)
         self.validate.pop_completed.return_value = (
             [ValidateCompletedResult(now, self.name, False, pair_id=passed)] if passed else []
+        )
+        # B's check, with the files it found missing if it wasn't a wrong checksum
+        self.validate.pop_failed.return_value = (
+            []
+            if failed is None
+            else [
+                ValidateFailedResult(
+                    now, self.name, False, pair_id=B, is_checksum_mismatch=True, missing_files=list(failed)
+                )
+            ]
         )
         self.extract.pop_completed.return_value = (
             [ExtractCompletedResult(now, self.name, False, pair_id=extracted)] if extracted else []
@@ -96,9 +119,10 @@ class TestSharedFolderChecks(ControllerHarness):
         self.cycle()
         callback.on_success.assert_called_once_with()
 
-    def job(self, state=None):
+    def job(self, state=None, pair_id=A):
         kind = LftpJobStatus.Type.PGET
-        self.a.lftp.status.return_value = [LftpJobStatus(1, kind, state, self.name, "")] if state else []
+        lftp = (self.a if pair_id == A else self.b).lftp
+        lftp.status.return_value = [LftpJobStatus(1, kind, state, self.name, "")] if state else []
 
     def deleting_pairs(self):
         """The pair of each remote delete started"""
@@ -106,9 +130,9 @@ class TestSharedFolderChecks(ControllerHarness):
         return [pairs[call.kwargs["remote_path"]] for call in self.DeleteRemoteProcess.call_args_list]
 
     @staticmethod
-    def requests(worker_method):
-        """How many were sent to the worker for B"""
-        return sum(call.args[0].pair_id == B for call in worker_method.call_args_list)
+    def requests(worker_method, pair_id=B):
+        """How many were sent to the worker for the pair"""
+        return sum(call.args[0].pair_id == pair_id for call in worker_method.call_args_list)
 
     def state(self):
         return self.controller._Controller__registry.get_file(self.name, pair_id=B).state
@@ -200,21 +224,163 @@ class TestSharedFolderChecks(ControllerHarness):
         self.assertFalse(self.has_record("validated"))
         self.assertEqual([], self.deleting_pairs())
 
-    def check_staging_move(self, seen_running):
+    def check_unknown_status(self, *last_seen):
+        """A's lftp status fails from `last_seen` until the job is over"""
+        self.start("validated")
+        self.job(*last_seen)
+        if not last_seen:
+            self.a.lftp.status.return_value = None
+        self.send(Action.QUEUE)
+        self.a.lftp.status.return_value = None
+        for _ in range(3):
+            self.cycle()
+        self.assertEqual(0, self.requests(self.validate.validate), "checked the copy being replaced")
+        self.job()
+        self.assert_deleted_only_after_a_new_check()
+
+    def test_lftp_status_fails_from_the_moment_the_job_is_queued(self):
+        self.check_unknown_status()
+
+    def test_lftp_status_fails_after_the_job_was_only_seen_queued(self):
+        self.check_unknown_status(LftpJobStatus.State.QUEUED)
+
+    def start_check_then_replace(self):
+        """B's check is running when A starts to replace the file"""
+        self.start("validated")
+        self.send(Action.VALIDATE, B)
+        self.job(RUNNING)
+        self.send(Action.QUEUE)
+        self.validate.validate.reset_mock()
+
+    def test_failed_check_of_a_copy_that_was_being_replaced_is_done_again(self):
+        for missing in ((), ("file",)):
+            with self.subTest(missing=missing):
+                self.doCleanups()
+                self.setUp()
+                self.start_check_then_replace()
+                self.cycle(failed=missing)
+                self.assertFalse(self.has_record("corrupt"))
+                self.job()
+                self.assert_deleted_only_after_a_new_check()
+
+    def test_failed_check_counts_when_nothing_would_check_again(self):
+        """Downloaded, B's remote copy would be deleted"""
+        for missing in ((), ("file",)):
+            with self.subTest(missing=missing):
+                self.doCleanups()
+                self.setUp()
+                self.context.config.validate.auto_validate = False
+                self.start_check_then_replace()
+                self.cycle(failed=missing)
+                self.assertTrue(self.has_record("corrupt"))
+                self.job()
+                self.local = 10
+                for _ in range(3):
+                    self.cycle()
+                self.assertEqual(S.CORRUPT, self.state())
+                self.assertNotIn(B, self.deleting_pairs())
+
+    def listen_for_notifications(self):
+        """Add both notifiers, as Seedsync does. Returns what they have sent for B"""
+        notifications = self.context.config.notifications
+        notifications.webhook_url = "http://hook"
+        notifications.notify_on_download_complete = True
+        integrations = IntegrationsConfig()
+        integrations.add_instance(ArrInstance("arr", "arr", ArrInstance.KIND_SONARR, "http://arr", "key", True))
+        pair = self.pairs.get_pair(B)
+        pair.arr_target_ids = ["arr"]
+        self.pairs.update_pair(pair)
+        logger = self.context.logger
+        is_replaced = self.controller.is_replaced_by_other_pair
+        for notifier in (
+            WebhookNotifier(self.context.config, logger, is_replaced),
+            ArrNotifier(integrations, self.pairs, logger, is_replaced),
+        ):
+            notifier._executor = _InlineExecutor()
+            self.controller.add_model_listener(notifier)
+        patcher = patch("urllib.request.urlopen")
+        urlopen = patcher.start()
+        self.addCleanup(patcher.stop)
+
+        def sent():
+            bodies = [json.loads(call.args[0].data) for call in urlopen.call_args_list]
+            return [body.get("event_type") or body["name"] for body in bodies if body.get("pair_id") != A]
+
+        return sent
+
+    def test_the_other_pair_is_not_notified_of_a_download_it_did_not_make(self):
+        for record in ("validated", "extracted"):
+            with self.subTest(record=record):
+                self.doCleanups()
+                self.setUp()
+                self.start(record)
+                sent = self.listen_for_notifications()
+                self.job(RUNNING)
+                self.send(Action.QUEUE)
+                self.local = 5  # B's row turns Default, and Downloaded again at the end
+                self.cycle()
+                self.assertEqual(S.DEFAULT, self.state())
+                self.job()
+                self.assert_deleted_only_after_a_new_check()
+                self.assertEqual([], sent())
+
+                self.job(RUNNING, B)
+                self.send(Action.QUEUE, B)
+                self.job()
+                self.job(pair_id=B)
+                self.cycle()
+                self.assertEqual(S.DOWNLOADED, self.state())
+                self.assertEqual(["download_complete", "DownloadedEpisodesScan"], sent())
+
+    def test_a_pairs_own_download_is_notified_when_another_pair_queues_the_name_right_after(self):
+        """Auto queue sends both when both servers get a new version"""
+        self.start("extracted")
+        sent = self.listen_for_notifications()
+        self.controller.queue_command(Controller.Command(Action.QUEUE, self.name, pair_id=B))
+        self.job(RUNNING)
+        self.job(RUNNING, B)
+        self.send(Action.QUEUE)
+        self.job()
+        self.job(pair_id=B)
+        self.local = 10
+        self.cycle()
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual(["download_complete", "DownloadedEpisodesScan"], sent())
+
+    def start_with_staging(self, *records):
         staging = tempfile.TemporaryDirectory()
         self.addCleanup(staging.cleanup)
         config = self.context.config.controller
         config.use_staging, config.staging_path = True, staging.name
-        self.start("validated")
-        self.job(RUNNING)
-        self.send(Action.QUEUE)
-        self.assertFalse(self.has_record("validated"))
-        with open(os.path.join(staging.name, A, self.name), "w") as f:
+        self.start(*records)
+
+    def finish_staged_job(self):
+        """A's job ends, its copy complete in staging"""
+        with open(os.path.join(self.context.config.controller.staging_path, A, self.name), "w") as f:
             f.write("x" * 10)
         self.staged = 10
         self.job()
         self.cycle()
         self.cycle()
+
+    def test_staged_job_of_one_pair_does_not_hold_the_others_finished_download(self):
+        """It writes to its own staging dir, not to the shared folder"""
+        self.local = None
+        self.start_with_staging()
+        self.job(RUNNING)
+        self.send(Action.QUEUE)
+        self.job(LftpJobStatus.State.QUEUED, B)
+        self.finish_staged_job()
+        self.assertEqual(1, self.requests(self.validate.validate, A))
+        self.cycle(passed=A)
+        self.MoveProcess.return_value.start.assert_called_once_with()
+
+    def check_staging_move(self, seen_running):
+        self.start_with_staging("validated")
+        self.job(RUNNING)
+        self.send(Action.QUEUE)
+        self.assertFalse(self.has_record("validated"))
+        self.finish_staged_job()
 
         # The old copy is still in the shared folder, and passes for B
         self.send(Action.VALIDATE, B)

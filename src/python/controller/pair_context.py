@@ -70,14 +70,18 @@ class PairContext:
     refused_moves: dict[str, tuple[datetime, datetime]] = field(default_factory=dict[str, tuple[datetime, datetime]])
     # Each Delete Local of something with a remote copy, until the model shows its
     # effect: when it ended (datetime.max while it runs), and whether it touched
-    # staging, which only the active scan covers. Also each name another pair with the same
-    # local_path is downloading there, with when that was last seen running
+    # staging, which only the active scan covers. Also each name in
+    # replaced_since_scan, with when its job or move was last seen running
     deleted_since_scan: dict[str, tuple[datetime, bool]] = field(default_factory=dict[str, tuple[datetime, bool]])
+    # Of those, the ones another pair with the same local_path downloads or moves there
+    replaced_since_scan: set[str] = field(default_factory=set[str])
     # When the scans in the model began
     local_scan_began: datetime = datetime.min
     active_scan_began: datetime = datetime.min
     # Every job in this cycle's lftp status; None when the status call failed
     lftp_job_names: set[str] | None = None
+    # The same from the last status call that worked
+    last_known_job_names: set[str] = field(default_factory=set[str])
     # Nested names queued while staging is on whose download still sits in
     # staging (finished or not). A top-level move leaves the incomplete ones
     # behind (see CommandPipeline.spawn_move_process).

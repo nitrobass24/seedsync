@@ -3,6 +3,7 @@ import logging
 import os
 import threading
 import urllib.request
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 
 from common import ArrInstance, IntegrationsConfig, PathPair, PathPairsConfig
@@ -28,7 +29,9 @@ class ArrNotifier(IModelListener):
         integrations_config: IntegrationsConfig,
         path_pairs_config: PathPairsConfig,
         logger: logging.Logger,
+        is_replaced_by_other_pair: Callable[[ModelFile], bool] = lambda _: False,
     ):
+        self._is_replaced_by_other_pair = is_replaced_by_other_pair
         self._integrations_config = integrations_config
         self._path_pairs_config = path_pairs_config
         self._logger = logger.getChild("ArrNotifier")
@@ -51,7 +54,7 @@ class ArrNotifier(IModelListener):
         # so the scan sent on Downloaded finds nothing at the final path.
         if new_file.state not in (ModelFile.State.DOWNLOADED, ModelFile.State.VALIDATED):
             return
-        if self._is_repeated_check_error(old_file, new_file):
+        if self._is_repeated_check_error(old_file, new_file) or self._is_replaced_by_other_pair(new_file):
             return
         if not new_file.pair_id:
             return  # orphan file, no pair → no instance routing possible

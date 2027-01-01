@@ -183,6 +183,8 @@ class CommandPipeline:
         # call since. The model can't show the new job before that, so commands
         # can't see it there.
         self._unconfirmed_queues: list[tuple[PairContext, str]] = []
+        # See is_replaced_by_other_pair
+        self._replaced_keys: set[str] = set()
 
     def queue(self, command: Command) -> None:
         """Put a command on the queue for processing."""
@@ -342,8 +344,13 @@ class CommandPipeline:
             if not (name + "/").startswith(queued) and not queued.startswith(name + "/")
         }
         self._unconfirmed_queues.append((pc, file.full_path))
+        self._replaced_keys.discard(root_key)
         self.forget_checks_in_shared_folder([command.filename], pc)
         return True
+
+    def unconfirmed_job_names(self, pc: PairContext) -> set[str]:
+        """What was queued in `pc` that lftp has not answered a status call since."""
+        return {path for pair, path in self._unconfirmed_queues if pair is pc}
 
     @property
     def auto_validate_enabled(self) -> bool:
@@ -685,7 +692,9 @@ class CommandPipeline:
     def forget_checks_in_shared_folder(self, names: Iterable[str], pc: PairContext) -> None:
         """Drop the Validated and Extracted records other pairs with the same local_path hold
         for `names`, which a download or staging move of `pc` is replacing (#966). As after a
-        Delete Local, those pairs trust no check until they have scanned what is there now.
+        Delete Local, those pairs trust no check until a scan begun after this call. Repeated
+        while the job or move is seen running, so that scan can begin just before it ends; what
+        then follows starts after it ended.
 
         Disabled pairs have no context: Controller drops their records at startup."""
         names = list(names)
@@ -696,17 +705,30 @@ class CommandPipeline:
         for pair in self._pair_contexts:
             if pair is pc or os.path.realpath(pair.local_path) != folder:
                 continue
+            own_downloads = {
+                job.split("/", 1)[0] for job in pair.last_known_job_names | self.unconfirmed_job_names(pair)
+            }
             for name in names:
+                root = name.split("/", 1)[0]
                 ended, touched_staging = pair.deleted_since_scan.get(name, (datetime.min, False))
                 pair.deleted_since_scan[name] = (max(ended, datetime.now()), touched_staging)
-                key = persist_key(pair.pair_id, name.split("/", 1)[0])
+                pair.replaced_since_scan.add(name)
+                key = persist_key(pair.pair_id, root)
                 if key in self._persist.validated_file_names:
                     self.validation_retries.unsettled(key)
                 for records in (self._persist.validated_file_names, self._persist.extracted_file_names):
-                    changed = changed or key in records
-                    records.discard(key)
+                    if key in records:
+                        changed = True
+                        records.discard(key)
+                        if root not in own_downloads:
+                            self._replaced_keys.add(key)
         if changed:
             self.sync_persist_callback()
+
+    def is_replaced_by_other_pair(self, file: ModelFile) -> bool:
+        """True if another pair downloaded over the checked copy of root `file`, until its own
+        pair queues it: what its row shows meanwhile isn't a download of its own."""
+        return persist_key(file.pair_id, file.name) in self._replaced_keys
 
     def _handle_delete_remote(
         self,
