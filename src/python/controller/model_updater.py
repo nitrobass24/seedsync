@@ -156,6 +156,7 @@ class ModelUpdater:
 
         self._prune_stale_persist()
         self._process_extraction_failures(latest_failed_extractions)
+        self._pipeline.release_lost_extractions()
         self._pipeline.release_lost_validations()
         self._retry_failed_moves()
         self._resume_deferred_post_downloads()

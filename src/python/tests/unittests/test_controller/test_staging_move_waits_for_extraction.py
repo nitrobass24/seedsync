@@ -14,6 +14,7 @@ from controller.commands import Command
 from controller.controller_persist import ControllerPersist
 from controller.extract import ExtractCompletedResult, ExtractFailedResult, ExtractStatus, ExtractStatusResult
 from controller.persist_keys import persist_key
+from controller.validate import ValidateFailedResult
 from model import ModelFile
 from tests.unittests.test_controller import test_nested_downloads_in_staging as staging_tests
 
@@ -94,6 +95,11 @@ class TestStagingMoveWaitsForExtraction(_StagingHarness):
         else:
             self.write(MOVIE, FULL)
             self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Top", True, PAIR)]
+
+    def mismatch(self):
+        self.validate.requests = []
+        result = ValidateFailedResult(datetime.now(), "Top", True, PAIR, "mismatch", is_checksum_mismatch=True)
+        self.validate.failed.append(result)
 
     def sizes(self, root):
         return {name: os.path.getsize(os.path.join(root, name)) for name in self.files(root)}
@@ -178,11 +184,14 @@ class TestStagingMoveWaitsForExtraction(_StagingHarness):
                 automatic.on_success.assert_called_once_with()
                 self.extract.extract.assert_called_once()
 
-    def test_extract_again_before_the_result_is_not_sent(self):
-        """The result of the first would end the wait while the second runs"""
+    def test_extract_again_before_the_result_is_refused(self):
+        """As once the row reads Extracting. The first result would end the wait while the second runs"""
         self.download()
         self.extraction_runs(shown=False)
-        self.send(Action.EXTRACT).on_success.assert_called_once_with()
+        self.assertEqual(S.DOWNLOADED, self.state())
+        again = self.send(Action.EXTRACT)
+        again.on_failure.assert_called_once_with("File 'Top' in state State.EXTRACTING cannot be extracted")
+        again.on_success.assert_not_called()
         self.extract.extract.assert_called_once()
 
     def test_nested_move_waits_for_the_extraction_of_its_root(self):
@@ -197,9 +206,8 @@ class TestStagingMoveWaitsForExtraction(_StagingHarness):
                 self.remote.append(nested)
                 self.start()
                 self.cycle()
-                if not failed_before:
-                    self.send(Action.EXTRACT).on_success.assert_called_once_with()
                 self.queue(nested)
+                before = self.scan_staging()
                 self.write(nested)
                 self.jobs = []
                 if failed_before:
@@ -207,7 +215,9 @@ class TestStagingMoveWaitsForExtraction(_StagingHarness):
                         self.cycle(2)
                     self.pipeline.cleanup()
                     self.assertEqual({persist_key(PAIR, nested)}, self.persist.move_failed_file_names)
-                    self.send(Action.EXTRACT).on_success.assert_called_once_with()
+                else:
+                    self.cycle(staging_scan=before)  # the job ended; no scan shows its file yet
+                self.send(Action.EXTRACT).on_success.assert_called_once_with()
                 self.cycle(3)
                 self.assertEqual({nested}, self.files(self.staging))
                 self.assertNotIn(nested, self.pc.held_moves)  # it stays in its own record
@@ -238,12 +248,16 @@ class TestStagingMoveWaitsForExtraction(_StagingHarness):
 
     def test_restart_during_the_extraction_extracts_again_before_the_move(self):
         """The restart kills the extraction, which leaves part of the movie in staging"""
-        for passed in (False, True):
-            with self.subTest(passed=passed):
+        for check in ("running", "passed", "mismatch"):
+            with self.subTest(check=check):
                 self.setUp()
                 self.download()
                 self.extraction_runs()
-                if passed:
+                if check == "mismatch":
+                    self.mismatch()
+                    self.cycle()
+                    self.assertEqual({"Top"}, self.pc.held_moves)
+                elif check == "passed":
                     self.validate.finish()
                     self.cycle()
                 self.start()
@@ -279,6 +293,71 @@ class TestStagingMoveWaitsForExtraction(_StagingHarness):
                 self.validate.finish()
                 self.cycle(2)
                 self.assertIn(ARCHIVE, self.files(self.local))
+
+    def test_restart_keeps_a_corrupt_record_that_no_automatic_check_would_replace(self):
+        """Without it the root could read Extracted, and its remote copy be deleted"""
+        self.download()
+        self.extraction_runs()
+        self.context.config.validate.auto_validate = False
+        self.mismatch()
+        self.cycle()
+        self.start()
+        self.cycle(2)
+        self.assertEqual(S.CORRUPT, self.state())
+
+    def test_corrupt_record_is_saved_once_the_root_has_moved(self):
+        self.download()
+        self.extraction_runs()
+        self.mismatch()
+        self.cycle()
+        self.extraction_ends()
+        self.cycle(2)
+        self.assert_moved_whole()
+        self.start()
+        self.cycle(2)
+        self.assertEqual(S.CORRUPT, self.state())
+
+    def test_queue_during_the_extraction(self):
+        """Refused by hand, for the root and for something in it. An automatic one waits for the
+        extraction and the move after it, which would otherwise take files lftp is writing"""
+        for name in ("Top", ARCHIVE):
+            with self.subTest(name=name):
+                self.setUp()
+                self.download()
+                self.extraction_runs(shown=False)
+                self.validate.finish()
+                self.cycle()
+                self.pc.lftp.queue.reset_mock()
+                error = "An extraction is in progress for 'Top'"
+                self.send(Action.QUEUE, name).on_failure.assert_called_once_with(error)
+                automatic = self.send(Action.QUEUE, name, auto=True)
+                self.cycle(2)
+                automatic.on_failure.assert_not_called()
+                self.pc.lftp.queue.assert_not_called()
+                self.extraction_ends()
+                self.cycle(3)
+                self.assert_moved_whole()
+                self.pc.lftp.queue.assert_called_once()
+
+    def test_result_of_a_dead_worker_does_not_end_the_wait_for_a_new_extraction(self):
+        """It was delivered just before the worker died, and is applied after the new worker
+        could have been asked. Another root's request in that cycle is not lost with the old one"""
+        self.write("Other/b.rar", root=self.local)
+        self.remote.append("Other/b.rar")
+        self.persist.validated_file_names.add(persist_key(PAIR, "Other"))
+        self.start()
+        self.download()
+        self.extraction_runs(shown=False)
+        self.extract.recreate_if_dead.side_effect = [True] + [False] * 9
+        self.extraction_ends(failed=True)
+        again, other = (Command(Action.EXTRACT, name, PAIR) for name in ("Top", "Other"))
+        self.pipeline.queue(again)
+        self.pipeline.queue(other)
+        self.cycle()
+        requested = [call.args[0].model_file.name for call in self.extract.extract.call_args_list]
+        self.assertEqual(["Top", "Other"], requested)
+        self.assertEqual({persist_key(PAIR, "Other")}, self.pipeline.pending_extraction_keys)
+        self.send(Action.EXTRACT).on_success.assert_called_once_with()
 
 
 # The harness itself has no tests to run
