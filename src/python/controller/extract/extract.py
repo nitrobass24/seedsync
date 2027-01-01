@@ -162,14 +162,20 @@ class Extract:
                     return
 
             # Not a tar inside — move everything to the output directory
-            for item in extracted:
-                src = os.path.join(tmp_dir, item)
-                dst = os.path.join(out_dir_path, item)
-                # The archive chooses the name, so a folder (or a link to one) there is not ours to replace
-                if os.path.isdir(dst):
-                    raise ExtractError(f"Cannot extract {archive_path}: a folder is in the way: {dst}")
-                try:
-                    # In one step: if it fails, a file that was already there is still there
-                    os.replace(src, dst)
-                except OSError as e:
-                    raise ExtractError(f"Cannot extract {archive_path} to {dst}: {e.strerror}") from e
+            # File by file: the name stored in the archive can have a folder in it
+            real_out_dir = os.path.realpath(out_dir_path)
+            for folder, _, names in os.walk(tmp_dir):
+                dst_dir = os.path.normpath(os.path.join(real_out_dir, os.path.relpath(folder, tmp_dir)))
+                if os.path.realpath(dst_dir) != dst_dir:
+                    raise ExtractError(f"Cannot extract {archive_path}: a link is in the way: {dst_dir}")
+                for name in names:
+                    dst = os.path.join(dst_dir, name)
+                    # The archive chooses the name, so a folder (or a link to one) there is not ours to replace
+                    if os.path.isdir(dst):
+                        raise ExtractError(f"Cannot extract {archive_path}: a folder is in the way: {dst}")
+                    try:
+                        os.makedirs(dst_dir, exist_ok=True)
+                        # In one step: if it fails, a file that was already there is still there
+                        os.replace(os.path.join(folder, name), dst)
+                    except OSError as e:
+                        raise ExtractError(f"Cannot extract {archive_path} to {dst}: {e.strerror}") from e

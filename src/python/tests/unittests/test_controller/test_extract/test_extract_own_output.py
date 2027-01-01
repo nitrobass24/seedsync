@@ -266,3 +266,19 @@ class TestExtractOwnOutput(unittest.TestCase):
                     [found.get("out/Top/" + name) for name in ("before.mkv", "movie.mkv", "Subs/en.srt")],
                 )
                 shutil.rmtree(self.out)
+
+    def test_extracting_again_with_a_folder_in_the_stored_name(self):
+        self.write("out/sub/deep/x", b"old")
+        self.write("out/sub/deep/keep")
+        Extract.extract_archive(self.write("archives/a.gz", gzip_bytes(b"sub/deep/x")), self.out)
+        self.assertEqual({"out/sub/deep/x": DATA, "out/sub/deep/keep": b"mine"}, self.tree())
+
+    def test_stored_name_is_not_written_through_a_link(self):
+        self.write("elsewhere/x")
+        self.write("out/sub/keep")
+        for link, stored_name in {"out/tv": b"tv/x", "out/sub/tv": b"sub/tv/x"}.items():
+            os.symlink(os.path.join(self.root, "elsewhere"), os.path.join(self.root, link))
+            before = self.tree()
+            with self.subTest(stored_name), self.assertRaisesRegex(ExtractError, "link is in the way"):
+                Extract.extract_archive(self.write("archives/a.gz", gzip_bytes(stored_name)), self.out)
+            self.assertEqual(before, self.tree())
