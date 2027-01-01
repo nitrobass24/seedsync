@@ -187,6 +187,7 @@ class CommandPipeline:
         # Roots with an extraction requested and its result not applied yet: the worker's
         # status can trail both
         self.pending_extraction_keys: set[str] = set()
+        persist.pending_extraction_keys = self.pending_extraction_keys
         # Of those, the ones a dead extract worker took with it
         self._lost_extraction_keys: set[str] = set()
 
@@ -604,6 +605,7 @@ class CommandPipeline:
         req = self._build_extract_request(file, pc)
         self._extract_process.extract(req)
         self.pending_extraction_keys.add(pkey)
+        self._persist.extracting_file_names.discard(pkey)
         return True
 
     def _handle_delete_local(
@@ -1242,6 +1244,18 @@ class CommandPipeline:
         self.pending_validation_keys.add(key)
         self._lost_validation_keys.discard(key)
 
+    def repeat_interrupted_extractions(self) -> None:
+        """Extract again each root whose second extraction a restart cut short. Requested in
+        the cycle its row shows, so before a check of it can end and start its move (#949)."""
+        for file in self._registry.get_all_files() if self._persist.extracting_file_names else ():
+            command = Command(Command.Action.EXTRACT, file.name, file.pair_id, auto=True)
+            if (
+                persist_key(file.pair_id, file.name) in self._persist.extracting_file_names
+                and file.state == ModelFile.State.EXTRACT_FAILED
+                and not _is_repeat(command, self._deferred)
+            ):
+                self.queue(command)
+
     def release_lost_extractions(self) -> None:
         """Stop waiting for results that died with the extract worker. Called once those it
         did deliver are applied: one can be a failure (#949), and until then a new Extract is
@@ -1328,8 +1342,9 @@ class CommandPipeline:
         if persist_key(pair_id, file_name.split("/", 1)[0]) in self.pending_extraction_keys:
             self._logger.info(f"Holding move for {file_name}: an extraction is running on it")
             # A restart would cut the extraction short. Saved as Validated, the root would then
-            # move with what was written so far. As Downloaded, auto-extract extracts it again
-            # first. An extraction that auto-extract would not request is not repeated (#997).
+            # move with what was written so far. Without the pass it is extracted again first: by
+            # auto-extract as Downloaded, or by repeat_interrupted_extractions if an earlier
+            # extraction failed. Any other that auto-extract would not request isn't (#997).
             # Corrupt is saved: forgotten, it could let the good remote copy be deleted. So that
             # root does move after a restart, maybe with a partial extracted file (#997)
             self._persist.validated_until_restart.add(move_key)

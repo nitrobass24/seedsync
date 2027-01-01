@@ -59,7 +59,11 @@ class WebhookNotifier(IModelListener):
         already reported in. Each retry does that."""
         key = (new_file.pair_id, new_file.full_path)
         if new_file.state == ModelFile.State.VALIDATING:
-            if old_file.state in (ModelFile.State.EXTRACTING, ModelFile.State.DOWNLOADED):
+            if old_file.state in (
+                ModelFile.State.EXTRACTING,
+                ModelFile.State.DOWNLOADED,
+                ModelFile.State.EXTRACT_FAILED,
+            ):
                 self._extraction_unreported.add(key)
             return False
         if old_file.state != ModelFile.State.VALIDATING:

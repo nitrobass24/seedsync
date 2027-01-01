@@ -32,6 +32,9 @@ class ControllerPersist(Persist):
         # Nested downloads still in staging (PairContext.staged_nested), so a
         # restart can find them again
         ("staged_nested", False),
+        # Roots whose extraction failed and that were being extracted again when this was
+        # saved. They don't read Downloaded after a restart, so auto-extract skips them (#949)
+        ("extracting", False),
     )
 
     def __init__(self):
@@ -42,6 +45,10 @@ class ControllerPersist(Persist):
         self.corrupt_file_names: set[str] = set()
         self.move_failed_file_names: set[str] = set()
         self.staged_nested_file_names: set[str] = set()
+        # From the file, until CommandPipeline.repeat_interrupted_extractions has them running
+        self.extracting_file_names: set[str] = set()
+        # The ones running now: CommandPipeline.pending_extraction_keys
+        self.pending_extraction_keys: set[str] = set()
         # Not saved as validated: their local copy is being deleted, or was and no scan
         # shows yet what is left. After a restart nothing would drop the old result.
         # Or their move waits for an extraction (see CommandPipeline.spawn_move_process).
@@ -86,4 +93,6 @@ class ControllerPersist(Persist):
     def to_str(self) -> str:
         dct = {key: list(values) for key, values in self.all_sets().items()}
         dct["validated"] = list(self.validated_file_names - self.validated_until_restart)
+        extracting = self.extracting_file_names | self.pending_extraction_keys
+        dct["extracting"] = list(extracting & self.extract_failed_file_names)
         return json.dumps(dct, indent=Constants.JSON_PRETTY_PRINT_INDENT)

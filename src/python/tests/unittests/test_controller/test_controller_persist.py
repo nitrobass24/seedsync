@@ -55,6 +55,17 @@ class TestControllerPersist(unittest.TestCase):
         self.assertEqual(persist.downloaded_file_names, persist_actual.downloaded_file_names)
         self.assertEqual(persist.extracted_file_names, persist_actual.extracted_file_names)
 
+    def test_running_extractions_are_saved_only_for_roots_that_failed_before(self):
+        """Under an optional key, as files saved by an earlier version don't have it"""
+        persist = ControllerPersist.from_str('{"downloaded": [], "extracted": [], "extract_failed": ["a", "b", "c"]}')
+        self.assertEqual(set(), persist.extracting_file_names)
+        persist.pending_extraction_keys.update({"a", "first time"})
+        persist.extracting_file_names.add("b")  # from the file, and not requested yet
+        self.assertEqual({"a", "b"}, set(json.loads(persist.to_str())["extracting"]))
+        restarted = ControllerPersist.from_str(persist.to_str())
+        self.assertEqual({"a", "b"}, restarted.extracting_file_names)
+        self.assertEqual(set(), restarted.pending_extraction_keys)
+
     def test_persist_read_error(self):
         # bad pattern
         content = """

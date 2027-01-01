@@ -243,6 +243,11 @@ class TestFailedExtractionWithValidation(_StagingHarness):
         self.command(Action.DELETE_REMOTE, "Top")
         self.delete_remote.return_value.start.assert_called_once_with()
 
+    def test_manual_remote_delete_is_allowed_during_an_extraction(self):
+        self._download()
+        self.command(Action.DELETE_REMOTE, "Top")
+        self.delete_remote.return_value.start.assert_called_once_with()
+
     def test_remote_delete_is_not_held_by_an_extraction_lost_with_its_worker(self):
         self._download()
         self.validate.finish()
@@ -291,7 +296,7 @@ class TestFailedExtractionWithValidation(_StagingHarness):
         self.delete_remote.assert_not_called()
 
     def test_restart_while_the_move_waits_for_a_second_extraction_still_moves_the_root(self):
-        """The pass isn't saved as the move waits, so the root is checked again"""
+        """The pass isn't saved as the move waits, so the root is extracted and checked again"""
         self._download(staging=True)
         self._end_extraction()
         self.cycle(2)
@@ -303,6 +308,9 @@ class TestFailedExtractionWithValidation(_StagingHarness):
         self.start()
         self.cycle(3)
         self.validate.finish()
+        self.cycle(3)
+        self.assertEqual({"Top"}, self.pc.held_moves)
+        self._end_extraction()
         self.cycle(3)
         self.assertEqual(S.EXTRACT_FAILED, self.state())
         self.assert_all_moved()
@@ -358,27 +366,84 @@ class TestFailedExtractionWithValidation(_StagingHarness):
         self.delete_remote.assert_not_called()
 
     def test_restart_before_the_check_passed_checks_and_moves_the_root(self):
-        """Also when the restart interrupts a second extraction"""
-        for extracting_again in (True, False):
-            with self.subTest(extracting_again=extracting_again):
+        self._download(staging=True)
+        self._end_extraction()
+        self.cycle(2)
+        self._restart_from_file()
+        self.cycle(3)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.assertEqual(["Top"], [request.name for request in self.validate.requests])
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.assert_all_moved()
+        self.assertEqual([True], self.scans)
+        self.assertEqual(0, self._count("extraction_failed"))
+        self.extract.extract.assert_not_called()
+        self.delete_remote.assert_not_called()
+
+    def _restart_from_file(self):
+        self.persist = ControllerPersist.from_str(self.persist.to_str())
+        self.start()
+
+    def test_restart_during_a_second_extraction_repeats_it_before_the_move(self):
+        """It leaves a part of what it was writing"""
+        for auto_validate, failed in itertools.product((True, False), (True, False)):
+            with self.subTest(auto_validate=auto_validate, failed=failed):
                 self.setUp()
                 self._download(staging=True)
                 self._end_extraction()
                 self.cycle(2)
-                if extracting_again:
-                    self.command(Action.EXTRACT, "Top")
-                self.persist = ControllerPersist.from_str(self.persist.to_str())
-                self.start()
-                self.cycle(3)
-                self.assertEqual(S.EXTRACT_FAILED, self.state())
-                self.assertEqual(["Top"], [request.name for request in self.validate.requests])
+                self.command(Action.EXTRACT, "Top")
+                self._show_extracting()
+                self.cycle()
+                self.write("Top/movie.mkv", 1)
+                self.context.config.validate.auto_validate = auto_validate
+                for _ in range(2):  # the repeated one can be interrupted too
+                    self._restart_from_file()
+                    self.cycle(3)
+                    self.extract.extract.assert_called_once()
                 self.validate.finish()
                 self.cycle(3)
-                self.assertEqual(S.EXTRACT_FAILED, self.state())
-                self.assert_all_moved()
-                self.assertEqual([True], self.scans)
-                self.assertEqual(0, self._count("extraction_failed"))
+                self.assertEqual(set(), self.files(self.local))
+                self.assertEqual([], self.scans)
+                self.assertEqual([], self.events)
                 self.delete_remote.assert_not_called()
+
+                self._end_extraction(failed)
+                self.cycle(3)
+                self.extract.extract.assert_called_once()
+                self.assertEqual(int(failed), self._count("extraction_failed"))
+                if failed:
+                    self.assertEqual(S.EXTRACT_FAILED, self.state())
+                    self.delete_remote.assert_not_called()
+                else:
+                    self.assertEqual(S.VALIDATED if auto_validate else S.EXTRACTED, self.state())
+                    self.assertEqual({"Top/a.rar", "Top/movie.mkv"}, self.files(self.local))
+                self._restart_from_file()
+                self.cycle(3)
+                self.extract.extract.assert_not_called()  # it has ended
+
+    def test_repeated_extraction_waits_for_the_staging_scan_and_a_running_move(self):
+        """It is requested once, and no attempt fails meanwhile"""
+        self._download(staging=True)
+        self._end_extraction()
+        self.cycle(2)
+        self.command(Action.EXTRACT, "Top")
+        self._restart_from_file()
+        move = MagicMock(pair_id=PAIR, file_name="Top/Sub")
+        move.is_alive.return_value = True
+        move.pop_failed.return_value = []
+        self.pipeline.active_move_processes.append(move)
+        with self.assertNoLogs(self.context.logger, "WARNING"):
+            with patch.object(self, "scan_staging", return_value=None):
+                self.cycle(2)
+            self.assertEqual(S.DEFAULT, self.state())
+            self.cycle(3)
+            self.extract.extract.assert_not_called()
+            move.is_alive.return_value = False
+            self.cycle(3)
+        self.extract.extract.assert_called_once()
 
     def test_failed_extraction_in_staging_stays_visible_and_can_be_repeated(self):
         """#995"""
@@ -401,6 +466,9 @@ class TestFailedExtractionWithValidation(_StagingHarness):
         self.cycle(3)
         self.assertEqual(S.EXTRACTED, self.state())
         self.assert_all_moved()
+        self.context.config.validate.auto_validate = True
+        self.cycle(3)
+        self.assertEqual([], self.validate.requests)  # extracted before it was turned on
 
     def _extract_an_old_failure(self):
         """Extract by hand, with success, a root whose failure an earlier session recorded."""

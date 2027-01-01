@@ -128,6 +128,8 @@ Use hard links with a dedicated completion directory and enable "Delete from rem
 
 With the [staging directory](./configuration.md#staging-directory) on, SeedSync does not move a download out of staging when that would replace a file in the final folder with a smaller or unfinished one. Look in the log for `Not moving '<name>' out of staging`; it names the file. Queue the item again to finish the download, or remove the unwanted copy from the staging folder.
 
+An item that shows **Extract Failed** also stays there until an extraction succeeds or a check passes. Use **Extract** to try again, or **Validate** to move it as it is.
+
 ## Where are settings stored?
 
 Inside the container at `/config/settings.cfg`.

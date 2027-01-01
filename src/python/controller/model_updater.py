@@ -49,7 +49,7 @@ _SETTLED_STATES = frozenset(
         ModelFile.State.CORRUPT,
     }
 )
-# Of those, the ones that are always moved out of staging (see _is_moved_when_settled)
+# Of those, the ones that are moved out of staging. Extract Failed too, once a check passed
 _MOVED_SETTLED_STATES = _SETTLED_STATES - {ModelFile.State.DELETED, ModelFile.State.EXTRACT_FAILED}
 # The builder gives these only to a root it has complete, or already recorded as downloaded
 _COMPLETE_STATES = _SETTLED_STATES - {ModelFile.State.DELETED} | {
@@ -167,6 +167,7 @@ class ModelUpdater:
         self._resume_deferred_post_downloads()
         self._resume_held_moves()
         self._report_available_roots()
+        self._pipeline.repeat_interrupted_extractions()
         # Last: roots held above are known, and rows are this cycle's
         self._auto_validator.request_due()
         self._update_controller_status()
@@ -188,7 +189,7 @@ class ModelUpdater:
             if pkey in self._persist.extract_failed_file_names:
                 self._persist.extract_failed_file_names.discard(pkey)
                 # A failure from an earlier session may never have been checked
-                if self._pipeline.auto_validate_enabled and pkey not in self._persist.validated_file_names:
+                if self._pipeline.auto_validate_enabled:
                     self._pipeline.validation_retries.unsettled(pkey)
             if self._context.config.controller.use_staging and self._context.config.controller.staging_path:
                 if pkey not in self._pipeline.pending_validation_keys:
@@ -355,17 +356,12 @@ class ModelUpdater:
                 # Otherwise its state moved on; a later Downloaded diff starts it afresh
                 if file.state in self._finished_states():
                     self._start_post_download(file, pc)
-                elif self._is_moved_when_settled(file):
-                    # Its move was refused until a scan had the staging copy complete
+                elif file.state in _MOVED_SETTLED_STATES or (
+                    file.state == ModelFile.State.EXTRACT_FAILED and pkey in self._persist.validated_file_names
+                ):
+                    # Its move was refused until a scan had the staging copy complete, or a
+                    # restart cut it short
                     self._pipeline.spawn_move_process(name, pc)
-
-    def _is_moved_when_settled(self, file: ModelFile) -> bool:
-        """True if a root is moved in the state it ended in. One whose extraction failed
-        is moved once a check passed."""
-        return file.state in _MOVED_SETTLED_STATES or (
-            file.state == ModelFile.State.EXTRACT_FAILED
-            and persist_key(file.pair_id, file.name) in self._persist.validated_file_names
-        )
 
     def _report_available_roots(self) -> None:
         """Report each root that passed its check, whose extraction failed, once it is in
@@ -481,7 +477,7 @@ class ModelUpdater:
         elif use_staging:
             move_key = persist_key(file.pair_id, file.name)
             if (
-                self._is_moved_when_settled(file)
+                file.state in _MOVED_SETTLED_STATES
                 and move_key not in self._pipeline.moved_file_keys
                 and move_key not in self._pipeline.pending_validation_keys
             ):
@@ -496,7 +492,7 @@ class ModelUpdater:
             if (
                 file.state == ModelFile.State.EXTRACT_FAILED
                 and self._pipeline.auto_validate_enabled
-                and not self._is_moved_when_settled(file)
+                and move_key not in self._persist.validated_file_names
             ):
                 # It may have failed in an earlier session, before its check passed
                 self._pipeline.validation_retries.unsettled(move_key)

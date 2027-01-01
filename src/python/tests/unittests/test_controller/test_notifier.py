@@ -292,6 +292,8 @@ class TestWebhookNotifierValidationErrors(unittest.TestCase):
         # Extracted too fast for Extracting to show
         self.assertEqual(["download_complete", "extraction_complete"], self._events(S.QUEUED, S.DOWNLOADED, *errors))
         self.assertEqual([], self._events(S.EXTRACTED, *errors))
+        # Extracted again with success after a failure
+        self.assertEqual(["extraction_complete"], self._events(S.EXTRACT_FAILED, *errors))
 
 
 class TestWebhookNotifierExtractionFailed(unittest.TestCase):

@@ -141,7 +141,7 @@ Once post-download validation is enabled, a **Validate** button appears next to 
 With **Auto-validate after download** on, files that are already **Downloaded** and still have a remote copy are also checked in the background, one at a time, after a restart or when the setting is switched on. New downloads are checked first. If **Delete from remote after download** is on too, their remote copies are deleted once they pass.
 
 :::note
-With **Delete from remote after download** on, the remote copy is never deleted automatically while a check is pending or while the file is **Corrupt**, and a check that passes, automatic or manual, allows the delete. With **Auto-validate after download** also on, only a passed check allows it: if the check fails or can't complete, the remote copy is kept. It is also kept while the item shows **Extracting** or **Extract Failed**. After a failure, use **Extract** to try again, or **Delete Remote** to remove it. A restart during an extraction ends it without a result, and then a passed check allows the delete. Once the remote copy is gone, the file can't be validated again.
+With **Delete from remote after download** on, the remote copy is never deleted automatically while a check is pending or while the file is **Corrupt**, and a check that passes, automatic or manual, allows the delete. With **Auto-validate after download** also on, only a passed check allows it: if the check fails or can't complete, the remote copy is kept. It is also kept while the item shows **Extracting** or **Extract Failed**. After a failure, use **Extract** to try again, or **Delete Remote** to remove it. A restart during an extraction ends it without a result, and then a passed check allows the delete, unless an earlier extraction of the item failed: then the extraction is repeated after the restart. Once the remote copy is gone, the file can't be validated again.
 
 With auto-validate off, queueing a **Corrupt** file again doesn't clear the status by itself. Either run **Validate** and have it pass, or use **Delete Local** and then queue it for a full new download. A manual pass allows the remote copy to be deleted, but doesn't start auto-extract; extract the archives by hand.
 
@@ -174,6 +174,8 @@ When enabled, the download flow becomes:
 4. Staging copy is deleted after size verification
 
 A download is never moved and extracted at the same time. The move waits for an extraction to end, also when validation passes first, and **Extract** is refused while the move is running.
+
+If the extraction fails, the item shows **Extract Failed** and stays in staging until an extraction succeeds or a check passes. With auto-validate on, the check runs by itself. With it off, use **Extract** to try again, or **Validate** to move the item as it is.
 
 A finished download is **not** moved when the move would replace a file in the final folder with a smaller or unfinished one, such as a partial copy left in staging over a complete copy that is already there. The log then has a warning, `Not moving '<name>' out of staging: '<file>' is not known to be complete there`, and the download stays in staging until it is queued again or deleted. A smaller new version of a file does move once a scan of the staging folder, taken after its download ended, has seen it at the size the seedbox lists.
 
