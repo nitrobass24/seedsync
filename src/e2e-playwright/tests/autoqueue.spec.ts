@@ -6,7 +6,11 @@ test.describe("AutoQueue Page", () => {
   let savedEnabled: string;
   let savedPatternsOnly: string;
 
-  test.beforeEach(async ({ apiGet, apiSetConfig }) => {
+  test.beforeEach(async ({ page, apiGet }) => {
+    // Enabled pairs override the global setting, and other spec files create
+    // pairs on the shared backend in parallel.
+    await page.route("**/server/pathpairs", (route) => route.fulfill({ json: [] }));
+
     // Save current autoqueue config
     const config = await apiGet("/server/config/get");
     savedEnabled = String(config.autoqueue?.enabled ?? "false");

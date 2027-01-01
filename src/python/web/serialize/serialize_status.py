@@ -1,6 +1,7 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import json
+from dataclasses import asdict
 
 from common import Status
 
@@ -14,6 +15,7 @@ class SerializeStatusJson:
             "server": {
                 "up": status.server.up,
                 "error_msg": status.server.error_msg,
+                "damaged_files": [asdict(file) for file in status.server.damaged_files],
             },
             "controller": {
                 "latest_local_scan_time": (

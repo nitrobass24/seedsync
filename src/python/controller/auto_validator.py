@@ -110,6 +110,8 @@ class AutoValidator:
             return True
         if self._pipeline.has_active_command(name) or is_local_copy_deleted(name, pc):
             return True
+        if self._pipeline.request_staging_scan(name, pc) is not None:
+            return True
         cfg = self._context.config.controller
         return bool(cfg.use_staging and cfg.staging_path) and (
             self._pipeline.find_overlapping_move(name, pc) is not None

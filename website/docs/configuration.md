@@ -173,6 +173,8 @@ When enabled, the download flow becomes:
 3. Completed files are moved to `/downloads` (final location)
 4. Staging copy is deleted after size verification
 
+A download is never moved and extracted at the same time. The move waits for an extraction to end, also when validation passes first, and **Extract** is refused while the move is running.
+
 A finished download is **not** moved when the move would replace a file in the final folder with a smaller or unfinished one, such as a partial copy left in staging over a complete copy that is already there. The log then has a warning, `Not moving '<name>' out of staging: '<file>' is not known to be complete there`, and the download stays in staging until it is queued again or deleted. A smaller new version of a file does move once a scan of the staging folder, taken after its download ended, has seen it at the size the seedbox lists.
 
 :::tip
@@ -305,4 +307,23 @@ Webhook requests are `POST` with `Content-Type: application/json`:
 
 ## Advanced config file
 
-SeedSync reads settings from `/config/settings.cfg`. You can edit it directly if needed, but the UI is preferred for most setups.
+SeedSync reads settings from `/config/settings.cfg`. You can edit it directly if needed, but the UI is preferred for most setups. Stop the container before editing: SeedSync writes its settings back to this file while running and when it exits.
+
+### Damaged files
+
+SeedSync does not replace a saved file that is damaged or that it can't read, for example one that isn't valid JSON or UTF-8, or a `settings.cfg` that is cut off or where a setting or section appears twice.
+
+- **`settings.cfg`**: SeedSync does not start. The container log names the file and the problem.
+- **`path_pairs.json`, `integrations.json`, `controller.persist` or `autoqueue.persist`**: the web UI starts, but syncing stays stopped and nothing can be saved. A banner names the file and the problem.
+
+If the message says the file can't be read, the file itself may be fine: check its owner and permissions against `PUID` and `PGID`. Otherwise repair the file, or restore a copy from `/config/backups`. Then restart SeedSync.
+
+Removing the file also works, but SeedSync then starts without what was in it:
+
+- **`settings.cfg`**: all settings are lost, and the web UI has no API key.
+- **`path_pairs.json`**: the pairs are lost. If `settings.cfg` still has paths from before path pairs, SeedSync makes a new "Default" pair from them. New pairs don't take over the old pairs' history, even with the same folders, so files can be queued again.
+- **`integrations.json`**: the Sonarr and Radarr connections are lost, and pairs that used them can't be edited.
+- **`controller.persist`**: SeedSync no longer knows what it has downloaded, so it can queue files again, or delete remote copies if auto-delete is on.
+- **`autoqueue.persist`**: the auto-queue patterns are lost.
+
+An empty `settings.cfg` counts as a first run, and gets default settings.

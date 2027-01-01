@@ -244,6 +244,16 @@ class TestIntegrationsHandler(BaseTestWebApp):
         refreshed = self.path_pairs_config.get_pair(pair.id)
         self.assertEqual([], refreshed.arr_target_ids)
 
+    def test_delete_persist_failure_returns_500(self):
+        """A disk error while saving either file gives the same controlled 500."""
+        for config in (self.path_pairs_config, self.integrations_config):
+            with self.subTest(config=type(config).__name__):
+                inst = self._add_instance(name=type(config).__name__)
+                with patch.object(config, "to_file", side_effect=OSError("disk full")):
+                    resp = self.test_app.delete(f"/server/integrations/{inst.id}", expect_errors=True)
+                self.assertEqual(500, resp.status_int)
+                self.assertEqual("failed to persist integrations", json.loads(resp.text)["error"])
+
     def test_delete_persists_path_pairs_before_integrations(self):
         """Ordering invariant: path_pairs.to_file must complete before integrations.to_file.
 

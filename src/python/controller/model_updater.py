@@ -21,7 +21,7 @@ from model import Model, ModelDiff, ModelError, ModelFile, is_nested_name
 from system import apply_umask_modes
 
 from .auto_validator import AutoValidator
-from .command_pipeline import CommandPipeline, is_local_copy_deleted
+from .command_pipeline import CommandPipeline, dir_to_validate, is_local_copy_deleted
 from .controller_persist import ControllerPersist
 from .exclude_patterns import filter_excluded_files
 from .extract import ExtractCompletedResult, ExtractFailedResult, ExtractProcess, ExtractStatus, ExtractStatusResult
@@ -394,8 +394,12 @@ class ModelUpdater:
             not moved and self._pipeline.in_staging(file.name, pc)
         )
 
+    def _is_root_extracting(self, name: str, pc: PairContext) -> bool:
+        """True while an extraction of `name`'s root is requested and its result isn't applied."""
+        return persist_key(pc.pair_id, name.split("/", 1)[0]) in self._pipeline.pending_extraction_keys
+
     def _resume_held_moves(self) -> None:
-        """Start each move held behind a local delete or cleanup that is done.
+        """Start each move held behind an extraction, local delete or cleanup that is done.
 
         The move was already due when it was held, so the row's state doesn't
         matter: a partial delete can leave the root incomplete."""
@@ -407,7 +411,7 @@ class ModelUpdater:
                     or any((job + "/").startswith(name + "/") for job in pc.lftp_job_names)
                     or self._pipeline.local_delete_overlaps(name, pc)
                     or self._pipeline.find_overlapping_move(name, pc) is not None
-                    or name in pc.active_extracting_file_names
+                    or self._is_root_extracting(name, pc)
                     # Validation ending starts the move
                     or persist_key(pc.pair_id, name) in self._pipeline.pending_validation_keys
                 ):
@@ -617,12 +621,13 @@ class ModelUpdater:
             pkey = persist_key(result.pair_id, result.name)
             self._pipeline.pending_validation_keys.discard(pkey)
             pc = self._pipeline.find_pair_by_id(result.pair_id)
-            if pc is not None and self._misses_only_deleted_files(result, pc):
+            misses_only_deleted = pc is not None and self._misses_only_deleted_files(result, pc)
+            if misses_only_deleted and not result.has_errors:
                 # As for a pass: it says nothing about what is left, so a Corrupt record stays
                 self._logger.info(f"Ignoring the failed validation of '{result.name}': it only misses deleted files")
                 continue
             self._logger.error(f"Validation failed for '{result.name}': {result.error_message}")
-            if result.is_checksum_mismatch:
+            if result.is_checksum_mismatch and not misses_only_deleted:
                 # Checksum mismatch -- mark as corrupt
                 self._pipeline.validation_retries.settled(pkey)
                 self._persist.corrupt_file_names.add(pkey)
@@ -682,8 +687,10 @@ class ModelUpdater:
             # this pair (changed) or this is the default pair.
             if bare_name == fail_key and pc.pair_id is not None:
                 continue
-            if self._pipeline.local_delete_overlaps(bare_name, pc) or self._pipeline.would_overwrite_with_partial(
-                bare_name, pc
+            if (
+                self._is_root_extracting(bare_name, pc)
+                or self._pipeline.local_delete_overlaps(bare_name, pc)
+                or self._pipeline.would_overwrite_with_partial(bare_name, pc)
             ):
                 return  # still failed, so tried again next cycle
             if self._pipeline.spawn_move_process(bare_name, pc):
@@ -779,6 +786,10 @@ class ModelUpdater:
         # only local_path, so this is the only scan that sees them. The builder
         # puts each on its nested row, not at the top level.
         active_files += list(pc.staged_nested)
+        pc.staging_scan_requests = {
+            name for name in pc.staging_scan_requests if dir_to_validate(name, pc) != pc.local_path
+        }
+        active_files += list(pc.staging_scan_requests - pc.pending_completion)
         pc.active_scanner.set_active_files(active_files)
 
         pc.model_builder.set_auto_delete_remote(bool(self._context.config.autoqueue.auto_delete_remote))
@@ -929,11 +940,12 @@ class ModelUpdater:
                 pc.nested_moving_with_root.add(name)
                 self._persist.staged_nested_file_names.discard(persist_key(pc.pair_id, name))
             elif (
-                not self._pipeline.local_delete_overlaps(name, pc)
+                not self._is_root_extracting(name, pc)
+                and not self._pipeline.local_delete_overlaps(name, pc)
                 and not any(name.startswith(job + "/") for job in pc.jobs_ended_since_scan)
                 and not self._pipeline.would_overwrite_with_partial(name, pc)
             ):
-                # (else a delete or cleanup is running on it, or the folder's job
+                # (else an extraction, delete or cleanup is running on it, or the folder's job
                 # just ended: wait for the scan that shows whether it finished,
                 # and so whether its own move is due. Or the move would be refused)
                 pc.pending_nested_moves.discard(name)

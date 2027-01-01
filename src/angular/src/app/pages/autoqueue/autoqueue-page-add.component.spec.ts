@@ -1,0 +1,94 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { BehaviorSubject } from 'rxjs';
+
+import { AutoQueuePageComponent } from './autoqueue-page.component';
+import { ConfigService } from '../../services/settings/config.service';
+import { ConnectedService } from '../../services/utils/connected.service';
+import { NotificationService } from '../../services/utils/notification.service';
+
+describe('AutoQueuePageComponent adding a pattern (#964)', () => {
+  let fixture: ComponentFixture<AutoQueuePageComponent>;
+  let http: HttpTestingController;
+  const show = vi.fn();
+
+  beforeEach(async () => {
+    show.mockClear();
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: ConnectedService, useValue: { connected$: new BehaviorSubject(true) } },
+        {
+          provide: ConfigService,
+          useValue: { config$: new BehaviorSubject({ autoqueue: { enabled: true, patterns_only: true } }) },
+        },
+        { provide: NotificationService, useValue: { show } },
+      ],
+    });
+    fixture = TestBed.createComponent(AutoQueuePageComponent);
+    http = TestBed.inject(HttpTestingController);
+    await fixture.whenStable();
+    http.expectOne('/server/autoqueue/get').flush('[]');
+    await fixture.whenStable();
+  });
+
+  const input = () => (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>('input[type=search]')!;
+
+  async function type(text: string) {
+    input().value = text;
+    input().dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+  }
+
+  async function submit(text: string) {
+    await type(text);
+    (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('#add-pattern button')!.click();
+  }
+
+  const addRequest = (pattern: string) => http.expectOne(`/server/autoqueue/add/${pattern}`);
+
+  it.each(['second', 'first'])('keeps "%s" typed while the add of "first" is in flight', async (typed) => {
+    await submit('first');
+    await type(typed);
+
+    addRequest('first').flush('Added');
+    await fixture.whenStable();
+
+    expect(input().value).toBe(typed);
+  });
+
+  it.each([
+    { name: 'puts the pattern back when the add fails', typed: '', expected: 'first' },
+    { name: 'keeps newer text when the add fails', typed: 'second', expected: 'second' },
+  ])('$name', async ({ typed, expected }) => {
+    await submit('first');
+    await fixture.whenStable();
+    expect(input().value).toBe('');
+    if (typed) {
+      await type(typed);
+    }
+
+    addRequest('first').flush('Failed to persist auto-queue', { status: 500, statusText: 'Error' });
+    await fixture.whenStable();
+
+    expect(input().value).toBe(expected);
+    expect(show).toHaveBeenCalledOnce();
+  });
+
+  it('puts back the latest pattern when two pending adds fail in order', async () => {
+    await submit('first');
+    await fixture.whenStable();
+    await submit('second');
+    await fixture.whenStable();
+
+    for (const pattern of ['first', 'second']) {
+      addRequest(pattern).flush('Failed to persist auto-queue', { status: 500, statusText: 'Error' });
+      await fixture.whenStable();
+    }
+
+    expect(input().value).toBe('second');
+  });
+});

@@ -460,7 +460,7 @@ class Config(Persist):
         config_parser = configparser.ConfigParser(interpolation=None)
         try:
             config_parser.read_string(content)
-        except (configparser.MissingSectionHeaderError, configparser.ParsingError) as e:
+        except configparser.Error as e:
             raise PersistError(f"Error parsing Config - {type(e).__name__}: {e!s}") from e
         config_dict: OuterConfigType = {}
         for section in config_parser.sections():
