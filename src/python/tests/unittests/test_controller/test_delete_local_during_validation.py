@@ -16,7 +16,7 @@ from controller.persist_keys import persist_key
 from controller.validate import ValidateProcess
 from controller.worker_supervisor import WorkerSupervisor
 from model import ModelFile
-from ssh import SshcpError
+from ssh import RemoteCommandError, SshcpError
 from tests.unittests.test_controller import test_nested_downloads_in_staging as staging
 
 S = ModelFile.State
@@ -54,7 +54,7 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
             return "".join(f"./{name.removeprefix('Show/')}\0" for name in files).encode()
         name = shlex.split(cmd)[1].removeprefix("/remote/")
         if name not in self.remote:
-            raise SshcpError(f"sha256sum: /remote/{name}: No such file or directory")
+            raise RemoteCommandError(f"sha256sum: /remote/{name}: No such file or directory")
         self.on_hash(name)
         return hashlib.sha256(b"x" * SIZE).hexdigest().encode()
 
@@ -243,6 +243,17 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
                 self.request_check(auto)
                 self.write_bad("Show/ep1")
                 self.on_hash = lambda name: self.remote.remove("Show/ep2") if name == "Show/ep1" else None
+                self.finish_check()
+                self.assertEqual({KEY}, self.persist.corrupt_file_names)
+
+    def test_remote_file_that_cannot_be_read_does_not_hide_a_later_wrong_checksum(self):
+        """#979: ep1 vanishes after the listing, ep2 is bad"""
+        for auto in (False, True):
+            with self.subTest(auto=auto):
+                self.setUp()
+                self.request_check(auto)
+                self.write_bad("Show/ep2")
+                self.on_hash = lambda name: self.remote.remove("Show/ep1") if name == "Show/Sub/ep3" else None
                 self.finish_check()
                 self.assertEqual({KEY}, self.persist.corrupt_file_names)
 

@@ -272,6 +272,8 @@ class ValidateProcess(AppProcess):
     def _compare_files(self, req: ValidateRequest, local_paths: set[str], remote_paths: set[str], sshcp: Sshcp) -> None:
         """Compare each remote file with its local copy. A file that can't be compared fails
         the check, but never hides a mismatch found in another one (#973)."""
+        from ssh import RemoteCommandError
+
         mismatches: list[str] = []
         missing_files: list[str] = []
         errors: list[str] = []
@@ -287,7 +289,8 @@ class ValidateProcess(AppProcess):
                 remote_hash = self._hash_remote_file(req, rel_path, req.algorithm, sshcp)
             except Exception as e:
                 errors.append(f"Could not compare {rel_path}: {e!s}")
-                if isinstance(e, OSError):  # only this local file, such as one deleted since it was listed
+                # Only this file, such as one deleted since it was listed
+                if isinstance(e, (OSError, RemoteCommandError)):
                     continue
                 break  # the remote may be unreachable: don't wait for a timeout on every file
             if not hmac.compare_digest(local_hash, remote_hash):
