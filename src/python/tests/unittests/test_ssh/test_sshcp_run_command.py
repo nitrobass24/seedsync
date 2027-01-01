@@ -141,6 +141,9 @@ class TestSshcpOutputMatching(unittest.TestCase):
         output_path = os.path.join(bin_dir.name, "output")
         with open(output_path, "w", newline="") as f:
             f.write(output)
+        if status == 255:
+            # scp -q also silences ssh, leaving only this line of its own
+            lines.append('case " $* " in *" -q "*) echo scp: Connection closed; exit 255;; esac')
         lines += [f"cat {shlex.quote(output_path)}", f"exit {status}"]
         for name in ("ssh", "scp"):
             path = os.path.join(bin_dir.name, name)
@@ -249,3 +252,31 @@ class TestSshcpOutputMatching(unittest.TestCase):
             with self.subTest(output=output):
                 self._assert_fails(output, self._sshcp(None, (), output, status=255))
                 self._assert_fails(f"Unknown error - {output}", self._sshcp("S3CRET", (), output, status=255))
+
+    @timeout_decorator.timeout(20)
+    def test_missing_login_shell_error_lists_the_shells_found_over_sftp(self):
+        for password, prompts in ((None, ()), ("S3CRET", (self.PROMPT,)), ("S3CRET", (self.PROMPT_PAM,))):
+            with self.subTest(prompts=prompts):
+                sshcp = self._sshcp(password, prompts, "/bin/zsh: No such file or directory", status=1)
+                # sftp on a server that only has /bin/sh. Batch mode never asks for a password,
+                # and without a remote path sftp waits for commands.
+                lines = ["#!/bin/sh", 'case "$*" in *BatchMode=yes*) test -z "$PROMPT" || exit 255;; esac']
+                lines += ['if test -n "$PROMPT"; then stty -echo; printf %s "$PROMPT"; read -r _; echo; fi']
+                lines += ['case "$*" in *"user@host:/bin/sh "*) exit 0;; *user@host:/*) ;; *) read -r _;; esac']
+                lines += ["echo 'File not found.'; exit 1"]
+                path = os.path.join(os.environ["PATH"].split(":")[0], "sftp")
+                with open(path, "w", newline="") as f:
+                    f.write("\n".join(lines))
+                os.chmod(path, 0o700)
+                with (
+                    patch.dict(os.environ, {"PROMPT": "".join(prompts)}),
+                    self.assertLogs(sshcp.logger, "DEBUG") as logs,
+                    self.assertRaises(SshcpError) as ctx,
+                ):
+                    sshcp.detect_shell()
+                self.assertEqual(
+                    "Remote user's login shell not found. Available shells on the remote server: /bin/sh. "
+                    "Fix by running on the remote server: sudo chsh -s /bin/sh user",
+                    str(ctx.exception),
+                )
+                self.assertNotIn("S3CRET", "".join(logs.output))
