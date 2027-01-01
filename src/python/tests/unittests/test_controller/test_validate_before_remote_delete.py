@@ -1,6 +1,7 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import errno
+import itertools
 import logging
 import multiprocessing
 import os
@@ -33,6 +34,7 @@ from controller.validation_retries import ValidationRetries
 from lftp import LftpError, LftpJobStatus
 from model import Model, ModelError, ModelFile
 from system import SystemFile
+from web.handler.stream_log import CachedQueueLogHandler
 
 S = ModelFile.State
 Action = Controller.Command.Action
@@ -979,8 +981,24 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                     self._command(action, "Show").on_failure.assert_called_once()
                 self.assertEqual([True] * 4, [end.closed for end in opened])
 
+    def test_log_of_processes_that_cannot_be_started_holds_no_file_descriptors(self):
+        """The web UI's log cache keeps records for seconds"""
+        self._build_for_start_failure()
+        self.pipeline._logger = logging.Logger("cached")
+        self.pipeline._logger.addHandler(CachedQueueLogHandler(3000))
+        for _ in range(20):
+            self.pipeline.queue(Controller.Command(Action.DELETE_LOCAL, "Show"))
+
+        def refuse():
+            raise OSError(errno.EMFILE, "Too many open files")
+
+        before = len(os.listdir("/dev/fd"))
+        with patch("common.app_process.PipeFlag", refuse):
+            self.pipeline.step()
+        self.assertEqual(before, len(os.listdir("/dev/fd")))
+
     def test_auto_delete_that_cannot_be_started_is_retried(self):
-        """AutoQueue sends it once"""
+        """AutoQueue sends it once. The wait doubles up to a minute"""
         for target, error in self._REFUSED:
             for at_cap in (False, True):
                 with self.subTest(error=error, at_cap=at_cap):
@@ -990,15 +1008,58 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                         self._fill_command_processes()
                         self.pipeline.step()
                         self.pipeline.active_command_processes = []
-                    with patch(target, side_effect=error):
-                        for _ in range(3):
-                            self.pipeline.step()
-                            self._assert_nothing_started()
-                    self.logger.error.assert_called_once_with("Failed to start remote delete for 'Show'", exc_info=True)
+                    tries = []
+                    with patch("time.monotonic") as clock:
+                        clock.side_effect = lambda: self.now
 
-                    self.assertFalse(self._cycle()[2])
-                    self.assertTrue(self._run_auto_commands())
+                        def refuse(*_args, tries=tries, error=error):
+                            tries.append(self.now)
+                            raise error
+
+                        with patch(target, side_effect=refuse):
+                            for _ in range(500):  # cycles of 0.5 s
+                                self.pipeline.step()
+                                self._assert_nothing_started()
+                                self.now += 0.5
+                        waits = [after - before for before, after in itertools.pairwise(tries)]
+                        self.assertEqual([2, 4, 8, 16, 32, 60, 60, 60], waits)
+                        self.logger.error.assert_called_once()
+
+                        self.assertFalse(self._cycle()[2])
+                        self.assertFalse(self._run_auto_commands())
+                        self.now += 60
+                        self.assertTrue(self._run_auto_commands())
                     self.assertTrue(self.pipeline.command_queue.empty())
+
+    def test_auto_delete_sent_again_while_one_waits_runs_no_more_than_once(self):
+        """Downloaded, then checked by the user: AutoQueue sends one for each state"""
+        self._build_for_start_failure()
+        self.pipeline.queue(self.queue_command.call_args[0][0])
+        with (
+            patch("time.monotonic", lambda: self.now),
+            patch("multiprocessing.process.BaseProcess.start", side_effect=OSError(errno.EAGAIN, "try again")) as start,
+        ):
+            self.pipeline.step()
+            self._command(Action.VALIDATE, "Show")
+            self.assertTrue(self._cycle(passed=True)[2])
+            self.pipeline.queue(self.queue_command.call_args[0][0])
+            self.pipeline.step()
+            self.now += 60
+            start.side_effect = None
+            for _ in range(3):  # the remote scan that shows it deleted isn't back yet
+                self.pipeline.step()
+                self.pipeline.cleanup()
+        self.assertEqual(2, start.call_count)  # the refused one, and one more
+        self.assertTrue(self.pipeline.command_queue.empty())
+
+    def test_waiting_auto_delete_is_dropped_when_no_longer_ready(self):
+        self._build_for_start_failure()
+        self.pipeline.queue(self.queue_command.call_args[0][0])
+        with patch("multiprocessing.process.BaseProcess.start", side_effect=OSError(errno.EAGAIN, "try again")):
+            self.pipeline.step()
+        self._cycle(remote=[_folder(ep1=10, ep2=20)])
+        self.assertFalse(self._run_auto_commands())
+        self.assertTrue(self.pipeline.command_queue.empty())
 
     def test_auto_queue_waits_for_the_roots_validation(self):
         self._build(auto_queue=True)

@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -36,6 +37,8 @@ from .validation_retries import ValidationRetries
 from .worker_supervisor import WorkerSupervisor
 
 _PGET_STATUS_SUFFIX = Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status"
+# Longest wait before an automatic delete whose process could not be started is tried again
+_MAX_START_RETRY_DELAY_IN_SECS = 60
 
 
 def _find_local_only_paths(file: ModelFile) -> list[str]:
@@ -73,6 +76,13 @@ def _is_empty_leftover(staging_path: str, local_path: str) -> bool:
         and os.path.isdir(local_path)
         and not any(filenames for _, _, filenames in os.walk(staging_path, onerror=errors.append))
         and not errors
+    )
+
+
+def _is_repeat(command: Command, deferred: list[Command]) -> bool:
+    """True if one of `deferred` already asks for the same."""
+    return any(
+        (c.action, c.filename, c.pair_id) == (command.action, command.filename, command.pair_id) for c in deferred
     )
 
 
@@ -377,9 +387,7 @@ class CommandPipeline:
         if blocked is None:
             return False
         # AutoQueue sends one each time the remote grows; one job covers them all
-        if not any(
-            (c.action, c.filename, c.pair_id) == (command.action, command.filename, command.pair_id) for c in deferred
-        ):
+        if not _is_repeat(command, deferred):
             if command not in self._deferred:
                 self._logger.info(f"Holding queue of '{command.filename}': {blocked}")
             deferred.append(command)
@@ -691,6 +699,8 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the DELETE_REMOTE action. Returns True on success, False on failure/deferred."""
+        if command.auto and _is_repeat(command, deferred):
+            return False  # AutoQueue sends one for each finished state; one delete covers them all
         if command.auto and (
             # The file may be downloading again; the model can't show it until lftp answers
             pc.lftp_job_names is None
@@ -850,7 +860,10 @@ class CommandPipeline:
     ) -> AppOneShotProcess | None:
         """Create and start a delete or cleanup process. None if the system is out of
         file descriptors, processes or memory for it: the command fails, or is retried
-        next cycle if AutoQueue sent it, as it isn't sent again."""
+        later if AutoQueue sent it, as it isn't sent again."""
+        if time.monotonic() < command.not_before:
+            deferred.append(command)
+            return None
         process = None
         try:
             process = create()
@@ -859,14 +872,16 @@ class CommandPipeline:
         except OSError as exc:
             if process is not None:
                 process.close_queues()
-            message = f"Failed to start {description} for '{command.filename}'"
-            if not command.start_failed:
-                self._logger.error(message, exc_info=True)
-            command.start_failed = True
+            message = f"Failed to start {description} for '{command.filename}': {exc!s}"
+            if not command.retry_delay:
+                # No traceback: the web log cache would keep the process's file descriptors open
+                self._logger.error(message)
             if command.auto:
+                command.retry_delay = min(max(2, 2 * command.retry_delay), _MAX_START_RETRY_DELAY_IN_SECS)
+                command.not_before = time.monotonic() + command.retry_delay
                 deferred.append(command)
             else:
-                _notify_failure(command, f"{message}: {exc!s}")
+                _notify_failure(command, message)
             return None
         return process
 
