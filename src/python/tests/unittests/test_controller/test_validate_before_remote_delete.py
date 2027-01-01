@@ -271,51 +271,43 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                     self._cycle()
                     self._command(Action.QUEUE, name).on_success.assert_called_once_with()
 
-    def _auto_queue_held_by_job(self, running):
-        """Show grows while a job on `running` isn't shown yet: AutoQueue sends a Queue then,
-        and not again. Returns what the remote has now."""
-        self._build(auto_validate=False, auto_queue=True)
-        self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=5)])
-        self._command(Action.QUEUE, running).on_success.assert_called_once_with()
-        self.pc.lftp.queue.reset_mock()
-        grown = [_folder(ep1=10, ep2=20)]
-        with patch.object(self.pc.lftp, "status", side_effect=LftpError("timed out")):
-            self._cycle(remote=grown)
-        self.queue_command.assert_called_once()
-        self._run_auto_commands()
-        self._job_cycle(running)
-        self._run_auto_commands()
-        self.pc.lftp.queue.assert_not_called()
-        return grown
-
-    def test_auto_queue_waits_for_a_job_on_the_item_or_in_it(self):
-        """#934"""
+    def test_auto_queue_during_a_job_starts_no_second_one_after_it(self):
+        """The scan that shows all of it downloaded comes in after the job is gone"""
         for running in ("Show", "Show/ep1"):
             with self.subTest(running=running):
-                self._auto_queue_held_by_job(running)
-                self._cycle(local=[_folder(ep1=10)])
+                self._build(auto_validate=False, auto_queue=True)
+                both = [_folder(ep1=10, ep2=20)]
+                self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=5)])
+                self._command(Action.QUEUE, running).on_success.assert_called_once_with()
+                # The folder grows before lftp has shown the job, so AutoQueue sends a Queue
+                with patch.object(self.pc.lftp, "status", side_effect=LftpError("timed out")):
+                    self._cycle(remote=both)
+                self.queue_command.assert_called_once()
                 self._run_auto_commands()
-                self.pc.lftp.queue.assert_called_once_with("Show", True, exclude_patterns=[])
+                self._job_cycle(running)
+                self._run_auto_commands()
+                self._cycle()
+                self._run_auto_commands()
+                self._cycle(local=both)
+                self._run_auto_commands()
+                self.pc.lftp.queue.assert_called_once()
+                self.assertTrue(self.pipeline.command_queue.empty())
 
-    def test_auto_queue_is_dropped_if_the_job_it_waited_for_downloaded_all(self):
-        """Another job would have the folder checked, extracted and announced again"""
-        grown = self._auto_queue_held_by_job("Show")
-        self._cycle(local=grown)
+    def test_partly_failed_stop_does_not_restart_what_it_stopped(self):
+        self._build(auto_validate=False, auto_queue=True)
+        self._cycle(remote=[_folder(ep1=10, ep2=20)], local=[_folder(ep1=5)])
+        for name in ("Show/ep1", "Show/ep2"):
+            self._command(Action.QUEUE, name).on_success.assert_called_once_with()
+        self._job_cycle("Show/ep1", "Show/ep2")
+        self._job_cycle("Show/ep1", "Show/ep2", remote=[_folder(ep1=10, ep2=20, ep3=30)])
+        self._run_auto_commands()
+        with patch.object(self.pc.lftp, "kill", side_effect=[True, LftpError("timed out")]):
+            self._command(Action.STOP, "Show").on_failure.assert_called_once()
+        self._job_cycle("Show/ep2")
         self._run_auto_commands()
         self._cycle()
         self._run_auto_commands()
-        self.pc.lftp.queue.assert_not_called()
-        self.assertTrue(self.pipeline.command_queue.empty())
-
-    def test_stop_drops_the_auto_queue_that_waits_for_the_job(self):
-        """Or the download the user stopped would start again at once"""
-        for running in ("Show", "Show/ep1"):
-            with self.subTest(running=running):
-                self._auto_queue_held_by_job(running)
-                self._command(Action.STOP, running).on_success.assert_called_once_with()
-                self._cycle()
-                self._run_auto_commands()
-                self.pc.lftp.queue.assert_not_called()
+        self.assertEqual(2, self.pc.lftp.queue.call_count)
 
     def test_only_one_validation_is_requested_at_a_time(self):
         """A second request would still be running once the first result ends the wait"""

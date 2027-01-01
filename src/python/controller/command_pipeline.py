@@ -212,7 +212,6 @@ class CommandPipeline:
                 _callback.on_failure(_msg)
 
         deferred: list[Command] = []
-        stopped: list[tuple[str | None, str]] = []
         self._unconfirmed_queues = [(pc, path) for pc, path in self._unconfirmed_queues if pc.lftp_job_names is None]
 
         while not self.command_queue.empty():
@@ -236,16 +235,10 @@ class CommandPipeline:
             if not success:
                 continue
 
-            if command.action == Command.Action.STOP:
-                stopped.append((pc.pair_id, command.filename))
             for callback in command.callbacks:
                 callback.on_success()
 
-        self._requeue(deferred, stopped)
-
-    def _requeue(self, deferred: list[Command], stopped: list[tuple[str | None, str]]) -> None:
-        """Put the deferred commands back for the next step. Not an AutoQueue Queue that
-        would download again what the user just deleted or `stopped`."""
+        # A held AutoQueue Queue would download again what the user just deleted
         deleting = {
             (wrapper.deletes_local_of.pair_id, wrapper.filename)
             for wrapper in self.active_command_processes
@@ -253,13 +246,9 @@ class CommandPipeline:
         }
         self._deferred = []
         for cmd in deferred:
-            if cmd.action == Command.Action.QUEUE:
-                if (cmd.pair_id, cmd.filename) in deleting:
-                    self._logger.info(f"Dropping queue of '{cmd.filename}': a local delete of it is running")
-                    continue
-                if any(pair_id == cmd.pair_id and _overlaps(name, cmd.filename) for pair_id, name in stopped):
-                    self._logger.info(f"Dropping queue of '{cmd.filename}': a download of it was stopped")
-                    continue
+            if cmd.action == Command.Action.QUEUE and (cmd.pair_id, cmd.filename) in deleting:
+                self._logger.info(f"Dropping queue of '{cmd.filename}': a local delete of it is running")
+                continue
             self._deferred.append(cmd)
             self.command_queue.put(cmd)
 
@@ -289,7 +278,7 @@ class CommandPipeline:
         if command.action in (Action.EXTRACT, Action.VALIDATE) and file.parent is not None:
             _notify_failure(command, f"Nested {command.action.name} is not supported")
             return False
-        if command.auto and command.action == Action.QUEUE and self._hold_queue(command, file, pc, deferred):
+        if command.auto and command.action == Action.QUEUE and self._hold_queue(command, pc, deferred):
             return False
         handlers = {
             Action.QUEUE: lambda: self._handle_queue(command, file, pc, _notify_failure),
@@ -408,18 +397,10 @@ class CommandPipeline:
             return f"A validation is in progress for '{root}'"
         return None
 
-    def _hold_queue(self, command: Command, file: ModelFile, pc: PairContext, deferred: list[Command]) -> bool:
-        """Defer an AutoQueue Queue that is blocked for now, or drop it if the job it
-        waited for left it nothing to do. True if it must not run. A validation can
-        start the root's staging move, so all are waited out."""
-        conflict = self._job_conflict(file, pc)
-        if conflict is not None:
-            command.waited_for_job = True
-        elif command.waited_for_job and _is_fully_local(file):
-            # Another job would have the item checked, extracted and announced again
-            self._logger.info(f"Dropping queue of '{command.filename}': the job it waited for downloaded all of it")
-            return True
-        blocked = conflict or self._queue_blocked_reason(command.filename, pc)
+    def _hold_queue(self, command: Command, pc: PairContext, deferred: list[Command]) -> bool:
+        """Defer an AutoQueue Queue that is blocked for now. True if it was. A
+        validation can start the root's staging move, so all are waited out."""
+        blocked = self._queue_blocked_reason(command.filename, pc)
         if blocked is None:
             return False
         # AutoQueue sends one each time the remote grows; one job covers them all

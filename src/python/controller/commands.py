@@ -70,8 +70,6 @@ class Command:
         # Its process could not be started: how long it waits, and until when (time.monotonic)
         self.retry_delay = 0
         self.not_before = 0.0
-        # An automatic Queue that was held because of another job on the item or in it
-        self.waited_for_job = False
         self.callbacks: list[Command.ICallback] = []
 
     def add_callback(self, callback: ICallback):
