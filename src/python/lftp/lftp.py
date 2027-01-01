@@ -376,6 +376,17 @@ class Lftp:
                 after = ""
             self.logger.debug(f"after: {after}")
 
+        if self.__reply_owed:
+            # May have read up to the last of several prompts, with an error between them.
+            # The rest is skipped before the next command that needs its reply.
+            last = self.__process.after
+            assert isinstance(last, bytes)
+            out += last.decode("utf8", "replace")
+            if self.__detect_errors_from_output(out):
+                self.logger.error(f"Lftp detected error: {redact_credentials(out)}")
+                self.__pending_error = redact_credentials(out)
+            return out
+
         # let's try and detect some errors
         if self.__detect_errors_from_output(out):
             # we need to consume the actual output so that

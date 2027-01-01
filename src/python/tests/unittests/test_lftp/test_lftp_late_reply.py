@@ -252,3 +252,15 @@ class TestLftpLateReply(unittest.TestCase):
         self.assertEqual("6", lftp.rate_limit)
         self.assertEqual([], lftp.status())
         self.assertEqual(2, len(self.spawned))
+
+    @timeout_decorator.timeout(5)
+    def test_error_in_a_late_reply_is_reported_after_a_settings_change(self):
+        """The set can read up to the last of several prompts, with the error between them"""
+        self.fake.stall = 1
+        self.fake.jobs = PROMPT + b"mirror: Login failed: Login incorrect\r\n"
+        self.assertIsNone(self.lftp.status())
+        self.fake.jobs = b""
+        self.lftp.rate_limit = "1M"
+        with self.assertRaisesRegex(LftpError, "Login failed"):
+            self.lftp.raise_pending_error()
+        self.assertEqual([], self.lftp.status())
