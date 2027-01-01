@@ -46,8 +46,6 @@ class ControllerPersist(Persist):
         # shows yet what is left. After a restart nothing would drop the old result.
         # Or their move waits for an extraction (see CommandPipeline.spawn_move_process).
         self.validated_until_restart: set[str] = set()
-        # Likewise not saved as corrupt, but only for a move that waits for an extraction
-        self.corrupt_until_restart: set[str] = set()
 
     def all_sets(self) -> dict[str, set[str]]:
         """The persisted key sets, keyed by json key."""
@@ -83,5 +81,4 @@ class ControllerPersist(Persist):
     def to_str(self) -> str:
         dct = {key: list(values) for key, values in self.all_sets().items()}
         dct["validated"] = list(self.validated_file_names - self.validated_until_restart)
-        dct["corrupt"] = list(self.corrupt_file_names - self.corrupt_until_restart)
         return json.dumps(dct, indent=Constants.JSON_PRETTY_PRINT_INDENT)

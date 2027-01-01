@@ -1204,7 +1204,6 @@ class CommandPipeline:
         move_key = persist_key(pair_id, file_name)
         if not is_local_copy_deleted(file_name, pc):  # likewise; a delete has its own use for it
             self._persist.validated_until_restart.discard(move_key)
-        self._persist.corrupt_until_restart.discard(move_key)
         if move_key in self.moved_file_keys:
             self._logger.debug(f"Skipping move for {file_name} - already moved")
             return False
@@ -1225,13 +1224,12 @@ class CommandPipeline:
         # Before looking for partial files: the extraction may be writing one
         if persist_key(pair_id, file_name.split("/", 1)[0]) in self.pending_extraction_keys:
             self._logger.info(f"Holding move for {file_name}: an extraction is running on it")
-            # A restart would cut the extraction short. Saved as Validated or Corrupt, the root
-            # would then move with what was written so far. As Downloaded, auto-extract extracts
-            # it again first, and a new check replaces this one. An extraction that auto-extract
-            # would not request is not repeated (#997)
+            # A restart would cut the extraction short. Saved as Validated, the root would then
+            # move with what was written so far. As Downloaded, auto-extract extracts it again
+            # first. An extraction that auto-extract would not request is not repeated (#997).
+            # Corrupt is saved: forgotten, it could let the good remote copy be deleted. So that
+            # root does move after a restart, maybe with a partial extracted file (#997)
             self._persist.validated_until_restart.add(move_key)
-            if self.auto_validate_enabled:
-                self._persist.corrupt_until_restart.add(move_key)
             pc.held_moves.add(file_name)
             return False
 

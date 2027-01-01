@@ -248,16 +248,12 @@ class TestStagingMoveWaitsForExtraction(_StagingHarness):
 
     def test_restart_during_the_extraction_extracts_again_before_the_move(self):
         """The restart kills the extraction, which leaves part of the movie in staging"""
-        for check in ("running", "passed", "mismatch"):
-            with self.subTest(check=check):
+        for passed in (False, True):
+            with self.subTest(passed=passed):
                 self.setUp()
                 self.download()
                 self.extraction_runs()
-                if check == "mismatch":
-                    self.mismatch()
-                    self.cycle()
-                    self.assertEqual({"Top"}, self.pc.held_moves)
-                elif check == "passed":
+                if passed:
                     self.validate.finish()
                     self.cycle()
                 self.start()
@@ -294,28 +290,35 @@ class TestStagingMoveWaitsForExtraction(_StagingHarness):
                 self.cycle(2)
                 self.assertIn(ARCHIVE, self.files(self.local))
 
-    def test_restart_keeps_a_corrupt_record_that_no_automatic_check_would_replace(self):
-        """Without it the root could read Extracted, and its remote copy be deleted"""
-        self.download()
-        self.extraction_runs()
-        self.context.config.validate.auto_validate = False
-        self.mismatch()
-        self.cycle()
-        self.start()
-        self.cycle(2)
-        self.assertEqual(S.CORRUPT, self.state())
-
-    def test_corrupt_record_is_saved_once_the_root_has_moved(self):
-        self.download()
-        self.extraction_runs()
-        self.mismatch()
-        self.cycle()
-        self.extraction_ends()
-        self.cycle(2)
-        self.assert_moved_whole()
-        self.start()
-        self.cycle(2)
-        self.assertEqual(S.CORRUPT, self.state())
+    def test_restart_during_the_hold_keeps_a_mismatch_and_the_remote_copy(self):
+        """Forgotten, it may never be found again: the root would read Extracted, which allows
+        the automatic remote delete of the only good copy"""
+        for case in ("auto-validate on", "off during the hold", "off at startup", "remote copy gone"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.delete_remote.reset_mock()
+                self.context.config.autoqueue.auto_delete_remote = True
+                self.start()
+                self.download()
+                self.extraction_runs()
+                self.mismatch()
+                self.cycle()
+                self.assertEqual({"Top"}, self.pc.held_moves)
+                if case == "off during the hold":
+                    self.context.config.validate.auto_validate = False
+                elif case == "remote copy gone":
+                    self.remote.clear()
+                self.cycle()
+                self.persist = ControllerPersist.from_str(self.persist.to_str())  # the last save
+                if case == "off at startup":
+                    self.context.config.validate.auto_validate = False
+                self.start()
+                self.cycle(3)
+                if self.extract.extract.called:
+                    self.extraction_ends()
+                self.cycle(4)
+                self.delete_remote.assert_not_called()
+                self.assertEqual(S.CORRUPT, self.state())
 
     def test_queue_during_the_extraction(self):
         """Refused by hand, for the root and for something in it. An automatic one waits for the
