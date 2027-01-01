@@ -265,7 +265,7 @@ class CommandPipeline:
         if command.auto and command.action == Action.QUEUE and self._hold_queue(command, pc, deferred):
             return False
         handlers = {
-            Action.QUEUE: lambda: self._handle_queue(command, file, pc, _notify_failure),
+            Action.QUEUE: lambda: self._handle_queue(command, file, pc, deferred, _notify_failure),
             Action.STOP: lambda: self._handle_stop(command, file, pc, _notify_failure),
             Action.EXTRACT: lambda: self._handle_extract(command, file, pc, deferred, _notify_failure),
             Action.DELETE_LOCAL: lambda: self._handle_delete_local(command, file, pc, deferred, _notify_failure),
@@ -283,19 +283,13 @@ class CommandPipeline:
         command: Command,
         file: ModelFile,
         pc: PairContext,
+        deferred: list[Command],
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
-        """Handle the QUEUE action. Returns True on success, False on failure."""
-        conflict = self._job_conflict(file, pc)
-        if conflict is not None:
-            _notify_failure(command, conflict)
-            return False
-        if file.remote_size is None:
-            _notify_failure(command, f"File '{command.filename}' does not exist remotely")
-            return False
-        blocked = self._queue_blocked_reason(command.filename, pc)
-        if blocked is not None:
-            _notify_failure(command, blocked)
+        """Handle the QUEUE action. Returns True on success, False on failure/deferred."""
+        refusal = self._queue_refusal_reason(command, file, pc)
+        if refusal is not None:
+            _notify_failure(command, refusal)
             return False
         # Before the job can create it
         starts_over = file.parent is None and file.local_size is None and not self._is_on_disk(command.filename, pc)
@@ -303,6 +297,9 @@ class CommandPipeline:
             exclude = parse_exclude_patterns(self._context.config.general.exclude_patterns)
             pc.lftp.queue(command.filename, file.is_dir, exclude_patterns=exclude)
         except LftpError as e:
+            if command.auto:  # AutoQueue sends it once (#937)
+                self._defer_queue(command, f"Lftp error: {e!s}", deferred)
+                return False
             _notify_failure(command, f"Lftp error: {e!s}")
             return False
         if is_nested_name(command.filename):
@@ -354,6 +351,18 @@ class CommandPipeline:
         paths = [os.path.join(folder, name) for folder in (pc.effective_local_path, pc.local_path)]
         return any(os.path.exists(path) or os.path.exists(path + Constants.LFTP_TEMP_FILE_SUFFIX) for path in paths)
 
+    def _queue_refusal_reason(self, command: Command, file: ModelFile, pc: PairContext) -> str | None:
+        """Why `file` can't be queued now, or None."""
+        if command.auto and file.state in (ModelFile.State.QUEUED, ModelFile.State.DOWNLOADING):
+            # It was held, and the file was queued in the meantime
+            return f"File '{command.filename}' is already queued/downloading"
+        conflict = self._job_conflict(file, pc)
+        if conflict is not None:
+            return conflict
+        if file.remote_size is None:
+            return f"File '{command.filename}' does not exist remotely"
+        return self._queue_blocked_reason(command.filename, pc)
+
     def _queue_blocked_reason(self, name: str, pc: PairContext) -> str | None:
         """Why `name` can't be queued until a staging move, a local delete or a validation
         ends, or None."""
@@ -374,16 +383,22 @@ class CommandPipeline:
         """Defer an AutoQueue Queue that is blocked for now. True if it was. A
         validation can start the root's staging move, so all are waited out."""
         blocked = self._queue_blocked_reason(command.filename, pc)
+        if blocked is None and command in self._deferred and pc.lftp_job_names is None:
+            # Maybe deferred because lftp failed: each try can block for its whole timeout
+            blocked = "the lftp status is unknown"
         if blocked is None:
             return False
+        self._defer_queue(command, blocked, deferred)
+        return True
+
+    def _defer_queue(self, command: Command, reason: str, deferred: list[Command]) -> None:
         # AutoQueue sends one each time the remote grows; one job covers them all
         if not any(
             (c.action, c.filename, c.pair_id) == (command.action, command.filename, command.pair_id) for c in deferred
         ):
             if command not in self._deferred:
-                self._logger.info(f"Holding queue of '{command.filename}': {blocked}")
+                self._logger.info(f"Holding queue of '{command.filename}': {reason}")
             deferred.append(command)
-        return True
 
     def find_overlapping_move(self, name: str, pc: PairContext) -> str | None:
         """Name of an in-flight staging move for this pair that `name` is, lies

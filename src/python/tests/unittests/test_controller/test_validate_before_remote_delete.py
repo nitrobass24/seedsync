@@ -27,9 +27,10 @@ from controller.validate.validate_process import (
     ValidateStatusResult,
 )
 from controller.validation_retries import ValidationRetries
-from lftp import LftpError, LftpJobStatus
+from lftp import Lftp, LftpError, LftpJobStatus
 from model import Model, ModelError, ModelFile
 from system import SystemFile
+from tests.unittests.test_lftp.test_lftp_late_reply import StreamSpawn
 
 S = ModelFile.State
 Action = Controller.Command.Action
@@ -136,12 +137,22 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             process.pop_latest_result.return_value = None
         return pc
 
-    def _cycle(self, *, remote=None, local=None, job=None, validating=False, passed=False, failed=None):
+    def _cycle(
+        self,
+        *,
+        remote=None,
+        local=None,
+        job=None,
+        job_type=LftpJobStatus.Type.MIRROR,
+        validating=False,
+        passed=False,
+        failed=None,
+    ):
         """One update + auto-queue cycle. Returns (root state, validation queued, remote delete sent)."""
         now = datetime.now()
         for process, files in ((self.pc.remote_scan_process, remote), (self.pc.local_scan_process, local)):
             process.pop_latest_result.return_value = files and ScannerResult(timestamp=now, files=files)
-        jobs = [LftpJobStatus(1, LftpJobStatus.Type.MIRROR, job, "Show", "")] if job else []
+        jobs = [LftpJobStatus(1, job_type, job, "Show", "")] if job else []
         self.pc.lftp.status.return_value = jobs
         statuses = [ValidateStatus("Show", True, ValidateStatus.State.VALIDATING)] if validating else []
         self.validate.worker.pop_latest_statuses.return_value = (
@@ -953,6 +964,69 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.queue_command.assert_called_once()
         self._run_auto_commands()
         self.pc.lftp.queue.assert_called_once()
+
+    def test_running_job_stays_downloading_after_another_queue_times_out(self):
+        """Its late reply read as the job list said that nothing was running (#915)"""
+        self._build(auto_validate=False, auto_queue=True)
+        fake = StreamSpawn("lftp", [])
+        with patch("lftp.lftp.pexpect.spawn", return_value=fake):
+            lftp = Lftp(address="h", port=22, user="u", password=None)
+        lftp.set_base_remote_dir_path("/r")
+        lftp.set_base_local_dir_path("/l")
+        self.pc.lftp.status.side_effect = lftp.status
+        self.pc.lftp.queue.side_effect = lftp.queue
+
+        partial, complete = [_folder(ep1=5)], [_folder(ep1=10), SystemFile("Other", 7)]
+        self._cycle(remote=complete[:1], local=partial)
+        self._run_auto_commands()
+        self.assertEqual((S.DOWNLOADING, False, False), self._cycle())
+
+        self.assertEqual((S.DOWNLOADING, False, False), self._cycle(remote=complete))
+        fake.stall = 1
+        self._run_auto_commands()  # queues Other
+        for local in (complete[:1], None, None):  # every file is there, but the job goes on
+            self.assertEqual((S.DOWNLOADING, False, False), self._cycle(local=local))
+            self.assertFalse(self._run_auto_commands())
+        self.assertEqual(set(), self.persist.downloaded_file_names)
+        self.assertEqual(["Show", "Other"], [c.args[0] for c in self.pc.lftp.queue.call_args_list])
+
+    def _auto_queue_refused_by_lftp(self, remote: SystemFile):
+        self._build(auto_validate=False, auto_queue=True)
+        self._cycle(remote=[remote])
+        self.pc.lftp.status.side_effect = self.pc.lftp.queue.side_effect = LftpError("no answer")
+        self._run_auto_commands()
+        self.pc.lftp.queue.assert_called_once()
+
+    def test_auto_queue_that_lftp_refused_is_sent_again_once_it_answers(self):
+        """AutoQueue sends it once, so it would never be downloaded (#937)"""
+        self._auto_queue_refused_by_lftp(_folder(ep1=10))
+        for _ in range(2):
+            self._cycle()
+            self._run_auto_commands()
+        self.pc.lftp.queue.assert_called_once()  # each try can block for 10 s
+
+        self.pc.lftp.status.side_effect = self.pc.lftp.queue.side_effect = None
+        self._cycle()
+        for _ in range(2):
+            self._run_auto_commands()
+            self.assertEqual(2, self.pc.lftp.queue.call_count)
+            self.assertEqual(S.DOWNLOADING, self._cycle(job=LftpJobStatus.State.RUNNING)[0])
+        holding = [c for c in self.logger.info.call_args_list if c[0][0].startswith("Holding queue")]
+        self.assertEqual(1, len(holding))
+
+    def test_auto_queue_that_lftp_refused_does_not_start_a_second_job(self):
+        for state in (LftpJobStatus.State.RUNNING, LftpJobStatus.State.QUEUED):
+            for remote, job_type in (
+                (_folder(ep1=10), LftpJobStatus.Type.MIRROR),
+                (SystemFile("Show", 10), LftpJobStatus.Type.PGET),
+            ):
+                with self.subTest(state=state, is_dir=remote.is_dir):
+                    self._auto_queue_refused_by_lftp(remote)
+                    self.pc.lftp.status.side_effect = self.pc.lftp.queue.side_effect = None
+                    self._cycle(job=state, job_type=job_type)
+                    self._run_auto_commands()
+                    self.pc.lftp.queue.assert_called_once()
+                    self.assertTrue(self.pipeline.command_queue.empty())
 
     def test_held_auto_queue_is_dropped_by_a_local_delete(self):
         for held_first in (True, False):
