@@ -3,6 +3,7 @@
 import logging
 import os
 import sys
+import threading
 import time
 import unittest
 from typing import override
@@ -463,6 +464,42 @@ class TestExtractDispatch(unittest.TestCase):
         }
         self.assertEqual(3, self.mock_extract_archive.call_count)
         self.assertEqual(golden_calls, self.actual_calls)
+
+    @timeout_decorator.timeout(20)
+    def test_extract_dir_extracts_each_rar_set_once(self):
+        self.mock_is_archive.return_value = True
+        self.dispatch.add_listener(self.listener)
+        for names, extracted in (
+            (["x.part1.rar", "x.part2.rar", "x.part3.rar"], ["x.part1.rar"]),
+            (["x.part10.rar", "x.part2.rar", "x.part1.rar"], ["x.part1.rar"]),
+            (["x.part01.rar", "x.part02.rar", "x.part10.rar"], ["x.part01.rar"]),
+            (["x.part001.rar", "x.part002.rar"], ["x.part001.rar"]),
+            (["X.PART1.RAR", "X.PART2.RAR"], ["X.PART1.RAR"]),
+            (["x.part1.rar", "x.part2.rar", "y.part1.rar", "y.part2.rar"], ["x.part1.rar", "y.part1.rar"]),
+            # Linux tells these apart, so they are two sets
+            (["x.part1.rar", "X.part1.rar"], ["x.part1.rar", "X.part1.rar"]),
+            (["movie.part1.rar"], ["movie.part1.rar"]),
+            # Without its first part a set can't be extracted: one try, so that the item fails
+            (["y.part3.rar", "y.part2.rar", "x.rar"], ["y.part2.rar", "x.rar"]),
+            # Not a part number
+            (["x.part1.rar", "x.part2.extras.rar"], ["x.part1.rar", "x.part2.extras.rar"]),
+            (["X.RAR", "X.R00", "X.R01"], ["X.RAR"]),
+        ):
+            with self.subTest(names):
+                done = threading.Event()
+                self.listener.extract_completed.side_effect = lambda *_, done=done: done.set()
+                self.mock_extract_archive.reset_mock()
+                folder = ModelFile("a", True)
+                for name in names:
+                    child = ModelFile(name, False)
+                    child.local_size = 10
+                    folder.add_child(child)
+                self.dispatch.extract(self._make_req(folder))
+                self.assertTrue(done.wait(5))
+                self.assertEqual(
+                    [os.path.join(self.local_path, "a", name) for name in extracted],
+                    [call.kwargs["archive_path"] for call in self.mock_extract_archive.call_args_list],
+                )
 
     # noinspection SpellCheckingInspection
     @timeout_decorator.timeout(2)

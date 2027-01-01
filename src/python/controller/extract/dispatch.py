@@ -221,10 +221,21 @@ class ExtractDispatch:
         :param task:
         :return:
         """
+        # In a set named x.part1.rar, x.part2.rar, ... 7z reads the other parts itself: keep only the lowest one
+        part_name = re.compile(r"\.part(\d+)\.rar$", re.IGNORECASE)
+        lowest_part: dict[str, int] = {}
+        for archive_path, _ in task.archive_paths:
+            if match := part_name.search(archive_path):
+                rar_set, part = archive_path[: match.start()], int(match[1])
+                lowest_part[rar_set] = min(part, lowest_part.get(rar_set, part))
+
         # Filter out any rxx files for a split rar
         filtered_paths: list[tuple[str, str]] = []
         for archive_path, out_path in task.archive_paths:
+            match = part_name.search(archive_path)
+            if match and int(match[1]) > lowest_part[archive_path[: match.start()]]:
+                continue
             file_ext = os.path.splitext(os.path.basename(archive_path))[1]
-            if not re.match(r"^\.r\d{2,}$", file_ext):
+            if not re.match(r"^\.r\d{2,}$", file_ext, re.IGNORECASE):
                 filtered_paths.append((archive_path, out_path))
         task.archive_paths = filtered_paths

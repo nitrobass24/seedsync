@@ -1,5 +1,6 @@
 """Extraction touches only its own output (#1000, #1001). Real 7z on real files."""
 
+import base64
 import bz2
 import errno
 import io
@@ -20,6 +21,13 @@ from controller.extract import Extract, ExtractDispatch, ExtractError, ExtractRe
 from model import ModelFile
 
 DATA = b"extracted data\n"
+
+# Made with: rar a -m0 -ma5 -v1200b movie.rar movie.mkv, where movie.mkv is DATA 200 times. Each part: zlib, base 85.
+RAR_PARTS = (
+    b"c-jj}EK-zWXJp8IsG-iy$jZ*h#>m*v(7=$9Zk?*mB+NaTgJp;Kl4hp7K-LQl42+z)`DK}@db!zUT+G7DILxyj2;62%ttcr<OfE@HQAkNFN#q*kj&eu2Bb(dp9;n95%EHJ%Z2$m9Oq5&",
+    b"c-jj}EK-zWXJlA;=*TG^MpkxaMm9#qhK2?P`{fs&t20S+PvT(NA-<%U>5#|QqYVs<oVodBnW=iY*=1bJ!pk_!vmXfDW=l~>Ni0d^O06g<N=z<E9p#R4N4X=K+wC5x#>~pX$UtoX0NJIM=>",
+    b"c-jj}EK-zWXJqg?>g~eA$jZ*l#Ky?j(9poJt1iMqor#-!GCRu-@g>bnb&d168yFZlbMwnGQ}uGQ%ea_@mvNY9KM=UhmReC#l$czSnxc@BSdz#!${pp7atD?xTOJn3%*w(50Izyw7y",
+)
 
 
 def gzip_bytes(stored_name: bytes) -> bytes:
@@ -282,3 +290,26 @@ class TestExtractOwnOutput(unittest.TestCase):
             with self.subTest(stored_name), self.assertRaisesRegex(ExtractError, "link is in the way"):
                 Extract.extract_archive(self.write("archives/a.gz", gzip_bytes(stored_name)), self.out)
             self.assertEqual(before, self.tree())
+
+    def extract_rar_parts(self, *numbers: int) -> tuple[list, int]:
+        """Extract a folder with these parts of the set; returns what the listener got and the number of 7z runs."""
+        item = ModelFile("Top", True)
+        for number in numbers:
+            part = zlib.decompress(base64.b85decode(RAR_PARTS[number - 1]))
+            self.write(f"out/Top/movie.part{number}.rar", part)
+            child = ModelFile(f"movie.part{number}.rar", False)
+            child.local_size = len(part)
+            item.add_child(child)
+        with patch.object(Extract, "extract_archive", side_effect=Extract.extract_archive) as extract:
+            listener = self.dispatch(ExtractRequest(item, self.out, self.out))
+        return listener.mock_calls, extract.call_count
+
+    def test_multi_part_rar_is_extracted_once(self):
+        for order in ((1, 2, 3), (3, 1, 2)):
+            with self.subTest(order=order):
+                self.assertEqual(([call.extract_completed("Top", True, None)], 1), self.extract_rar_parts(*order))
+                self.assertEqual(DATA * 200, self.tree()["out/Top/movie.mkv"])
+                shutil.rmtree(self.out)
+
+    def test_multi_part_rar_without_its_first_part_fails_after_one_try(self):
+        self.assertEqual(([call.extract_failed("Top", True, None)], 1), self.extract_rar_parts(2, 3))
