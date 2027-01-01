@@ -392,12 +392,20 @@ class CommandPipeline:
         if deleting is not None:
             return f"A local delete or cleanup is in progress for '{deleting}'"
         # The result would be recorded for the root, new files included (#881)
+        validating = self._validation_reason(name, pc)
+        if validating is not None:
+            return validating
         root = name.split("/", 1)[0]
-        if persist_key(pc.pair_id, root) in self.pending_validation_keys:
-            return f"A validation is in progress for '{root}'"
         # Its end starts the root's move, which would take along what lftp is writing
         if persist_key(pc.pair_id, root) in self.pending_extraction_keys:
             return f"An extraction is in progress for '{root}'"
+        return None
+
+    def _validation_reason(self, name: str, pc: PairContext) -> str | None:
+        """Why what a check reads can't be changed: one of `name`'s root is requested or running."""
+        root = name.split("/", 1)[0]
+        if persist_key(pc.pair_id, root) in self.pending_validation_keys:
+            return f"A validation is in progress for '{root}'"
         return None
 
     def _hold_queue(self, command: Command, file: ModelFile, pc: PairContext, deferred: list[Command]) -> bool:
@@ -742,6 +750,7 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the DELETE_REMOTE action. Returns True on success, False on failure/deferred."""
+        validating = self._validation_reason(command.filename, pc)
         if command.auto and _is_repeat(command, [c for c in deferred if c.auto]):
             return False  # AutoQueue sends one for each finished state; one delete covers them all
         if command.auto and (
@@ -752,6 +761,7 @@ class CommandPipeline:
             or is_local_copy_deleted(command.filename, pc)
             # Its move is due but waits, so the copy in staging may be the only one
             or command.filename in pc.held_moves
+            or validating is not None
         ):
             deferred.append(command)
             return False
@@ -778,7 +788,8 @@ class CommandPipeline:
                 f"Remote file '{command.filename}' cannot be deleted in state {file.state!s}",
             )
             return False
-        conflict = self._job_conflict(file, pc)
+        # The check would pass without having compared what is deleted (#979)
+        conflict = self._job_conflict(file, pc) or validating
         if conflict is not None:
             _notify_failure(command, conflict)
             return False

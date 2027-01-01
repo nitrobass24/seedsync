@@ -580,7 +580,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.assertEqual((S.DOWNLOADED, False, True), self._cycle(remote=[_folder(ep1=20)], local=local))
         self.assertTrue(self._run_auto_commands())
 
-    def test_deferred_auto_delete_is_dropped_when_a_check_was_requested(self):
+    def test_deferred_auto_delete_waits_when_a_check_was_requested(self):
         self._defer_auto_delete(auto_validate=False)
         with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
             # The deferred delete is still ahead of it in the queue
@@ -589,6 +589,9 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             self.pipeline.active_command_processes.clear()
             self.pipeline.step()
         delete_process.assert_not_called()
+        # Too quick to show as Validating, so no change of state has AutoQueue send another
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(failed=self._error()))
+        self.assertTrue(self._run_auto_commands())
 
     def test_auto_delete_waits_for_an_lftp_status(self):
         """The model can't show a job that is downloading the folder again until lftp answers"""

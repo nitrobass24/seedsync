@@ -204,10 +204,7 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
                     self.remote[:] = ["Show/ep1"]
                     self.request_check(auto)
                     self.persist.corrupt_file_names.update(corrupt)
-                    with patch("controller.command_pipeline.DeleteRemoteProcess") as delete:
-                        delete.return_value.is_alive.return_value = False
-                        self.send(Action.DELETE_REMOTE, "Show/ep1").on_success.assert_called_once_with()
-                    self.remote[:] = ["Show/"]  # the folder stays
+                    self.remote[:] = ["Show/"]  # on the server itself; the folder stays
                     self.finish_check()
                     self.assertEqual(corrupt, self.persist.corrupt_file_names)
                     self.assertEqual(set(), self.persist.validated_file_names)
@@ -223,6 +220,21 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
                     self.on_listing = lambda deleted=deleted: self.delete(deleted)
                     self.finish_check()
                     self.assertEqual({KEY}, self.persist.corrupt_file_names)
+
+    def test_remote_delete_is_refused_until_the_check_has_ended(self):
+        """#979: the check would pass without having compared the deleted file"""
+        for auto in (False, True):
+            for name in ("Show/ep1", "Show/Sub", "Show"):
+                with self.subTest(auto=auto, name=name):
+                    self.setUp()
+                    self.request_check(auto)
+                    with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
+                        refused = self.send(Action.DELETE_REMOTE, name)
+                        refused.on_failure.assert_called_once_with("A validation is in progress for 'Show'")
+                        delete_process.assert_not_called()
+                        self.finish_check()
+                        self.assertEqual(S.VALIDATED, self.state("Show"))
+                        self.send(Action.DELETE_REMOTE, name).on_success.assert_called_once_with()
 
     def test_wrong_checksum_counts_when_a_remote_file_vanishes_during_the_check(self):
         for auto in (False, True):
