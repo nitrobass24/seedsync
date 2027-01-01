@@ -207,6 +207,37 @@ class TestSshcpOutputMatching(unittest.TestCase):
         self.assertNotIn("S3CRET", "".join(logs.output))
 
     @timeout_decorator.timeout(10)
+    def test_password_is_not_sent_to_a_server_that_does_not_ask(self):
+        output = "a.txt\nPassword: \npassword: 1\n"
+        for password in (None, "S3CRET"):
+            sshcp = self._sshcp(password, (), output)
+            with (
+                self.subTest(password=password),
+                patch.object(pexpect.spawn, "sendline") as sendline,
+                self.assertLogs(sshcp.logger, "DEBUG") as logs,
+            ):
+                if password is None:
+                    self.assertEqual(output.strip().encode(), sshcp.shell("scan"))
+                else:
+                    # Login without the configured password is an error, whatever the output
+                    with self.assertRaisesRegex(SshcpError, "^Unknown error - a.txt"):
+                        sshcp.shell("scan")
+                sendline.assert_not_called()
+                self.assertNotIn("S3CRET", "".join(logs.output))
+
+    @timeout_decorator.timeout(10)
+    def test_first_prompt_accepts_every_form_ssh_prints(self):
+        for prompt in (
+            self.PROMPT,
+            self.PROMPT_KBD,
+            self.PROMPT_KBD_LINES,
+            "\rDOMAIN/user@host's password: ",
+            "Some banner\r\n\r(DOMAIN/user@::1) Password: ",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(b"out", self._sshcp("S3CRET", (prompt,), "out").shell("scan"))
+
+    @timeout_decorator.timeout(10)
     def test_repeated_password_prompt_is_incorrect_password(self):
         # The second prompt is never answered: anything but an immediate match hangs
         denied = "\nPermission denied, please try again.\r\n"
