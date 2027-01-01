@@ -35,6 +35,9 @@ from .validate import ValidateProcess, ValidateRequest
 from .validation_retries import ValidationRetries
 from .worker_supervisor import WorkerSupervisor
 
+# How often an automatic Queue is sent before its LftpError counts as a failure
+MAX_AUTO_QUEUE_TRIES = 3
+
 _PGET_STATUS_SUFFIX = Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status"
 
 
@@ -196,6 +199,7 @@ class CommandPipeline:
                 _callback.on_failure(_msg)
 
         deferred: list[Command] = []
+        superseded: set[tuple[str | None, str]] = set()
         self._unconfirmed_queues = [(pc, path) for pc, path in self._unconfirmed_queues if pc.lftp_job_names is None]
 
         while not self.command_queue.empty():
@@ -218,20 +222,26 @@ class CommandPipeline:
 
             if not success:
                 continue
+            if command.action in (Command.Action.QUEUE, Command.Action.DELETE_REMOTE):
+                superseded.add((pc.pair_id, command.filename))
 
             for callback in command.callbacks:
                 callback.on_success()
 
-        # A held AutoQueue Queue would download again what the user just deleted
-        deleting = {
-            (wrapper.deletes_local_of.pair_id, wrapper.filename)
-            for wrapper in self.active_command_processes
-            if wrapper.deletes_local_of is not None and wrapper.deletes_all
-        }
+        self._keep_deferred(deferred, superseded)
+
+    def _keep_deferred(self, deferred: list[Command], superseded: set[tuple[str | None, str]]) -> None:
+        """Put commands back to retry, except AutoQueue Queues that would download again
+        what was just queued or deleted. `superseded`: (pair id, name) of those."""
+        drop = dict.fromkeys(superseded, "it was queued, or deleted remotely, in the meantime")
+        for wrapper in self.active_command_processes:
+            if wrapper.deletes_local_of is not None and wrapper.deletes_all:
+                drop[(wrapper.deletes_local_of.pair_id, wrapper.filename)] = "a local delete of it is running"
         self._deferred = []
         for cmd in deferred:
-            if cmd.action == Command.Action.QUEUE and (cmd.pair_id, cmd.filename) in deleting:
-                self._logger.info(f"Dropping queue of '{cmd.filename}': a local delete of it is running")
+            reason = drop.get((cmd.pair_id, cmd.filename))
+            if cmd.action == Command.Action.QUEUE and reason is not None:
+                self._logger.info(f"Dropping queue of '{cmd.filename}': {reason}")
                 continue
             self._deferred.append(cmd)
             self.command_queue.put(cmd)
@@ -297,7 +307,9 @@ class CommandPipeline:
             exclude = parse_exclude_patterns(self._context.config.general.exclude_patterns)
             pc.lftp.queue(command.filename, file.is_dir, exclude_patterns=exclude)
         except LftpError as e:
-            if command.auto:  # AutoQueue sends it once (#937)
+            command.lftp_errors += 1
+            # AutoQueue sends it once (#937). Not forever: the send may be what kills lftp
+            if command.auto and command.lftp_errors < MAX_AUTO_QUEUE_TRIES:
                 self._defer_queue(command, f"Lftp error: {e!s}", deferred)
                 return False
             _notify_failure(command, f"Lftp error: {e!s}")

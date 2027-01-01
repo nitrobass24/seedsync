@@ -1028,6 +1028,46 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                     self.pc.lftp.queue.assert_called_once()
                     self.assertTrue(self.pipeline.command_queue.empty())
 
+    def test_held_auto_queue_is_dropped_when_the_user_queues_the_file(self):
+        """The user's job can end before a status lists it: then the file looks free again"""
+        self._auto_queue_refused_by_lftp(_folder(ep1=10))
+        self._cycle()
+        self.pc.lftp.queue.side_effect = None
+        self._command(Action.QUEUE, "Show").on_success.assert_called_once_with()
+        self.assertEqual(2, self.pc.lftp.queue.call_count)
+        self._cycle(local=[_folder(ep1=10)])
+        self.pc.lftp.status.side_effect = None
+        self._cycle()
+        self._run_auto_commands()
+        self.assertEqual(2, self.pc.lftp.queue.call_count)
+
+    def test_held_auto_queue_is_dropped_by_a_remote_delete(self):
+        self._auto_queue_refused_by_lftp(_folder(ep1=10))
+        self._cycle()
+        with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
+            self._command(Action.DELETE_REMOTE, "Show").on_success.assert_called_once_with()
+        delete_process.return_value.start.assert_called_once_with()
+        self.pc.lftp.status.side_effect = self.pc.lftp.queue.side_effect = None
+        self._cycle()
+        self._run_auto_commands()
+        self.pc.lftp.queue.assert_called_once()
+
+    def test_auto_queue_that_keeps_failing_is_given_up(self):
+        """If the send itself kills lftp, each try also ends the pair's other jobs"""
+        self._auto_queue_refused_by_lftp(_folder(ep1=10))
+        for _ in range(5):  # no tries while lftp is down
+            self._cycle()
+            self._run_auto_commands()
+        self.pc.lftp.queue.assert_called_once()
+        self.logger.warning.reset_mock()
+        self.pc.lftp.status.side_effect = None
+        for _ in range(5):
+            self._cycle()
+            self._run_auto_commands()
+        self.assertEqual(3, self.pc.lftp.queue.call_count)
+        self.logger.warning.assert_called_once_with("Command failed. Lftp error: no answer")
+        self.assertTrue(self.pipeline.command_queue.empty())
+
     def test_held_auto_queue_is_dropped_by_a_local_delete(self):
         for held_first in (True, False):
             with self.subTest(held_first=held_first):
