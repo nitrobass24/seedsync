@@ -256,7 +256,9 @@ class Seedsync:
         controller = Controller(self.context, self.controller_persist)
 
         # Create webhook notifier
-        webhook_notifier = WebhookNotifier(self.context.config, self.context.logger)
+        webhook_notifier = WebhookNotifier(
+            self.context.config, self.context.logger, controller.is_replaced_by_other_pair
+        )
         controller.add_model_listener(webhook_notifier)
 
         # Create arr notifier (Sonarr/Radarr integration)
@@ -264,6 +266,7 @@ class Seedsync:
             self.context.integrations_config,
             self.context.path_pairs_config,
             self.context.logger,
+            controller.is_replaced_by_other_pair,
         )
         controller.add_model_listener(arr_notifier)
 

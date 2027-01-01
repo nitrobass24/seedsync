@@ -2,6 +2,7 @@ import json
 import logging
 import threading
 import urllib.request
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 
@@ -13,7 +14,13 @@ from model import IModelListener, ModelFile
 class WebhookNotifier(IModelListener):
     """Sends webhook POST notifications on file state changes."""
 
-    def __init__(self, config: Config, logger: logging.Logger):
+    def __init__(
+        self,
+        config: Config,
+        logger: logging.Logger,
+        is_replaced_by_other_pair: Callable[[ModelFile], bool] = lambda _: False,
+    ):
+        self._is_replaced_by_other_pair = is_replaced_by_other_pair
         self._config = config
         self._logger = logger.getChild("WebhookNotifier")
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="WebhookNotifier")
@@ -36,6 +43,8 @@ class WebhookNotifier(IModelListener):
 
         event_type = self._resolve_event_type(new_file.state)
         if not event_type:
+            return
+        if event_type == "download_complete" and self._is_replaced_by_other_pair(new_file):
             return
 
         timestamp = datetime.now(UTC).isoformat()

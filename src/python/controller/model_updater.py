@@ -127,6 +127,7 @@ class ModelUpdater:
         # validation, so without its result the root would read Downloaded again and be
         # validated a second time, racing the remote delete a pass allows (#881).
         self._process_validation_results(latest_validated_results, latest_failed_validations)
+        self._forget_checks_of_changing_files()
         self._forget_scanned_deletes()
 
         new_model = self._build_aggregate_model()
@@ -559,7 +560,7 @@ class ModelUpdater:
             pc = self._pipeline.find_pair_by_id(result.pair_id)
             if pc is not None and is_local_copy_deleted(result.name, pc):
                 # What is left may be another copy, even one known to be Corrupt
-                self._logger.info(f"Ignoring the passed validation of '{result.name}': its local copy was deleted")
+                self._logger.info(f"Ignoring the passed validation of '{result.name}': its local copy changed")
                 continue
             self._logger.info(f"Validation passed for '{result.name}'")
             self._pipeline.validation_retries.settled(pkey)
@@ -572,6 +573,14 @@ class ModelUpdater:
             pkey = persist_key(result.pair_id, result.name)
             self._pipeline.pending_validation_keys.discard(pkey)
             pc = self._pipeline.find_pair_by_id(result.pair_id)
+            if (
+                pc is not None
+                and self._pipeline.auto_validate_enabled  # or nothing would check it again
+                and any(name.split("/", 1)[0] == result.name for name in pc.replaced_since_scan)
+            ):
+                self._logger.info(f"Ignoring the failed validation of '{result.name}': its local copy changed")
+                self._pipeline.validation_retries.unsettled(pkey)
+                continue
             misses_only_deleted = pc is not None and self._misses_only_deleted_files(result, pc)
             if misses_only_deleted and not result.has_errors:
                 # As for a pass: it says nothing about what is left, so a Corrupt record stays
@@ -596,7 +605,7 @@ class ModelUpdater:
     def _misses_only_deleted_files(result: ValidateFailedResult, pc: PairContext) -> bool:
         """True if all the check found wrong is that files a Delete Local removed are missing.
         A wrong checksum, or a file missing for another reason, still counts (#956)."""
-        deleted = tuple(name + "/" for name in pc.deleted_since_scan)
+        deleted = tuple(name + "/" for name in pc.deleted_since_scan.keys() - pc.replaced_since_scan)
         return bool(result.missing_files) and all((file + "/").startswith(deleted) for file in result.missing_files)
 
     def _retry_failed_moves(self) -> None:
@@ -785,6 +794,17 @@ class ModelUpdater:
             (file, size) for file, size in pc.model_builder.complete_active_files() if not (file + "/").startswith(busy)
         )
 
+    def _forget_checks_of_changing_files(self) -> None:
+        """Repeated while a job or move runs, so what is recorded meanwhile is dropped too, and
+        the other pairs start nothing on the file before it was seen ended. With staging on,
+        only a move changes the shared folder."""
+        for pc in self._pair_contexts:
+            jobs = pc.last_known_job_names | self._pipeline.unconfirmed_job_names(pc)
+            if pc.effective_local_path != pc.local_path:
+                jobs = set[str]()  # they write to staging
+            moves = {move.file_name for move in self._pipeline.active_move_processes if move.pair_id == pc.pair_id}
+            self._pipeline.forget_checks_in_shared_folder(jobs | moves, pc)
+
     def _forget_scanned_deletes(self) -> None:
         """Forget each Delete Local whose effect is in this cycle's scans. A pass from
         before it doesn't vouch for what is left, such as an older copy in local_path
@@ -801,6 +821,7 @@ class ModelUpdater:
                     and not self._pipeline.has_active_command(root)  # another Delete Local of it
                 ):
                     del pc.deleted_since_scan[name]
+                    pc.replaced_since_scan.discard(name)
                     self._persist.validated_until_restart.discard(key)
                     if key in self._persist.validated_file_names:
                         self._persist.validated_file_names.discard(key)
@@ -812,6 +833,8 @@ class ModelUpdater:
         finished (Stop, an error), so it is only recorded as downloaded once a scan has it
         complete (see _handle_downloaded_file)."""
         pc.lftp_job_names = None if lftp_statuses is None else {s.name for s in lftp_statuses}
+        if pc.lftp_job_names is not None:
+            pc.last_known_job_names = pc.lftp_job_names
         if lftp_statuses is not None:
             current_downloading = {s.name for s in lftp_statuses if s.state == LftpJobStatus.State.RUNNING}
             just_completed = pc.prev_downloading_file_names - current_downloading

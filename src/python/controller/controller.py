@@ -537,5 +537,10 @@ class Controller:
         Controller thread only."""
         return self.__pipeline.pending_validation_keys
 
+    def is_replaced_by_other_pair(self, file: ModelFile) -> bool:
+        """True if the root's local copy is not from its own pair's last download.
+        Controller thread only."""
+        return self.__pipeline.is_replaced_by_other_pair(file)
+
     def queue_command(self, command: Command):
         self.__pipeline.queue(command)
