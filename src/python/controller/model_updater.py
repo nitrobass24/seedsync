@@ -565,12 +565,13 @@ class ModelUpdater:
             pkey = persist_key(result.pair_id, result.name)
             self._pipeline.pending_validation_keys.discard(pkey)
             pc = self._pipeline.find_pair_by_id(result.pair_id)
-            if pc is not None and self._misses_only_deleted_files(result, pc):
+            misses_only_deleted = pc is not None and self._misses_only_deleted_files(result, pc)
+            if misses_only_deleted and not result.has_errors:
                 # As for a pass: it says nothing about what is left, so a Corrupt record stays
                 self._logger.info(f"Ignoring the failed validation of '{result.name}': it only misses deleted files")
                 continue
             self._logger.error(f"Validation failed for '{result.name}': {result.error_message}")
-            if result.is_checksum_mismatch:
+            if result.is_checksum_mismatch and not misses_only_deleted:
                 # Checksum mismatch -- mark as corrupt
                 self._pipeline.validation_retries.settled(pkey)
                 self._persist.corrupt_file_names.add(pkey)
