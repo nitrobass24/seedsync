@@ -271,6 +271,35 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                     self._cycle()
                     self._command(Action.QUEUE, name).on_success.assert_called_once_with()
 
+    def _nested_folder_job_with_all_files_complete(self):
+        """lftp still lists Show/Sub, which reads Downloaded by the size of its files"""
+        self._build(auto_validate=False)
+        show = SystemFile("Show", 10, True)
+        sub = SystemFile("Sub", 10, True)
+        sub.add_child(SystemFile("ep1", 10))
+        show.add_child(sub)
+        self._cycle(remote=[show])
+        self._command(Action.QUEUE, "Show/Sub").on_success.assert_called_once_with()
+        self._job_cycle("Show/Sub")
+        self.assertEqual((S.DOWNLOADED, False, True), self._job_cycle("Show/Sub", local=[show]))
+
+    def test_commands_are_refused_until_lftp_has_ended_a_nested_folders_job(self):
+        """#934, #935"""
+        refused = "'Show/Sub' is already queued/downloading"
+        for action, name in ((Action.VALIDATE, "Show"), (Action.QUEUE, "Show"), (Action.QUEUE, "Show/Sub")):
+            with self.subTest(action=action, name=name):
+                self._nested_folder_job_with_all_files_complete()
+                self._command(action, name).on_failure.assert_called_once_with(refused)
+                self._cycle()
+                self._command(action, name).on_success.assert_called_once_with()
+
+    def test_auto_delete_waits_until_lftp_has_ended_a_nested_folders_job(self):
+        """AutoQueue sends it when the row turns Downloaded, which is before that, and not again"""
+        self._nested_folder_job_with_all_files_complete()
+        self.assertFalse(self._run_auto_commands())
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle())
+        self.assertTrue(self._run_auto_commands())
+
     def test_auto_queue_during_a_job_starts_no_second_one_after_it(self):
         """The scan that shows all of it downloaded comes in after the job is gone"""
         for running in ("Show", "Show/ep1"):

@@ -434,8 +434,9 @@ class CommandPipeline:
         return self.find_overlapping_local_delete(name, pc) is not None
 
     def _job_conflict(self, file: ModelFile, pc: PairContext) -> str | None:
-        """`_find_active_job_conflict`, plus accepted Queues that the model
-        can't show as active yet."""
+        """`_find_active_job_conflict`, plus jobs the model doesn't show as active:
+        accepted Queues it can't show yet, and a nested folder's job once all of its
+        files are at full size."""
         conflict = self._find_active_job_conflict(file)
         if conflict is not None:
             return conflict
@@ -443,6 +444,9 @@ class CommandPipeline:
         for pair, queued in self._unconfirmed_queues:
             if pair is pc and _overlaps(path, queued):
                 return f"'{queued}' was just queued, which overlaps '{path}'"
+        for job in pc.lftp_job_names or ():
+            if _overlaps(path, job):
+                return f"'{job}' is already queued/downloading"
         return None
 
     def _files_changing_reason(self, command: Command, file: ModelFile, pc: PairContext) -> str | None:
@@ -731,7 +735,8 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the DELETE_REMOTE action. Returns True on success, False on failure/deferred."""
-        validating = self._validation_reason(command.filename, pc)
+        # A check would pass without having compared what is deleted (#979)
+        busy = self._job_conflict(file, pc) or self._validation_reason(command.filename, pc)
         if command.auto and _is_repeat(command, [c for c in deferred if c.auto]):
             return False  # AutoQueue sends one for each finished state; one delete covers them all
         if command.auto and (
@@ -742,7 +747,8 @@ class CommandPipeline:
             or is_local_copy_deleted(command.filename, pc)
             # Its move is due but waits, so the copy in staging may be the only one
             or command.filename in pc.held_moves
-            or validating is not None
+            # Also by a job of a nested folder that lftp still lists after the row turned Downloaded
+            or busy is not None
         ):
             deferred.append(command)
             return False
@@ -769,10 +775,8 @@ class CommandPipeline:
                 f"Remote file '{command.filename}' cannot be deleted in state {file.state!s}",
             )
             return False
-        # The check would pass without having compared what is deleted (#979)
-        conflict = self._job_conflict(file, pc) or validating
-        if conflict is not None:
-            _notify_failure(command, conflict)
+        if busy is not None:
+            _notify_failure(command, busy)
             return False
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
