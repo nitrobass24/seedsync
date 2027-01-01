@@ -67,7 +67,8 @@ class Command:
         self.auto = auto
         # Must still hold for the file when the command runs, which can be cycles later
         self.recheck = recheck
-        # How often lftp failed to take it
+        # How often lftp failed on it, not counting when it wasn't sent because an earlier
+        # command was still unanswered
         self.lftp_errors = 0
         self.callbacks: list[Command.ICallback] = []
 

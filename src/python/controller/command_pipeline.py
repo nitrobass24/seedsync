@@ -231,20 +231,12 @@ class CommandPipeline:
         self._keep_deferred(deferred, superseded)
 
     def _keep_deferred(self, deferred: list[Command], superseded: set[tuple[str | None, str]]) -> None:
-        """Put commands back to retry, except AutoQueue Queues that would download again
-        what was just queued or deleted. `superseded`: (pair id, name) of those."""
+        """Put commands back to retry, except AutoQueue Queues of what was queued or deleted
+        remotely in this step (`superseded`: pair id, name) or is being deleted locally."""
         drop = dict.fromkeys(superseded, "it was queued, or deleted remotely, in the meantime")
         for wrapper in self.active_command_processes:
             if wrapper.deletes_local_of is not None and wrapper.deletes_all:
                 drop[(wrapper.deletes_local_of.pair_id, wrapper.filename)] = "a local delete of it is running"
-        for cmd in deferred:
-            pc = self._get_pair_context_for_command(cmd)
-            if (
-                pc is not None
-                and not cmd.auto
-                and cmd.action in (Command.Action.DELETE_LOCAL, Command.Action.DELETE_REMOTE)
-            ):
-                drop[(pc.pair_id, cmd.filename)] = "a delete of it is waiting"
         self._deferred = []
         for cmd in deferred:
             reason = drop.get((cmd.pair_id, cmd.filename))
@@ -409,6 +401,14 @@ class CommandPipeline:
         if blocked is None and command in self._deferred and pc.lftp_job_names is None:
             # Maybe deferred because lftp failed: each try can block for its whole timeout
             blocked = "the lftp status is unknown"
+        if blocked is None and any(
+            not c.auto
+            and c.action in (Command.Action.DELETE_LOCAL, Command.Action.DELETE_REMOTE)
+            and c.filename == command.filename
+            and self._get_pair_context_for_command(c) is pc
+            for c in self._deferred
+        ):
+            blocked = "a delete of it is waiting"  # dropped if that starts, sent if it is refused
         if blocked is None:
             return False
         self._defer_queue(command, blocked, deferred)

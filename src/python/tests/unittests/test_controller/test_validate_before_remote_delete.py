@@ -1119,6 +1119,42 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 callback.on_success.assert_called_once_with()
                 self.pc.lftp.queue.assert_called_once()
 
+    def _delete_local_waits_for_a_free_slot(self) -> MagicMock:
+        slots = [MagicMock(deletes_local_of=None)] * Controller.MAX_CONCURRENT_COMMAND_PROCESSES
+        self.pipeline.active_command_processes.extend(slots)
+        return self._command(Action.DELETE_LOCAL, "Show")
+
+    def test_held_auto_queue_survives_a_refused_delete(self):
+        """Nothing was deleted, so the new file must still be downloaded"""
+        self._build(auto_validate=False, auto_queue=True)
+        self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10)])
+        self.pipeline.active_move_processes.append(MagicMock(pair_id=None, file_name="Show"))
+        self._cycle(remote=[_folder(ep1=10, ep2=20)])
+        self._run_auto_commands()
+        callback = self._delete_local_waits_for_a_free_slot()
+        self.pipeline.active_command_processes.clear()
+        self.pipeline.step()
+        callback.on_failure.assert_called_once_with("A staging move is in progress for 'Show'")
+        self.pc.lftp.queue.assert_not_called()
+
+        self.pipeline.active_move_processes.clear()
+        self.pipeline.step()
+        self.pc.lftp.queue.assert_called_once()
+
+    def test_new_auto_queue_does_not_overtake_a_waiting_delete(self):
+        self._build(auto_validate=False, auto_queue=True)
+        self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=10)])
+        callback = self._delete_local_waits_for_a_free_slot()
+        self._cycle(remote=[_folder(ep1=10, ep2=20)])
+        self._run_auto_commands()
+        self.pipeline.active_command_processes.clear()
+        with patch("controller.command_pipeline.DeleteLocalProcess") as delete_process:
+            self.pipeline.step()
+        delete_process.return_value.start.assert_called_once_with()
+        callback.on_success.assert_called_once_with()
+        self.pc.lftp.queue.assert_not_called()
+        self.assertTrue(self.pipeline.command_queue.empty())
+
     def test_held_auto_queue_is_dropped_by_a_local_delete(self):
         for held_first in (True, False):
             with self.subTest(held_first=held_first):
