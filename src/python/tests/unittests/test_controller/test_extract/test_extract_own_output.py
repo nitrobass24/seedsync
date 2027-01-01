@@ -2,17 +2,22 @@
 
 import bz2
 import errno
+import io
 import lzma
 import os
 import shutil
 import struct
+import tarfile
 import tempfile
+import threading
 import unittest
+import zipfile
 import zlib
 from typing import override
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from controller.extract import Extract, ExtractError
+from controller.extract import Extract, ExtractDispatch, ExtractError, ExtractRequest
+from model import ModelFile
 
 DATA = b"extracted data\n"
 
@@ -23,6 +28,33 @@ def gzip_bytes(stored_name: bytes) -> bytes:
     body = deflate.compress(DATA) + deflate.flush()
     header = b"\x1f\x8b\x08\x08" + bytes(6) + stored_name + b"\0"
     return header + body + struct.pack("<II", zlib.crc32(DATA), len(DATA))
+
+
+def zip_bytes(files: dict[str, bytes], links: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, target in links.items():
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3  # Unix, so that the mode below counts
+            info.external_attr = 0o120777 << 16
+            archive.writestr(info, target)
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def tar_bytes(files: dict[str, bytes], links: dict[str, str], mode: str) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode=mode) as archive:
+        for name, target in links.items():
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = tarfile.SYMTYPE, target
+            archive.addfile(info)
+        for name, content in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            archive.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
 
 
 @unittest.skipUnless(shutil.which("7z"), "needs 7z")
@@ -110,3 +142,96 @@ class TestExtractOwnOutput(unittest.TestCase):
             with self.assertRaisesRegex(ExtractError, "No space left on device"):
                 Extract.extract_archive(self.write("archives/a.gz", gzip_bytes(b"movie.mkv")), self.out)
         self.assertEqual({"out/movie.mkv": b"mine"}, self.tree())
+
+    def dispatch(self, request: ExtractRequest) -> MagicMock:
+        """Run one request through the real worker; returns the listener it reported to."""
+        listener, done = MagicMock(), threading.Event()
+        listener.extract_completed.side_effect = listener.extract_failed.side_effect = lambda *_: done.set()
+        dispatch = ExtractDispatch()
+        dispatch.add_listener(listener)
+        dispatch.extract(request)
+        dispatch.start()
+        self.addCleanup(dispatch.stop)
+        self.assertTrue(done.wait(20))
+        return listener
+
+    def test_links_the_extraction_did_not_create_are_kept(self):
+        """The output folder is shared: the local folder, the Extract Path or the staging folder."""
+        in_folder = ModelFile("Top", True)
+        in_folder.add_child(ModelFile("movie.zip", False))
+        single = ModelFile("movie.zip", False)
+        for file in (single, in_folder.get_children()[0]):
+            file.local_size = 100
+        # Where the archive is, where its output goes, and the staging folder when that is on
+        for archive_in, out, staging in (
+            ("local", "local", None),
+            ("local", "extract", None),
+            ("staging", "staging", "staging"),
+            ("local", "local", "staging"),
+            ("local", "extract", "staging"),
+        ):
+            for file, folder in ((single, ""), (in_folder, "Top/")):
+                with self.subTest(archive_in=archive_in, out=out, staging=staging, item=file.name):
+                    before: dict[str, bytes | str] = {}
+                    for shared in ("local", "extract", "staging"):
+                        shutil.rmtree(os.path.join(self.root, shared), ignore_errors=True)
+                        self.write(f"{shared}/Other/ep.mkv")
+                        self.write(f"{shared}/{folder}keep")
+                        before |= {f"{shared}/Other/ep.mkv": b"mine", f"{shared}/{folder}keep": b"mine"}
+                        for link, target in {
+                            "tv": "/etc",
+                            "broken": "nowhere",
+                            "Other/link": "ep.mkv",
+                            folder + "own": "keep",
+                        }.items():
+                            os.symlink(target, os.path.join(self.root, shared, link))
+                            before[f"{shared}/{link}"] = "-> " + target
+                    archive = self.write(f"{archive_in}/{folder}movie.zip", zip_bytes({"movie.mkv": DATA}, {}))
+
+                    listener = self.dispatch(
+                        ExtractRequest(
+                            model_file=file,
+                            local_path=os.path.join(self.root, staging or "local"),
+                            out_dir_path=os.path.join(self.root, staging or out),
+                            local_path_fallback=os.path.join(self.root, "local") if staging else None,
+                            out_dir_path_fallback=os.path.join(self.root, out) if staging else None,
+                        )
+                    )
+
+                    listener.extract_completed.assert_called_once()
+                    os.remove(archive)
+                    self.assertEqual(before | {f"{out}/{folder}movie.mkv": DATA}, self.tree())
+
+    def test_link_in_an_archive_is_not_created_or_followed(self):
+        outside = os.path.join(self.root, "outside")
+        for target in ("../outside", outside, "inside"):
+            files, links = {"good.mkv": DATA, "link/victim": DATA}, {"link": target, "other": "good.mkv"}
+            for archive, content in {
+                "a.zip": zip_bytes(files, links),
+                "a.tar": tar_bytes(files, links, "w"),
+                "a.tar.gz": tar_bytes(files, links, "w:gz"),
+            }.items():
+                with self.subTest(target=target, archive=archive):
+                    self.write("outside/victim")
+                    self.write("out/inside/victim")
+                    os.symlink(outside, os.path.join(self.out, "own"))
+                    Extract.extract_archive(self.write("archives/" + archive, content), self.out)
+                    self.assertEqual(
+                        {
+                            "outside/victim": b"mine",
+                            "out/inside/victim": b"mine",
+                            "out/own": "-> " + outside,
+                            "out/good.mkv": DATA,
+                            "out/link/victim": DATA,
+                        },
+                        self.tree(),
+                    )
+                shutil.rmtree(self.out)
+
+    def test_failed_extraction_leaves_no_link_for_the_next_one(self):
+        """An archive that fails halfway must not leave a link that the next archive writes through."""
+        self.write("out/folder/keep")
+        bad = tar_bytes({"folder": DATA}, {"link": "good.mkv"}, "w")  # a file over a folder: 7z refuses
+        with self.assertRaises(ExtractError):
+            Extract.extract_archive(self.write("archives/bad.tar", bad), self.out)
+        self.assertEqual({"out/folder/keep": b"mine"}, self.tree())

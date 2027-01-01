@@ -119,29 +119,14 @@ class Extract:
         except FileNotFoundError as e:
             raise ExtractError(str(e)) from e
 
-        # Post-extraction path validation: ensure nothing escaped the output directory
-        real_out_dir = os.path.realpath(out_dir_path)
-        for dirpath, dirnames, filenames in os.walk(real_out_dir):
-            for name in filenames + dirnames:
-                full_path = os.path.realpath(os.path.join(dirpath, name))
-                if os.path.islink(os.path.join(dirpath, name)):
-                    os.remove(os.path.join(dirpath, name))
-                    continue
-                try:
-                    common = os.path.commonpath([real_out_dir, full_path])
-                except ValueError:
-                    common = None
-                if common != real_out_dir:
-                    raise ExtractError(
-                        f"Zip-slip detected: extracted path '{full_path}' escapes target directory '{real_out_dir}'"
-                    )
-
     @staticmethod
     def _run_7z(archive_path: str, out_dir_path: str):
         """Run 7z extraction with standard options."""
         try:
             result = subprocess.run(
-                ["7z", "x", "-o" + out_dir_path, "-y", "-aoa", "--", archive_path],
+                # -snl-: leave out the links in the archive, so that it can't write through one. Removing them
+                # afterwards is no option: the output folder is shared, and the user's own links look the same.
+                ["7z", "x", "-o" + out_dir_path, "-y", "-aoa", "-snl-", "--", archive_path],
                 capture_output=True,
                 text=True,
                 timeout=Extract._7Z_TIMEOUT_SECS,
