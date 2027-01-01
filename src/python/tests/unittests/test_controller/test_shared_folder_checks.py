@@ -84,7 +84,7 @@ class TestSharedFolderChecks(ControllerHarness):
             self.cycle(passed=A)  # A can't queue the file while its own check runs
         self.assertEqual([], self.deleting_pairs())
 
-    def cycle(self, passed=None, extracted=None, failed=None):
+    def cycle(self, passed=None, extracted=None, failed=None, **failure):
         now = datetime.now()
         local = [] if self.local is None else [SystemFile(self.name, self.local)]
         for pc in (self.a, self.b):
@@ -106,7 +106,12 @@ class TestSharedFolderChecks(ControllerHarness):
             if failed is None
             else [
                 ValidateFailedResult(
-                    now, self.name, False, pair_id=B, is_checksum_mismatch=True, missing_files=list(failed)
+                    now,
+                    self.name,
+                    False,
+                    pair_id=B,
+                    missing_files=list(failed),
+                    **{"is_checksum_mismatch": True, **failure},
                 )
             ]
         )
@@ -264,6 +269,18 @@ class TestSharedFolderChecks(ControllerHarness):
                 self.setUp()
                 self.start_check_then_replace()
                 self.cycle(failed=missing)
+                self.assertFalse(self.has_record("corrupt"))
+                self.job()
+                self.assert_deleted_only_after_a_new_check()
+
+    def test_check_that_could_not_compare_files_being_replaced_is_done_again_at_once(self):
+        """Files vanish while they are replaced (#973). No wait, as after other errors"""
+        for failure in ({"is_checksum_mismatch": False}, {"has_errors": True}):
+            with self.subTest(failure=failure):
+                self.doCleanups()
+                self.setUp()
+                self.start_check_then_replace()
+                self.cycle(failed=(), **failure)
                 self.assertFalse(self.has_record("corrupt"))
                 self.job()
                 self.assert_deleted_only_after_a_new_check()
@@ -461,6 +478,26 @@ class TestSharedFolderChecks(ControllerHarness):
 
     def test_staging_move_that_ends_before_the_next_cycle_drops_it_too(self):
         self.check_staging_move(seen_running=False)
+
+    def test_staging_move_that_waits_for_an_extraction_drops_the_check_when_it_starts(self):
+        self.name = "file.rar"
+        self.context.config.autoqueue.auto_extract = True
+        self.start_with_staging("validated")
+        self.cycle(extracted=A)
+        self.job(RUNNING)
+        self.send(Action.QUEUE)
+        self.finish_staged_job()
+        self.cycle(passed=A)
+        self.cycle()
+        self.MoveProcess.assert_not_called()  # held (#950)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assertEqual({}, self.b.deleted_since_scan)
+
+        self.cycle(extracted=A)
+        self.MoveProcess.return_value.start.assert_called_once_with()
+        self.assertFalse(self.has_record("validated"))
+        self.cycle(passed=B)  # of a check that read the old copy
+        self.assertFalse(self.has_record("validated"))
 
     def test_pair_with_another_local_path_keeps_its_records(self):
         self.share("/local/a", "/local/b")
