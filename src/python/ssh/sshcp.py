@@ -15,7 +15,7 @@ from common import AppError
 # "(user@host) <text from the server, maybe several lines>password: ". The remote command's
 # output is on the same terminal, so a bare "password: " also matches file names. No prompt
 # contains a NUL, which ends each name in a find -print0 listing: never match across it.
-_PASSWORD_PROMPT_RE = r"[\r\n](?:(?:Enter )?[^\s/]+@\S+'s (?:old )?|\([^\s/]+@\S+\) [^\0]*)password: "
+_PASSWORD_PROMPT_RE = r"[\r\n](?:(?:Enter )?[^\s/]+@\S+'s (?:old )?|\([^\s/]+@\S+\) [^\0]*)(?i:password): "
 
 # How much of the latest output to search for a prompt. Without a limit pexpect searches all
 # output so far on every read, which takes minutes for a large scan.
@@ -290,7 +290,7 @@ class Sshcp:
                 # before __TIMEOUT_SECS — the bug this branch previously had.
                 i = sp.expect(
                     [
-                        "password: ",
+                        "(?i)password: ",
                         pexpect.EOF,
                         "lost connection",
                         "Could not resolve hostname",

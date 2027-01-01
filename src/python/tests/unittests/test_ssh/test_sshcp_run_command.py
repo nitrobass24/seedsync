@@ -127,6 +127,7 @@ class TestSshcpOutputMatching(unittest.TestCase):
 
     PROMPT = "\ruser@host's password: "
     PROMPT_KBD = "\r(user@host) LDAP password: "
+    PROMPT_PAM = "\r(user@host) Password: "
     PROMPT_KBD_LINES = "\r(user@host) Your account expires in 3 days\r\npassword: "
     PROMPT_EXPIRED = "\rEnter user@host's old password: "
 
@@ -195,6 +196,14 @@ class TestSshcpOutputMatching(unittest.TestCase):
         self._assert_fails(output, self._sshcp(None, (), output, status=1))
 
     @timeout_decorator.timeout(10)
+    def test_login_with_capital_p_prompt(self):
+        sshcp = self._sshcp("S3CRET", (self.PROMPT_PAM,), "out")
+        with self.assertLogs(sshcp.logger, "DEBUG") as logs:
+            self.assertEqual(b"out", sshcp.shell("scan"))
+            sshcp.copy("a", "b")
+        self.assertNotIn("S3CRET", "".join(logs.output))
+
+    @timeout_decorator.timeout(10)
     def test_repeated_password_prompt_is_incorrect_password(self):
         # The second prompt is never answered: anything but an immediate match hangs
         denied = "\nPermission denied, please try again.\r\n"
@@ -203,6 +212,7 @@ class TestSshcpOutputMatching(unittest.TestCase):
             (self.PROMPT, self.PROMPT),
             (self.PROMPT_KBD, self.PROMPT_KBD),
             (self.PROMPT_KBD, self.PROMPT),
+            (self.PROMPT_PAM, self.PROMPT_PAM),
             (self.PROMPT_KBD_LINES, self.PROMPT_KBD_LINES),
             (self.PROMPT, self.PROMPT_EXPIRED),
         ):
