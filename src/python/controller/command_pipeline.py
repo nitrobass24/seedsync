@@ -13,7 +13,7 @@ import contextlib
 import logging
 import os
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 from queue import Queue
 
@@ -96,7 +96,8 @@ def dir_to_validate(name: str, pc: PairContext) -> str:
 
 def is_local_copy_deleted(root: str, pc: PairContext) -> bool:
     """True from the start of a Delete Local of `root`, or of something in it, until the
-    model shows what is left. Not if what it deletes has no remote copy."""
+    model shows what is left. Not if what it deletes has no remote copy. Also while another
+    pair replaces it (see CommandPipeline.forget_checks_in_shared_folder)."""
     return any(name.split("/", 1)[0] == root for name in pc.deleted_since_scan)
 
 
@@ -341,6 +342,7 @@ class CommandPipeline:
             if not (name + "/").startswith(queued) and not queued.startswith(name + "/")
         }
         self._unconfirmed_queues.append((pc, file.full_path))
+        self.forget_checks_in_shared_folder([command.filename], pc)
         return True
 
     @property
@@ -568,6 +570,9 @@ class CommandPipeline:
                 return False
             _notify_failure(command, conflict)
             return False
+        if command.auto and is_local_copy_deleted(command.filename, pc):
+            deferred.append(command)
+            return False
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
@@ -676,6 +681,32 @@ class CommandPipeline:
             for pair in self._pair_contexts
             if (pair is pc or os.path.realpath(pair.local_path) == deleted_from) and is_checked(pair)
         ]
+
+    def forget_checks_in_shared_folder(self, names: Iterable[str], pc: PairContext) -> None:
+        """Drop the Validated and Extracted records other pairs with the same local_path hold
+        for `names`, which a download or staging move of `pc` is replacing (#966). As after a
+        Delete Local, those pairs trust no check until they have scanned what is there now.
+
+        Disabled pairs have no context: Controller drops their records at startup."""
+        names = list(names)
+        if not names:
+            return
+        folder = os.path.realpath(pc.local_path)
+        changed = False
+        for pair in self._pair_contexts:
+            if pair is pc or os.path.realpath(pair.local_path) != folder:
+                continue
+            for name in names:
+                ended, touched_staging = pair.deleted_since_scan.get(name, (datetime.min, False))
+                pair.deleted_since_scan[name] = (max(ended, datetime.now()), touched_staging)
+                key = persist_key(pair.pair_id, name.split("/", 1)[0])
+                if key in self._persist.validated_file_names:
+                    self.validation_retries.unsettled(key)
+                for records in (self._persist.validated_file_names, self._persist.extracted_file_names):
+                    changed = changed or key in records
+                    records.discard(key)
+        if changed:
+            self.sync_persist_callback()
 
     def _handle_delete_remote(
         self,
@@ -1219,6 +1250,7 @@ class CommandPipeline:
         process.start()
         self.moved_file_keys.add(move_key)
         self.active_move_processes.append(process)
+        self.forget_checks_in_shared_folder([file_name], pc)
         self._logger.info(f"Spawned move process for {file_name} (staging -> local)")
         return True
 

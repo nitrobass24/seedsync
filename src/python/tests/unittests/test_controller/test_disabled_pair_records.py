@@ -25,7 +25,9 @@ A = "aaaaaaaa-0000-0000-0000-000000000000"
 B = "bbbbbbbb-0000-0000-0000-000000000000"
 
 
-class TestDisabledPairRecords(unittest.TestCase):
+class ControllerHarness(unittest.TestCase):
+    """The faked workers, and two pairs with nothing downloaded yet"""
+
     @override
     def setUp(self):
         for name in (
@@ -60,6 +62,11 @@ class TestDisabledPairRecords(unittest.TestCase):
                 PathPair(pair_id=pair_id, name=pair_id, remote_path="/remote", local_path=f"/local/{pair_id}")
             )
 
+
+class TestDisabledPairRecords(ControllerHarness):
+    @override
+    def setUp(self):
+        super().setUp()
         # Every file is on the server; "deleted" has no local copy, "new" was never downloaded
         self.remote = ("deleted", "downloaded", "extracted.rar", "validated", "corrupt", "new")
         self.local = self.remote[1:-1]

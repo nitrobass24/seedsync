@@ -127,6 +127,7 @@ class ModelUpdater:
         # validation, so without its result the root would read Downloaded again and be
         # validated a second time, racing the remote delete a pass allows (#881).
         self._process_validation_results(latest_validated_results, latest_failed_validations)
+        self._forget_checks_of_changing_files()
         self._forget_scanned_deletes()
 
         new_model = self._build_aggregate_model()
@@ -552,7 +553,7 @@ class ModelUpdater:
             pc = self._pipeline.find_pair_by_id(result.pair_id)
             if pc is not None and is_local_copy_deleted(result.name, pc):
                 # What is left may be another copy, even one known to be Corrupt
-                self._logger.info(f"Ignoring the passed validation of '{result.name}': its local copy was deleted")
+                self._logger.info(f"Ignoring the passed validation of '{result.name}': its local copy changed")
                 continue
             self._logger.info(f"Validation passed for '{result.name}'")
             self._pipeline.validation_retries.settled(pkey)
@@ -770,6 +771,14 @@ class ModelUpdater:
         pc.complete_in_staging.update(
             (file, size) for file, size in pc.model_builder.complete_active_files() if not (file + "/").startswith(busy)
         )
+
+    def _forget_checks_of_changing_files(self) -> None:
+        """Repeated while a job or move runs, so what is recorded meanwhile is dropped too, and
+        the other pairs wait for a scan begun after it ended."""
+        for pc in self._pair_contexts:
+            jobs = pc.prev_downloading_file_names if pc.lftp_job_names is None else pc.lftp_job_names
+            moves = {move.file_name for move in self._pipeline.active_move_processes if move.pair_id == pc.pair_id}
+            self._pipeline.forget_checks_in_shared_folder(jobs | moves, pc)
 
     def _forget_scanned_deletes(self) -> None:
         """Forget each Delete Local whose effect is in this cycle's scans. A pass from

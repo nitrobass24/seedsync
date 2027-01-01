@@ -70,7 +70,8 @@ class PairContext:
     refused_moves: dict[str, tuple[datetime, datetime]] = field(default_factory=dict[str, tuple[datetime, datetime]])
     # Each Delete Local of something with a remote copy, until the model shows its
     # effect: when it ended (datetime.max while it runs), and whether it touched
-    # staging, which only the active scan covers
+    # staging, which only the active scan covers. Also each name another pair with the same
+    # local_path is downloading there, with when that was last seen running
     deleted_since_scan: dict[str, tuple[datetime, bool]] = field(default_factory=dict[str, tuple[datetime, bool]])
     # When the scans in the model began
     local_scan_began: datetime = datetime.min
