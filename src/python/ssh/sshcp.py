@@ -15,7 +15,12 @@ from common import AppError
 # "(user@host) <text from the server, maybe several lines>password: ". The remote command's
 # output is on the same terminal, so a bare "password: " also matches file names. No prompt
 # contains a NUL, which ends each name in a find -print0 listing: never match across it.
-_PASSWORD_PROMPT_RE = r"[\r\n](?:(?:Enter )?[^\s/]+@\S+'s (?:old )?|\([^\s/]+@\S+\) [^\0]*)(?i:password): "
+# The server controls this text, so the lengths are limited and only the user name may contain "@":
+# otherwise a search on a long line takes quadratic time.
+_PASSWORD_PROMPT_RE = (
+    r"[\r\n](?:(?:Enter )?[^\s/]{1,255}@[^\s@]{1,255}'s (?:old )?"
+    r"|\([^\s/]{1,255}@[^\s@]{1,255}\) [^\0]{0,4096})(?i:password): "
+)
 
 # The prompt to answer with the password. Same forms, but names may contain slashes and spaces:
 # missing a real prompt here would make login impossible. The server controls this text, so the
