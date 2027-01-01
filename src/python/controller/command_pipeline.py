@@ -173,6 +173,9 @@ class CommandPipeline:
         # Of those, the ones a dead validate worker took with it
         self._lost_validation_keys: set[str] = set()
         self.validation_retries = ValidationRetries()
+        # Roots with an extraction requested and its result not applied yet: the worker's
+        # status can trail both
+        self.pending_extraction_keys: set[str] = set()
 
         # Worker ids already reported as dead, so a permanently-dead extract/
         # validate worker is surfaced once at ERROR rather than every cycle.
@@ -560,8 +563,12 @@ class CommandPipeline:
         ) or (command.auto and file.state == ModelFile.State.DEFAULT):  # sent again once it is Downloaded
             _notify_failure(command, f"File '{command.filename}' in state {file.state!s} cannot be extracted")
             return False
-        # Extraction overwrites files in the folder a nested job is writing to
+        # Extraction overwrites files in the folder a nested job is writing to, and a move
+        # would take the archives away and delete what is extracted to staging (#950)
         conflict = self._job_conflict(file, pc)
+        moving = self.find_overlapping_move(command.filename, pc)
+        if conflict is None and moving is not None:
+            conflict = f"A staging move is in progress for '{moving}'"
         if conflict is not None:
             if command.auto:  # AutoQueue sends it once, when the row turns Downloaded
                 deferred.append(command)
@@ -572,10 +579,13 @@ class CommandPipeline:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
         pkey = persist_key(pc.pair_id, file.name)
+        if pkey in self.pending_extraction_keys:
+            return True  # one result each, so a key leaving the set means none is running
         self._persist.extract_failed_file_names.discard(pkey)
         self.sync_persist_callback()
         req = self._build_extract_request(file, pc)
         self._extract_process.extract(req)
+        self.pending_extraction_keys.add(pkey)
         return True
 
     def _handle_delete_local(
@@ -692,6 +702,8 @@ class CommandPipeline:
             # Its local copy is being deleted, or was and the model doesn't show it yet
             or self.has_active_command(command.filename)
             or is_local_copy_deleted(command.filename, pc)
+            # Its move is due but waits, so the copy in staging may be the only one
+            or command.filename in pc.held_moves
         ):
             deferred.append(command)
             return False
@@ -1080,7 +1092,8 @@ class CommandPipeline:
         # pipeline and updater (which share the same supervisor) both see it.
         self.__report_if_worker_dead(self._extract_process, "Extract")
         self.__report_if_worker_dead(self._validate_process, "Validate")
-        self._extract_process.recreate_if_dead()
+        if self._extract_process.recreate_if_dead():
+            self.pending_extraction_keys.clear()
         if self._validate_process.recreate_if_dead():
             self._lost_validation_keys.update(self.pending_validation_keys)
             # The new worker reports nothing until it gets a request, so the row the
@@ -1170,14 +1183,16 @@ class CommandPipeline:
         Refused while it would put a partial copy over a better one (see
         would_overwrite_with_partial).
 
-        Held while a local delete or cleanup overlaps file_name, and started by
-        ModelUpdater._resume_held_moves after it. Callers moving a nested name or
-        retrying a failed move keep their own record, and check
-        local_delete_overlaps first.
+        Held while its root is being extracted (#950), or a local delete or cleanup
+        overlaps file_name, and started by ModelUpdater._resume_held_moves after it.
+        Callers moving a nested name or retrying a failed move keep their own record,
+        and check pending_extraction_keys and local_delete_overlaps first.
         """
         pc.held_moves.discard(file_name)  # added back below if it must still wait
         pair_id = pc.pair_id
         move_key = persist_key(pair_id, file_name)
+        if not is_local_copy_deleted(file_name, pc):  # likewise; a delete has its own use for it
+            self._persist.validated_until_restart.discard(move_key)
         if move_key in self.moved_file_keys:
             self._logger.debug(f"Skipping move for {file_name} - already moved")
             return False
@@ -1193,6 +1208,15 @@ class CommandPipeline:
         if not os.path.exists(staging_file):
             self._logger.debug(f"Skipping move for {file_name} - not found in staging")
             self.moved_file_keys.add(move_key)
+            return False
+
+        # Before looking for partial files: the extraction may be writing one
+        if persist_key(pair_id, file_name.split("/", 1)[0]) in self.pending_extraction_keys:
+            self._logger.info(f"Holding move for {file_name}: an extraction is running on it")
+            # A restart would cut the extraction short. Saved as Validated, the root would
+            # then move with what was written so far; as Downloaded, it is extracted again
+            self._persist.validated_until_restart.add(move_key)
+            pc.held_moves.add(file_name)
             return False
 
         if self.would_overwrite_with_partial(file_name, pc):

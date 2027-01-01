@@ -44,6 +44,7 @@ class ControllerPersist(Persist):
         self.staged_nested_file_names: set[str] = set()
         # Not saved as validated: their local copy is being deleted, or was and no scan
         # shows yet what is left. After a restart nothing would drop the old result.
+        # Or their move waits for an extraction (see CommandPipeline.spawn_move_process).
         self.validated_until_restart: set[str] = set()
 
     def all_sets(self) -> dict[str, set[str]]:
