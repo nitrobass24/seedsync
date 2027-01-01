@@ -1982,6 +1982,20 @@ class TestValidationBeforeTheStagingScan(_StagingHarness):
                 self.assertEqual(set(), self.persist.corrupt_file_names)
                 self.assertEqual(S.DEFAULT, self.state())
 
+    def test_validate_is_refused_while_a_staging_move_runs(self):
+        """#957: it would check the copy the move is about to remove, or a half-moved folder"""
+        self.context.config.validate.auto_validate = False
+        for name in self.remote:
+            self.write(name, root=self.local)
+        self.cycle()
+        self.assertEqual(S.DOWNLOADED, self.state())
+        for moving in ("Top", self.F):
+            with self.subTest(moving=moving):
+                self.pipeline.active_move_processes.append(MagicMock(pair_id=PAIR, file_name=moving))
+                self.assert_manual_validate_is_rejected(f"A staging move is in progress for '{moving}'")
+                self.pipeline.active_move_processes.clear()
+        self.assertIsNone(self.click_validate())
+
     def click_validate(self):
         """The error, or None if it was accepted"""
         command, callback = Command(Action.VALIDATE, "Top", PAIR), MagicMock()

@@ -437,6 +437,15 @@ class CommandPipeline:
                 return f"'{queued}' was just queued, which overlaps '{path}'"
         return None
 
+    def _files_changing_reason(self, command: Command, file: ModelFile, pc: PairContext) -> str | None:
+        """Why no command may read, move or delete `file`'s local copy right now: a job or
+        a staging move is working on it, or on something in or above it. Else None."""
+        conflict = self._job_conflict(file, pc)
+        if conflict is not None:
+            return conflict
+        moving = self.find_overlapping_move(command.filename, pc)
+        return None if moving is None else f"A staging move is in progress for '{moving}'"
+
     @staticmethod
     def _iter_active_descendants(file: ModelFile) -> Iterator[ModelFile]:
         """BFS over `file`'s descendants, yielding each independently active
@@ -586,10 +595,7 @@ class CommandPipeline:
             return False
         # Extraction overwrites files in the folder a nested job is writing to, and a move
         # would take the archives away and delete what is extracted to staging (#950)
-        conflict = self._job_conflict(file, pc)
-        moving = self.find_overlapping_move(command.filename, pc)
-        if conflict is None and moving is not None:
-            conflict = f"A staging move is in progress for '{moving}'"
+        conflict = self._files_changing_reason(command, file, pc)
         if conflict is not None:
             if command.auto:  # AutoQueue sends it once, when the row turns Downloaded
                 deferred.append(command)
@@ -637,13 +643,9 @@ class CommandPipeline:
                 f"Local file '{command.filename}' cannot be deleted in state {file.state!s}",
             )
             return False
-        conflict = self._job_conflict(file, pc)
+        conflict = self._files_changing_reason(command, file, pc)
         if conflict is not None:
             _notify_failure(command, conflict)
-            return False
-        moving = self.find_overlapping_move(command.filename, pc)
-        if moving is not None:
-            _notify_failure(command, f"A staging move is in progress for '{moving}'")
             return False
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
@@ -932,12 +934,9 @@ class CommandPipeline:
         move overlaps it (both would change the same tree), while the remote
         listing can't be trusted, and when another pair may own files in it.
         """
-        conflict = self._job_conflict(file, pc)
+        conflict = self._files_changing_reason(command, file, pc)
         if conflict is not None:
             return conflict
-        moving = self.find_overlapping_move(command.filename, pc)
-        if moving is not None:
-            return f"A staging move is in progress for '{moving}'"
         remote_failure_reason = _remote_listing_failure_reason(pc, file)
         if remote_failure_reason is not None:
             return f"Cannot clean up '{command.filename}': {remote_failure_reason}"
@@ -998,6 +997,10 @@ class CommandPipeline:
             ModelFile.State.CORRUPT,
         ):
             _notify_failure(command, f"File '{command.filename}' in state {file.state!s} cannot be validated")
+            return False
+        conflict = self._files_changing_reason(command, file, pc)
+        if conflict is not None:
+            _notify_failure(command, conflict)
             return False
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")

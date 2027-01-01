@@ -191,12 +191,13 @@ class TestStagingMoveWaitsForExtraction(_StagingHarness):
         self.write(ARCHIVE, root=self.local)
         self.start()
         self.cycle(2)
+        # Before the move starts: during it, Validate is refused (#957)
+        self.send(Action.VALIDATE).on_success.assert_called_once_with()
         move = MagicMock(pair_id=PAIR, file_name="Top/Sub")
         move.is_alive.return_value = True
         move.pop_failed.return_value = []
         self.pipeline.active_move_processes.append(move)
         automatic = self.send(Action.EXTRACT, auto=True)
-        self.send(Action.VALIDATE).on_success.assert_called_once_with()
         statuses = [ValidateStatus("Top", True, ValidateStatus.State.VALIDATING, PAIR)]
         self.validate.worker.pop_latest_statuses.return_value = ValidateStatusResult(datetime.now(), statuses)
         self.cycle(2)

@@ -334,6 +334,44 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
                 self.assertTrue(self._run_auto_commands())
 
+    def _status_fails(self):
+        """A cycle in which lftp doesn't answer"""
+        with patch.object(self.pc.lftp, "status", side_effect=LftpError("timed out")):
+            return self._cycle()
+
+    def test_validate_is_refused_while_a_queued_job_is_not_shown_yet(self):
+        """#935"""
+        folder = [_folder(ep1=10)]
+        for queued in ("Show", "Show/ep1"):
+            for status_failed in (True, False):  # False: in the same step
+                with self.subTest(queued=queued, status_failed=status_failed):
+                    self._build(auto_validate=False)
+                    self._cycle(remote=folder, local=folder)
+                    if status_failed:
+                        self._command(Action.QUEUE, queued).on_success.assert_called_once_with()
+                        self.assertEqual(S.DOWNLOADED, self._status_fails()[0])
+                    else:
+                        self.pipeline.queue(Controller.Command(Action.QUEUE, queued))
+                    self._command(Action.VALIDATE, "Show").on_failure.assert_called_once_with(
+                        f"'{queued}' was just queued, which overlaps 'Show'"
+                    )
+                    self._cycle()
+                    self.validate.validate.assert_not_called()
+                    self._command(Action.VALIDATE, "Show").on_success.assert_called_once_with()
+
+    def test_refused_validate_does_not_drop_a_waiting_auto_extract(self):
+        """#935: as Validated, AutoQueue would not send the Extract again"""
+        self._build(auto_validate=False, auto_extract=True)
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        self._command(Action.QUEUE, "Show").on_success.assert_called_once_with()
+        self._status_fails()
+        self.pipeline.queue(Controller.Command(Action.EXTRACT, "Show", auto=True))
+        self._command(Action.VALIDATE, "Show").on_failure.assert_called_once()
+        self._cycle()
+        self.pipeline.step()
+        self.extract.extract.assert_called_once()
+
     def test_manual_validate_of_a_corrupt_folder_that_errors_keeps_it_corrupt(self):
         self._validated_then_auto_validate_off(failed=self._error(mismatch=True))
         self._command(Action.VALIDATE, "Show")
