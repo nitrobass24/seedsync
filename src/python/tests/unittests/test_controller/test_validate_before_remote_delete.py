@@ -910,11 +910,12 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         delete_process.return_value.start.assert_called_once_with()
 
     # What the system refuses when it is out of file descriptors, processes or memory: the
-    # pipes the process object opens, or the process itself (#975)
+    # pipes the process object opens, or the process itself (#975). Not exceptions: a reused
+    # one keeps every traceback, and with it the refused processes' pipes open
     _REFUSED = (
-        ("common.app_process.PipeFlag", OSError(errno.EMFILE, "Too many open files")),
-        ("multiprocessing.process.BaseProcess.start", BlockingIOError(errno.EAGAIN, "try again")),
-        ("multiprocessing.process.BaseProcess.start", OSError(errno.ENOMEM, "Out of memory")),
+        ("common.app_process.PipeFlag", errno.EMFILE, "Too many open files"),
+        ("multiprocessing.process.BaseProcess.start", errno.EAGAIN, "try again"),
+        ("multiprocessing.process.BaseProcess.start", errno.ENOMEM, "Out of memory"),
     )
 
     def _build_for_start_failure(self):
@@ -939,11 +940,11 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             (Action.DELETE_REMOTE, "remote delete"),
             (Action.CLEANUP_LOCAL, "local cleanup"),
         ):
-            for target, error in self._REFUSED:
+            for target, code, text in self._REFUSED:
                 for at_cap in (False, True):
-                    with self.subTest(action=action, error=error, at_cap=at_cap):
+                    with self.subTest(action=action, error=text, at_cap=at_cap):
                         self._build_for_start_failure()
-                        with patch(target, side_effect=error):
+                        with patch(target, side_effect=OSError(code, text)):
                             if at_cap:
                                 self._fill_command_processes()
                                 callback = self._command(action, "Show")
@@ -953,7 +954,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                             else:
                                 callback = self._command(action, "Show")
                         callback.on_failure.assert_called_once_with(
-                            f"Failed to start {description} for 'Show': {error}"
+                            f"Failed to start {description} for 'Show': [Errno {code}] {text}"
                         )
                         callback.on_success.assert_not_called()
                         self._assert_nothing_started()
@@ -999,9 +1000,9 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
 
     def test_auto_delete_that_cannot_be_started_is_retried(self):
         """AutoQueue sends it once. The wait doubles up to a minute"""
-        for target, error in self._REFUSED:
+        for target, code, text in self._REFUSED:
             for at_cap in (False, True):
-                with self.subTest(error=error, at_cap=at_cap):
+                with self.subTest(error=text, at_cap=at_cap):
                     self._build_for_start_failure()
                     self.pipeline.queue(self.queue_command.call_args[0][0])
                     if at_cap:
@@ -1012,9 +1013,9 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                     with patch("time.monotonic") as clock:
                         clock.side_effect = lambda: self.now
 
-                        def refuse(*_args, tries=tries, error=error):
+                        def refuse(*_args, tries=tries, code=code, text=text):
                             tries.append(self.now)
-                            raise error
+                            raise OSError(code, text)
 
                         with patch(target, side_effect=refuse):
                             for _ in range(500):  # cycles of 0.5 s
