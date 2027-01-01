@@ -345,7 +345,9 @@ class CommandPipeline:
         }
         self._unconfirmed_queues.append((pc, file.full_path))
         self._replaced_keys.pop(root_key, None)
-        self.forget_checks_in_shared_folder([command.filename], pc)
+        # A staged download changes the shared folder only when its move starts
+        if pc.effective_local_path == pc.local_path:
+            self.forget_checks_in_shared_folder([command.filename], pc)
         return True
 
     def unconfirmed_job_names(self, pc: PairContext) -> set[str]:

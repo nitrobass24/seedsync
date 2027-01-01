@@ -56,8 +56,8 @@ class TestSharedFolderChecks(ControllerHarness):
             self.pairs.update_pair(pair)
         self.persist = ControllerPersist()
         self.name = "file"
-        self.staged = None  # size of the copy in staging, of the pair
-        self.staged_by = A
+        self.staged = None  # size of the copy in staging, of these pairs
+        self.staged_by = set()
         self.local = 20  # an older version, larger than the 10 on the server, so B's remote delete is held
 
     def share(self, *paths):
@@ -93,7 +93,7 @@ class TestSharedFolderChecks(ControllerHarness):
                 (pc.local_scan_process, local),
                 (
                     pc.active_scan_process,
-                    [SystemFile(self.name, self.staged)] if pc.pair_id == self.staged_by and self.staged else [],
+                    [SystemFile(self.name, self.staged)] if pc.pair_id in self.staged_by and self.staged else [],
                 ),
             ):
                 process.pop_latest_result.return_value = ScannerResult(now, files)
@@ -267,6 +267,14 @@ class TestSharedFolderChecks(ControllerHarness):
                 self.job()
                 self.assert_deleted_only_after_a_new_check()
 
+    def test_failed_check_that_arrives_as_the_other_pair_queues_the_name_is_ignored_too(self):
+        self.start()
+        self.send(Action.VALIDATE, B)
+        self.job(RUNNING)
+        self.controller.queue_command(Controller.Command(Action.QUEUE, self.name, pair_id=A))
+        self.cycle(failed=())
+        self.assertFalse(self.has_record("corrupt"))
+
     def test_failed_check_counts_when_nothing_would_check_again(self):
         """Downloaded, B's remote copy would be deleted"""
         for missing in ((), ("file",)):
@@ -363,7 +371,8 @@ class TestSharedFolderChecks(ControllerHarness):
         """The pair's job ends, its copy complete in staging"""
         with open(os.path.join(self.context.config.controller.staging_path, pair_id, self.name), "w") as f:
             f.write("x" * 10)
-        self.staged, self.staged_by = 10, pair_id
+        self.staged = 10
+        self.staged_by.add(pair_id)
         self.job(pair_id=pair_id)
         self.cycle()
         self.cycle()
@@ -380,6 +389,20 @@ class TestSharedFolderChecks(ControllerHarness):
         self.cycle(passed=A)
         self.MoveProcess.return_value.start.assert_called_once_with()
 
+    def test_check_of_a_staged_copy_counts_when_the_other_pair_only_queues_the_name(self):
+        """A's job writes to A's own staging dir, so it replaces nothing of B's"""
+        self.local = None
+        self.context.config.validate.auto_validate = False
+        self.start_with_staging("corrupt")
+        self.finish_staged_job(B)
+        self.assertEqual(S.CORRUPT, self.state())
+        self.send(Action.VALIDATE, B)
+        self.job(RUNNING)
+        self.send(Action.QUEUE)
+        self.cycle(passed=B)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assertFalse(self.has_record("corrupt"))
+
     def test_scan_after_the_check_of_a_pairs_own_staged_download_is_still_sent(self):
         """The one sent on Downloaded came before the file left staging"""
         self.name = "file.rar"
@@ -394,10 +417,15 @@ class TestSharedFolderChecks(ControllerHarness):
         self.assertTrue(self.has_record("extracted"))
         self.job(RUNNING)
         self.send(Action.QUEUE)
+        self.finish_staged_job()
+        self.cycle(passed=A)  # A's copy moves while B's is still in staging
         self.assertFalse(self.has_record("extracted"))
         self.assertEqual(["download_complete", "DownloadedEpisodesScan"], sent())
+        self.staged_by.remove(A)
+        self.local = 10
         self.cycle(passed=B)  # the check that was running, ignored
-        self.staged, self.local = None, 10  # moved
+        self.assertFalse(self.has_record("validated"))
+        self.staged = None  # B's moved too
         self.cycle()
         self.cycle(passed=B)
         self.assertEqual(S.VALIDATED, self.state())
@@ -407,13 +435,8 @@ class TestSharedFolderChecks(ControllerHarness):
         self.start_with_staging("validated")
         self.job(RUNNING)
         self.send(Action.QUEUE)
-        self.assertFalse(self.has_record("validated"))
         self.finish_staged_job()
-
-        # The old copy is still in the shared folder, and passes for B
-        self.send(Action.VALIDATE, B)
-        self.cycle(passed=B)
-        self.assertEqual(S.VALIDATED, self.state())
+        self.assertEqual(S.VALIDATED, self.state())  # the old copy is still in the shared folder
         self.MoveProcess.assert_not_called()
 
         move = self.MoveProcess.return_value
