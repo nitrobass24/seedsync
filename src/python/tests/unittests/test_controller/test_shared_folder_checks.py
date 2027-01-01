@@ -56,7 +56,8 @@ class TestSharedFolderChecks(ControllerHarness):
             self.pairs.update_pair(pair)
         self.persist = ControllerPersist()
         self.name = "file"
-        self.staged = None  # size of A's copy in staging
+        self.staged = None  # size of the copy in staging, of the pair
+        self.staged_by = A
         self.local = 20  # an older version, larger than the 10 on the server, so B's remote delete is held
 
     def share(self, *paths):
@@ -90,7 +91,10 @@ class TestSharedFolderChecks(ControllerHarness):
             for process, files in (
                 (pc.remote_scan_process, [SystemFile(self.name, 10)]),
                 (pc.local_scan_process, local),
-                (pc.active_scan_process, [SystemFile(self.name, self.staged)] if pc is self.a and self.staged else []),
+                (
+                    pc.active_scan_process,
+                    [SystemFile(self.name, self.staged)] if pc.pair_id == self.staged_by and self.staged else [],
+                ),
             ):
                 process.pop_latest_result.return_value = ScannerResult(now, files)
         self.validate.pop_completed.return_value = (
@@ -285,6 +289,7 @@ class TestSharedFolderChecks(ControllerHarness):
         notifications = self.context.config.notifications
         notifications.webhook_url = "http://hook"
         notifications.notify_on_download_complete = True
+        notifications.notify_on_extraction_complete = False
         integrations = IntegrationsConfig()
         integrations.add_instance(ArrInstance("arr", "arr", ArrInstance.KIND_SONARR, "http://arr", "key", True))
         pair = self.pairs.get_pair(B)
@@ -354,12 +359,12 @@ class TestSharedFolderChecks(ControllerHarness):
         config.use_staging, config.staging_path = True, staging.name
         self.start(*records)
 
-    def finish_staged_job(self):
-        """A's job ends, its copy complete in staging"""
-        with open(os.path.join(self.context.config.controller.staging_path, A, self.name), "w") as f:
+    def finish_staged_job(self, pair_id=A):
+        """The pair's job ends, its copy complete in staging"""
+        with open(os.path.join(self.context.config.controller.staging_path, pair_id, self.name), "w") as f:
             f.write("x" * 10)
-        self.staged = 10
-        self.job()
+        self.staged, self.staged_by = 10, pair_id
+        self.job(pair_id=pair_id)
         self.cycle()
         self.cycle()
 
@@ -374,6 +379,29 @@ class TestSharedFolderChecks(ControllerHarness):
         self.assertEqual(1, self.requests(self.validate.validate, A))
         self.cycle(passed=A)
         self.MoveProcess.return_value.start.assert_called_once_with()
+
+    def test_scan_after_the_check_of_a_pairs_own_staged_download_is_still_sent(self):
+        """The one sent on Downloaded came before the file left staging"""
+        self.name = "file.rar"
+        self.local = None
+        self.context.config.autoqueue.auto_extract = True
+        self.start_with_staging()
+        sent = self.listen_for_notifications()
+        self.job(RUNNING, B)
+        self.send(Action.QUEUE, B)
+        self.finish_staged_job(B)
+        self.cycle(extracted=B)
+        self.assertTrue(self.has_record("extracted"))
+        self.job(RUNNING)
+        self.send(Action.QUEUE)
+        self.assertFalse(self.has_record("extracted"))
+        self.assertEqual(["download_complete", "DownloadedEpisodesScan"], sent())
+        self.cycle(passed=B)  # the check that was running, ignored
+        self.staged, self.local = None, 10  # moved
+        self.cycle()
+        self.cycle(passed=B)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assertEqual(["download_complete", "DownloadedEpisodesScan", "DownloadedEpisodesScan"], sent())
 
     def check_staging_move(self, seen_running):
         self.start_with_staging("validated")

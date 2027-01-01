@@ -183,8 +183,8 @@ class CommandPipeline:
         # call since. The model can't show the new job before that, so commands
         # can't see it there.
         self._unconfirmed_queues: list[tuple[PairContext, str]] = []
-        # See is_replaced_by_other_pair
-        self._replaced_keys: set[str] = set()
+        # See is_replaced_by_other_pair. True if the pair's own copy was still in staging
+        self._replaced_keys: dict[str, bool] = {}
 
     def queue(self, command: Command) -> None:
         """Put a command on the queue for processing."""
@@ -344,7 +344,7 @@ class CommandPipeline:
             if not (name + "/").startswith(queued) and not queued.startswith(name + "/")
         }
         self._unconfirmed_queues.append((pc, file.full_path))
-        self._replaced_keys.discard(root_key)
+        self._replaced_keys.pop(root_key, None)
         self.forget_checks_in_shared_folder([command.filename], pc)
         return True
 
@@ -721,14 +721,16 @@ class CommandPipeline:
                         changed = True
                         records.discard(key)
                         if root not in own_downloads:
-                            self._replaced_keys.add(key)
+                            self._replaced_keys[key] = self.in_staging(root, pair)
         if changed:
             self.sync_persist_callback()
 
     def is_replaced_by_other_pair(self, file: ModelFile) -> bool:
         """True if another pair downloaded over the checked copy of root `file`, until its own
-        pair queues it: what its row shows meanwhile isn't a download of its own."""
-        return persist_key(file.pair_id, file.name) in self._replaced_keys
+        pair queues it: what its row shows meanwhile isn't a download of its own. Except
+        Validated, if its own copy was still in staging then: that reports its move."""
+        own_staged = self._replaced_keys.get(persist_key(file.pair_id, file.name))
+        return own_staged is not None and not (own_staged and file.state == ModelFile.State.VALIDATED)
 
     def _handle_delete_remote(
         self,
