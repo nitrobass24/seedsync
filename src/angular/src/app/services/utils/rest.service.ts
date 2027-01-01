@@ -18,8 +18,12 @@ export class RestService {
   private readonly logger = inject(LoggerService);
   private readonly http = inject(HttpClient);
 
-  sendRequest(url: string): Observable<WebReaction> {
-    return this.http.get(url, { responseType: 'text' }).pipe(
+  /** GET, or POST with a JSON body when one is given. */
+  sendRequest(url: string, body?: unknown): Observable<WebReaction> {
+    const request = body === undefined
+      ? this.http.get(url, { responseType: 'text' })
+      : this.http.post(url, body, { responseType: 'text' });
+    return request.pipe(
       map((data) => {
         this.logger.debug('%s http response: %s', url, data);
         return { success: true, data, errorMessage: null } as WebReaction;

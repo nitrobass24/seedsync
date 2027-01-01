@@ -3,7 +3,7 @@ import { TestBed } from "@angular/core/testing";
 // Injector not needed — TestBed handles DI
 import { BehaviorSubject, of } from "rxjs";
 
-import { ConfigService, EMPTY_VALUE_SENTINEL } from "./config.service";
+import { ConfigService } from "./config.service";
 import { ConnectedService } from "../utils/connected.service";
 import { LoggerService } from "../utils/logger.service";
 import { RestService, WebReaction } from "../utils/rest.service";
@@ -371,7 +371,7 @@ describe("ConfigService", () => {
     expect(result!.success).toBe(false);
   });
 
-  it("should call REST with double-encoded value", () => {
+  it("should send the value in the request body, not in the URL", () => {
     const config = makeConfig();
     // init fetch -> connect fetch -> set response
     mockRestService.sendRequest
@@ -387,15 +387,15 @@ describe("ConfigService", () => {
     createService();
     connectedSubject.next(true);
 
-    service.set("web", "api_key", "my/key").subscribe();
+    service.set("web", "api_key", "S3CRET/?%").subscribe();
 
-    const encoded = encodeURIComponent(encodeURIComponent("my/key"));
-    expect(mockRestService.sendRequest).toHaveBeenCalledWith(
-      `/server/config/set/web/api_key/${encoded}`,
+    expect(mockRestService.sendRequest).toHaveBeenLastCalledWith(
+      "/server/config/set/web/api_key",
+      { value: "S3CRET/?%" },
     );
   });
 
-  it("should use __empty__ sentinel for empty string value", () => {
+  it("should send an empty string as is", () => {
     const config = makeConfig();
     mockRestService.sendRequest
       .mockReturnValueOnce(
@@ -412,8 +412,9 @@ describe("ConfigService", () => {
 
     service.set("web", "api_key", "").subscribe();
 
-    expect(mockRestService.sendRequest).toHaveBeenCalledWith(
-      `/server/config/set/web/api_key/${EMPTY_VALUE_SENTINEL}`,
+    expect(mockRestService.sendRequest).toHaveBeenLastCalledWith(
+      "/server/config/set/web/api_key",
+      { value: "" },
     );
     // Empty api_key should propagate as null to StreamDispatchService
     expect(mockStreamDispatch.setApiKey).toHaveBeenCalledWith(null);
@@ -535,7 +536,7 @@ describe("ConfigService", () => {
     expect(mockStreamDispatch.setApiKey).toHaveBeenCalledWith("new-key");
   });
 
-  it("should encode boolean true as 'true' in the URL", () => {
+  it("should send boolean true as the string 'true'", () => {
     const config = makeConfig();
     mockRestService.sendRequest
       .mockReturnValueOnce(
@@ -552,14 +553,14 @@ describe("ConfigService", () => {
 
     service.set("autoqueue", "enabled", true).subscribe();
 
-    const encoded = encodeURIComponent(encodeURIComponent("true"));
-    expect(mockRestService.sendRequest).toHaveBeenCalledWith(
-      `/server/config/set/autoqueue/enabled/${encoded}`,
+    expect(mockRestService.sendRequest).toHaveBeenLastCalledWith(
+      "/server/config/set/autoqueue/enabled",
+      { value: "true" },
     );
     expect(service.configSnapshot!.autoqueue.enabled).toBe(true);
   });
 
-  it("should encode boolean false as 'false' in the URL", () => {
+  it("should send boolean false as the string 'false'", () => {
     const config = makeConfig();
     mockRestService.sendRequest
       .mockReturnValueOnce(
@@ -576,14 +577,14 @@ describe("ConfigService", () => {
 
     service.set("autoqueue", "enabled", false).subscribe();
 
-    const encoded = encodeURIComponent(encodeURIComponent("false"));
-    expect(mockRestService.sendRequest).toHaveBeenCalledWith(
-      `/server/config/set/autoqueue/enabled/${encoded}`,
+    expect(mockRestService.sendRequest).toHaveBeenLastCalledWith(
+      "/server/config/set/autoqueue/enabled",
+      { value: "false" },
     );
     expect(service.configSnapshot!.autoqueue.enabled).toBe(false);
   });
 
-  it("should use __empty__ sentinel for null value", () => {
+  it("should send null as an empty string", () => {
     const config = makeConfig();
     mockRestService.sendRequest
       .mockReturnValueOnce(
@@ -600,8 +601,9 @@ describe("ConfigService", () => {
 
     service.set("lftp", "net_limit_rate", null).subscribe();
 
-    expect(mockRestService.sendRequest).toHaveBeenCalledWith(
-      `/server/config/set/lftp/net_limit_rate/${EMPTY_VALUE_SENTINEL}`,
+    expect(mockRestService.sendRequest).toHaveBeenLastCalledWith(
+      "/server/config/set/lftp/net_limit_rate",
+      { value: "" },
     );
   });
 

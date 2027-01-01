@@ -63,6 +63,21 @@ describe("RestService", () => {
     req.flush("");
   });
 
+  // --- POST ---
+
+  it("should POST the body as JSON when one is given", () => {
+    let result: WebReaction | undefined;
+    service.sendRequest("/server/test", { value: "S3CRET" }).subscribe((r) => (result = r));
+
+    const req = httpTesting.expectOne("/server/test");
+    expect(req.request.method).toBe("POST");
+    expect(req.request.body).toEqual({ value: "S3CRET" });
+    expect(req.request.urlWithParams).not.toContain("S3CRET");
+    req.flush("response body");
+
+    expect(result).toEqual({ success: true, data: "response body", errorMessage: null });
+  });
+
   // --- Error handling ---
 
   it("should return a failed WebReaction for a 404 response", () => {

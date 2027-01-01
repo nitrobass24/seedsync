@@ -16,9 +16,6 @@ import { Config, ConfigSection, ConfigValue, REDACTED_SENTINEL } from '../../mod
  */
 type ConfigRecord = Record<string, ConfigSection>;
 
-/** Sentinel value sent to the backend when the user clears a text field. */
-export const EMPTY_VALUE_SENTINEL = '__empty__';
-
 // REDACTED_SENTINEL (imported from models/config) is the value the backend
 // substitutes for web.api_key in /server/config/get responses. It must never be
 // treated as a real key — pushing it to the stream would fail auth and could
@@ -72,15 +69,13 @@ export class ConfigService {
       });
     }
 
-    // Double-encode the value, use sentinel for empty strings
-    const valueEncoded =
-      valueStr.length === 0 ? EMPTY_VALUE_SENTINEL : encodeURIComponent(encodeURIComponent(valueStr));
-    const url = `/server/config/set/${section}/${option}/${valueEncoded}`;
+    // The value goes in the body: it can be a secret, and URLs end up in proxy logs.
+    const url = `/server/config/set/${section}/${option}`;
     // Update the subject inside the returned pipeline (tap) per the mutating-
     // service contract: the store updates exactly when the caller subscribes,
     // with no second internal subscribe. sendRequest already recovers HTTP
     // errors into a failure WebReaction, so no extra catchError is needed.
-    return this.restService.sendRequest(url).pipe(
+    return this.restService.sendRequest(url, { value: valueStr }).pipe(
       tap((reaction) => {
         if (reaction.success) {
           const config = this.configSubject.getValue();
