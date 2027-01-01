@@ -106,7 +106,7 @@ class TestValidateConfig(unittest.TestCase):
         config = _make_config()
         args = _make_args()
         context = _make_context(config, args)
-        persist = MagicMock(spec=ControllerPersist)
+        persist = ControllerPersist()
         # Should not raise
         Controller(context, persist)
 

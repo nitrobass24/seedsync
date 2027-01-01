@@ -4,6 +4,7 @@ import os
 import threading
 import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from typing import override
 
 from common import ArrInstance, IntegrationsConfig, PathPair, PathPairsConfig
 from model import IModelListener, ModelFile
@@ -53,6 +54,15 @@ class ArrNotifier(IModelListener):
             return
         if self._is_repeated_check_error(old_file, new_file):
             return
+        self._scan(new_file)
+
+    @override
+    def checked_root_available(self, file: ModelFile):
+        # What isn't in the archive that failed can still be imported
+        self._scan(file)
+
+    def _scan(self, new_file: ModelFile) -> None:
+        """Send the scan to every enabled instance of the file's pair."""
         if not new_file.pair_id:
             return  # orphan file, no pair → no instance routing possible
 

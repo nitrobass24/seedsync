@@ -2,6 +2,7 @@
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 
 # my libs
 from common import AppError
@@ -56,6 +57,14 @@ class IModelListener(ABC):
         failure: the file's state can hide it, and shows it again after a restart
         :param name:
         :param pair_id:
+        :return:
+        """
+
+    def checked_root_available(self, file: ModelFile):  # noqa: B027 (optional to override)
+        """
+        Event indicating that a root that passed its check is in its final folder, though
+        its extraction failed and so it doesn't show as Validated
+        :param file:
         :return:
         """
 
@@ -162,15 +171,14 @@ class Model:
         for listener in self.__listeners:
             listener.file_updated(old_file, new_file)
 
-    def notify_extraction_failed(self, name: str, pair_id: str | None) -> None:
+    def notify(self, event: Callable[[IModelListener], None]) -> None:
         """
-        Tell the listeners that an extraction failed. Doesn't change the file
-        :param name:
-        :param pair_id:
+        Send the listeners an event that doesn't change a file
+        :param event: calls the event's method on the listener it is given
         :return:
         """
         for listener in self.__listeners:
-            listener.extraction_failed(name, pair_id)
+            event(listener)
 
     def get_file(self, name: str, pair_id: str | None = None) -> ModelFile:
         """

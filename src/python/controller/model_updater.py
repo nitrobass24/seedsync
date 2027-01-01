@@ -102,6 +102,9 @@ class ModelUpdater:
         # permanently-failing move (e.g. a full disk) does not re-spawn forever.
         # Held in memory only, so a restart grants a fresh budget.
         self._move_retry_counts: dict[str, int] = {}
+        # Roots that passed their check but whose extraction failed, already reported
+        # as available. Those of an earlier session count as reported
+        self._reported_available = persist.extract_failed_file_names & persist.validated_file_names
 
     def update(self) -> None:
         # Grab the latest extract results. Completed/failed go through the
@@ -158,10 +161,12 @@ class ModelUpdater:
                 self._recheck_pending_completion(pc)
 
         self._prune_stale_persist()
+        self._pipeline.release_lost_extractions()
         self._pipeline.release_lost_validations()
         self._retry_failed_moves()
         self._resume_deferred_post_downloads()
         self._resume_held_moves()
+        self._report_available_roots()
         # Last: roots held above are known, and rows are this cycle's
         self._auto_validator.request_due()
         self._update_controller_status()
@@ -180,7 +185,11 @@ class ModelUpdater:
                 )
                 continue
             self._persist.extracted_file_names.add(pkey)
-            self._persist.extract_failed_file_names.discard(pkey)
+            if pkey in self._persist.extract_failed_file_names:
+                self._persist.extract_failed_file_names.discard(pkey)
+                # A failure from an earlier session may never have been checked
+                if self._pipeline.auto_validate_enabled and pkey not in self._persist.validated_file_names:
+                    self._pipeline.validation_retries.unsettled(pkey)
             if self._context.config.controller.use_staging and self._context.config.controller.staging_path:
                 if pkey not in self._pipeline.pending_validation_keys:
                     self._pipeline.spawn_move_process(result.name, owner_pc)
@@ -356,6 +365,33 @@ class ModelUpdater:
         return file.state in _MOVED_SETTLED_STATES or (
             file.state == ModelFile.State.EXTRACT_FAILED
             and persist_key(file.pair_id, file.name) in self._persist.validated_file_names
+        )
+
+    def _report_available_roots(self) -> None:
+        """Report each root that passed its check, whose extraction failed, once it is in
+        local_path. Whichever of the three comes last, no state change shows it."""
+        checked = self._persist.extract_failed_file_names & self._persist.validated_file_names
+        self._reported_available &= checked
+        if checked == self._reported_available:
+            return
+        for file in self._registry.get_all_files():
+            key = persist_key(file.pair_id, file.name)
+            if (
+                file.state != ModelFile.State.EXTRACT_FAILED
+                or key not in checked - self._reported_available
+                or self._is_leaving_staging(file)
+            ):
+                continue
+            self._reported_available.add(key)
+            self._registry.notify(lambda listener, file=file: listener.checked_root_available(file))
+
+    def _is_leaving_staging(self, file: ModelFile) -> bool:
+        """True if the root is still in staging, or its move hasn't ended."""
+        pc = self._pipeline.get_pair_context_for_file(file)
+        assert pc is not None
+        moved = persist_key(file.pair_id, file.name) in self._pipeline.moved_file_keys
+        return self._pipeline.find_overlapping_move(file.name, pc) is not None or (
+            not moved and self._pipeline.in_staging(file.name, pc)
         )
 
     def _resume_held_moves(self) -> None:
@@ -551,7 +587,9 @@ class ModelUpdater:
             self._pipeline.pending_extraction_keys.discard(fail_key)
             self._persist.extract_failed_file_names.add(fail_key)
             self.sync_persist_to_all_builders()
-            self._registry.notify_extraction_failed(result.name, result.pair_id)
+            self._registry.notify(
+                lambda listener, result=result: listener.extraction_failed(result.name, result.pair_id)
+            )
 
     def _process_validation_results(
         self,

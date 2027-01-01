@@ -175,6 +175,8 @@ class CommandPipeline:
         self.validation_retries = ValidationRetries()
         # Roots with an extraction requested and its result not applied yet
         self.pending_extraction_keys: set[str] = set()
+        # Of those, the ones a dead extract worker took with it
+        self._lost_extraction_keys: set[str] = set()
 
         # Worker ids already reported as dead, so a permanently-dead extract/
         # validate worker is surfaced once at ERROR rather than every cycle.
@@ -577,7 +579,9 @@ class CommandPipeline:
         # validated root would read Validated, and its remote copy be deleted (#949)
         req = self._build_extract_request(file, pc)
         self._extract_process.extract(req)
-        self.pending_extraction_keys.add(persist_key(pc.pair_id, file.name))
+        pkey = persist_key(pc.pair_id, file.name)
+        self.pending_extraction_keys.add(pkey)
+        self._lost_extraction_keys.discard(pkey)
         return True
 
     def _handle_delete_local(
@@ -1087,7 +1091,7 @@ class CommandPipeline:
         self.__report_if_worker_dead(self._extract_process, "Extract")
         self.__report_if_worker_dead(self._validate_process, "Validate")
         if self._extract_process.recreate_if_dead():
-            self.pending_extraction_keys.clear()
+            self._lost_extraction_keys.update(self.pending_extraction_keys)
         if self._validate_process.recreate_if_dead():
             self._lost_validation_keys.update(self.pending_validation_keys)
             # The new worker reports nothing until it gets a request, so the row the
@@ -1128,6 +1132,12 @@ class CommandPipeline:
         it isn't lost with a dead one, whatever that one was asked."""
         self.pending_validation_keys.add(key)
         self._lost_validation_keys.discard(key)
+
+    def release_lost_extractions(self) -> None:
+        """Stop waiting for results that died with the extract worker. Called once the
+        results it did deliver are applied: one can be a failure (#949)."""
+        self.pending_extraction_keys -= self._lost_extraction_keys
+        self._lost_extraction_keys.clear()
 
     def release_lost_validations(self) -> None:
         """Stop waiting for results that died with the validate worker, and move

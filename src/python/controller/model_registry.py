@@ -9,6 +9,7 @@ controller.py as part of the controller decomposition (#394 Phase 2D).
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from threading import RLock
 
 from model import IModelListener, Model, ModelDiff, ModelDiffUtil, ModelError, ModelFile
@@ -76,10 +77,10 @@ class ModelRegistry:
                     self._model.update_file(diff.new_file)
             return diffs
 
-    def notify_extraction_failed(self, name: str, pair_id: str | None) -> None:
-        """Tell the listeners that an extraction failed (thread-safe)."""
+    def notify(self, event: Callable[[IModelListener], None]) -> None:
+        """Send the listeners an event that doesn't change a file (thread-safe)."""
         with self._lock:
-            self._model.notify_extraction_failed(name, pair_id)
+            self._model.notify(event)
 
     # --- Direct access (controller thread only, no lock needed) ---
 

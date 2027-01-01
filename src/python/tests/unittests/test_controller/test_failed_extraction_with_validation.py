@@ -5,11 +5,14 @@ pipeline, updater, model, AutoQueue and WebhookNotifier. Only lftp, the remote a
 the extract, validate and remote delete workers are faked."""
 
 import itertools
+import os
 from datetime import datetime
 from typing import override
 from unittest.mock import MagicMock, patch
 
+from common import ArrInstance, IntegrationsConfig, PathPair, PathPairsConfig
 from controller import AutoQueue, AutoQueuePersist
+from controller.arr_notifier import ArrNotifier
 from controller.commands import Command
 from controller.extract import ExtractCompletedResult, ExtractFailedResult, ExtractStatus, ExtractStatusResult
 from controller.notifier import WebhookNotifier
@@ -59,12 +62,27 @@ class TestFailedExtractionWithValidation(_StagingHarness):
         self.addCleanup(notifier.shutdown)
         notifier._fire_webhook = lambda event, name, _timestamp, **_: self.events.append((event, name))
         self.registry.add_listener(notifier)
+        self._add_arr_notifier()
         controller = MagicMock()
         controller.get_model_files.side_effect = self.registry.get_files
         controller.get_model_files_and_add_listener.side_effect = self.registry.get_files_and_add_listener
         controller.pending_validation_keys = self.pipeline.pending_validation_keys
         controller.queue_command = self.pipeline.queue
         self.auto_queue = AutoQueue(self.context, AutoQueuePersist(), controller)
+
+    def _add_arr_notifier(self):
+        """Records for each scan if it finds the file in the final folder."""
+        self.scans = []
+        sonarr = ArrInstance(name="S", kind="sonarr", url="http://s", api_key="k")
+        integrations, pairs = IntegrationsConfig(), PathPairsConfig()
+        integrations.add_instance(sonarr)
+        pairs.add_pair(
+            PathPair(pair_id=PAIR, name="p", remote_path="/r", local_path=self.local, arr_target_ids=[sonarr.id])
+        )
+        notifier = ArrNotifier(integrations, pairs, self.context.logger)
+        self.addCleanup(notifier.shutdown)
+        notifier._fire_scan = lambda path, **_: self.scans.append(os.path.exists(os.path.join(path, "a.rar")))
+        self.registry.add_listener(notifier)
 
     @override
     def cycle(self, times=1, staging_scan=None):
@@ -231,7 +249,88 @@ class TestFailedExtractionWithValidation(_StagingHarness):
         self.delete_remote.assert_not_called()
         self.extract.recreate_if_dead.return_value = True
         self.cycle()
+        self.extract.recreate_if_dead.return_value = False
+        self.cycle(2)
         self.assertEqual(1, self.delete_remote.call_count)
+
+    def test_failure_reported_by_a_worker_that_then_dies_keeps_the_remote_copy(self):
+        self._download()
+        self.validate.finish()
+        self.cycle(2)
+        self._end_extraction()
+        self.extract.recreate_if_dead.return_value = True
+        self.cycle()
+        self.extract.recreate_if_dead.return_value = False
+        self.cycle(3)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.delete_remote.assert_not_called()
+
+    def _extract_an_old_failure(self):
+        """Extract by hand, with success, a root whose failure an earlier session recorded."""
+        self.context.config.controller.use_staging = False
+        self.write("Top/a.rar", root=self.local)
+        for names in ("downloaded", "extract_failed"):
+            self.persist.all_sets()[names].add(persist_key(PAIR, "Top"))
+        self.start()
+        self.cycle(2)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.command(Action.EXTRACT, "Top")
+        self._show_extracting()
+        self.cycle()
+        self._end_extraction(failed=False)
+        self.cycle(3)
+
+    def test_extracting_an_unchecked_old_failure_leads_to_its_check(self):
+        self._extract_an_old_failure()
+        self.assertEqual(["Top"], [request.name for request in self.validate.requests])
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assertEqual(1, self.delete_remote.call_count)
+
+    def test_extracting_an_old_failure_with_auto_validate_off_leads_to_no_check(self):
+        self.context.config.validate.auto_validate = False
+        self._extract_an_old_failure()
+        self.context.config.validate.auto_validate = True
+        self.cycle(3)
+        self.assertEqual(S.EXTRACTED, self.state())
+        self.assertEqual([], self.validate.requests)  # extracted before it was turned on
+
+    def test_arr_scan_follows_the_move_of_a_checked_root_whose_extraction_failed(self):
+        """Sonarr/Radarr may import the rest of the root"""
+        for order in ORDERS:
+            with self.subTest(order=order):
+                self.setUp()
+                self._download(staging=True)
+                self._run_order(order, failed=True)
+                self.assertEqual(1, self.scans.count(True))
+                self.command(Action.EXTRACT, "Top")
+                self._end_extraction()
+                self.cycle(3)
+                self.assertEqual(1, self.scans.count(True))  # nothing new to import
+                self.start()
+                self.cycle(3)
+                self.assertEqual([], self.scans)
+
+    def test_arr_scan_waits_for_a_running_move(self):
+        with patch.object(staging_tests._InlineMoveProcess, "is_alive", return_value=True):
+            self._download(staging=True)
+            self._run_order("same cycle", failed=True)
+            self.assertEqual(S.EXTRACT_FAILED, self.state())
+            self.assertEqual([False], self.scans)  # the one on Downloaded
+        self.cycle()
+        self.assertEqual([False, True], self.scans)
+
+    def test_no_arr_scan_follows_a_failed_check(self):
+        self._download(staging=True)
+        self.remote.append("Top/missing")
+        self.validate.finish()
+        self.remote.remove("Top/missing")
+        self._end_extraction()
+        self.cycle(4)
+        self.assertEqual(S.CORRUPT, self.state())
+        self.assertEqual({"Top/a.rar"}, self.files(self.local))
+        self.assertEqual([False], self.scans)
 
 
 # The harness itself has no tests to run

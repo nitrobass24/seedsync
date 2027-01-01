@@ -141,7 +141,7 @@ Once post-download validation is enabled, a **Validate** button appears next to 
 With **Auto-validate after download** on, files that are already **Downloaded** and still have a remote copy are also checked in the background, one at a time, after a restart or when the setting is switched on. New downloads are checked first. If **Delete from remote after download** is on too, their remote copies are deleted once they pass.
 
 :::note
-With **Delete from remote after download** on, the remote copy is never deleted automatically while a check is pending or while the file is **Corrupt**, and a check that passes, automatic or manual, allows the delete. With **Auto-validate after download** also on, only a passed check allows it: if the check fails or can't complete, the remote copy is kept. It is also kept while an extraction is pending or the item shows **Extract Failed**: use **Extract** to try again, or **Delete Remote** to remove it. Once the remote copy is gone, the file can't be validated again.
+With **Delete from remote after download** on, the remote copy is never deleted automatically while a check is pending or while the file is **Corrupt**, and a check that passes, automatic or manual, allows the delete. With **Auto-validate after download** also on, only a passed check allows it: if the check fails or can't complete, the remote copy is kept. It is also kept while the item shows **Extracting** or **Extract Failed**. After a failure, use **Extract** to try again, or **Delete Remote** to remove it. A restart during an extraction ends it without a result, and then a passed check allows the delete. Once the remote copy is gone, the file can't be validated again.
 
 With auto-validate off, queueing a **Corrupt** file again doesn't clear the status by itself. Either run **Validate** and have it pass, or use **Delete Local** and then queue it for a full new download. A manual pass allows the remote copy to be deleted, but doesn't start auto-extract; extract the archives by hand.
 
@@ -157,7 +157,7 @@ Files that are already **Validated** and still have a remote copy count as passe
 - **Enabled**: Automatically queue new remote files
 - **Patterns only**: Only queue items that match patterns
 - **Auto extract**: Extract archives after download
-- **Delete from remote after download**: Automatically delete files from the remote server after a successful download. When used with auto-extract, extraction runs first. When used with auto-validate, deletion waits for [validation](#post-download-validation) to pass, and for an extraction that was started. The remote copy is kept if the extraction fails, or if any file in the item is larger locally than on the remote server: it may have been replaced there by a smaller version. While the item shows as **Downloaded**, **Extracted** or **Validated**, that version isn't downloaded automatically; to get it, use **Delete Local** and queue the item again. A file that grew locally after the download, for example from edited tags or an archive that extracted over it, keeps its remote copy too; use **Delete Remote** to remove it.
+- **Delete from remote after download**: Automatically delete files from the remote server after a successful download. When used with auto-extract, extraction runs first. When used with auto-validate, deletion waits for [validation](#post-download-validation) to pass, and doesn't run while the item shows **Extracting**. The remote copy is kept if the extraction fails, or if any file in the item is larger locally than on the remote server: it may have been replaced there by a smaller version. While the item shows as **Downloaded**, **Extracted** or **Validated**, that version isn't downloaded automatically; to get it, use **Delete Local** and queue the item again. A file that grew locally after the download, for example from edited tags or an archive that extracted over it, keeps its remote copy too; use **Delete Remote** to remove it.
 
 ## Staging Directory
 
@@ -237,7 +237,9 @@ SeedSync can notify Sonarr and Radarr when a download completes, triggering an a
 
 ### How it works
 
-When a file transitions to the **Downloaded** state, and again when it becomes **Validated**, SeedSync sends a `POST` to the Arr app's command API:
+When a file transitions to the **Downloaded** state, and again when it becomes **Validated**, SeedSync sends a `POST` to the Arr app's command API. An item that passed its check but shows **Extract Failed** gets that second request once it is in its final folder, so files outside the damaged archive can still be imported.
+
+The request depends on the app:
 
 | App | Endpoint | Command |
 | --- | --- | --- |
