@@ -247,6 +247,76 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                     self._command(Action.QUEUE, queued).on_success.assert_called_once_with()
                     self.assertEqual((S.DOWNLOADED, True, False), self._cycle(local=[both]))
 
+    def _job_cycle(self, *names, state=LftpJobStatus.State.RUNNING, **kwargs):
+        """A cycle in which lftp lists jobs for `names`"""
+        jobs = [LftpJobStatus(i, LftpJobStatus.Type.MIRROR, state, name, "") for i, name in enumerate(names)]
+        with patch.object(self.pc.lftp, "status", side_effect=lambda: jobs):
+            return self._cycle(**kwargs)
+
+    def test_queue_is_refused_while_the_item_has_a_job(self):
+        """#934"""
+        # As of the last scans. In an incomplete folder, the files in it already refused it
+        for name, local in (("Show", _folder(ep1=10, ep2=20)), ("Show/ep2", _folder(ep1=10))):
+            for state in LftpJobStatus.State:
+                with self.subTest(name=name, state=state):
+                    self._build(auto_validate=False)
+                    self._cycle(remote=[_folder(ep1=10, ep2=20)], local=[local])
+                    self._command(Action.QUEUE, name).on_success.assert_called_once_with()
+                    self._job_cycle(name, state=state)
+                    self._command(Action.QUEUE, name).on_failure.assert_called_once_with(
+                        f"'{name}' is already queued/downloading"
+                    )
+                    self.pc.lftp.queue.assert_called_once()
+
+                    self._cycle()
+                    self._command(Action.QUEUE, name).on_success.assert_called_once_with()
+
+    def _auto_queue_held_by_job(self, running):
+        """Show grows while a job on `running` isn't shown yet: AutoQueue sends a Queue then,
+        and not again. Returns what the remote has now."""
+        self._build(auto_validate=False, auto_queue=True)
+        self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=5)])
+        self._command(Action.QUEUE, running).on_success.assert_called_once_with()
+        self.pc.lftp.queue.reset_mock()
+        grown = [_folder(ep1=10, ep2=20)]
+        with patch.object(self.pc.lftp, "status", side_effect=LftpError("timed out")):
+            self._cycle(remote=grown)
+        self.queue_command.assert_called_once()
+        self._run_auto_commands()
+        self._job_cycle(running)
+        self._run_auto_commands()
+        self.pc.lftp.queue.assert_not_called()
+        return grown
+
+    def test_auto_queue_waits_for_a_job_on_the_item_or_in_it(self):
+        """#934"""
+        for running in ("Show", "Show/ep1"):
+            with self.subTest(running=running):
+                self._auto_queue_held_by_job(running)
+                self._cycle(local=[_folder(ep1=10)])
+                self._run_auto_commands()
+                self.pc.lftp.queue.assert_called_once_with("Show", True, exclude_patterns=[])
+
+    def test_auto_queue_is_dropped_if_the_job_it_waited_for_downloaded_all(self):
+        """Another job would have the folder checked, extracted and announced again"""
+        grown = self._auto_queue_held_by_job("Show")
+        self._cycle(local=grown)
+        self._run_auto_commands()
+        self._cycle()
+        self._run_auto_commands()
+        self.pc.lftp.queue.assert_not_called()
+        self.assertTrue(self.pipeline.command_queue.empty())
+
+    def test_stop_drops_the_auto_queue_that_waits_for_the_job(self):
+        """Or the download the user stopped would start again at once"""
+        for running in ("Show", "Show/ep1"):
+            with self.subTest(running=running):
+                self._auto_queue_held_by_job(running)
+                self._command(Action.STOP, running).on_success.assert_called_once_with()
+                self._cycle()
+                self._run_auto_commands()
+                self.pc.lftp.queue.assert_not_called()
+
     def test_only_one_validation_is_requested_at_a_time(self):
         """A second request would still be running once the first result ends the wait"""
         folder = [_folder(ep1=10)]
