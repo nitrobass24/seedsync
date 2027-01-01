@@ -101,6 +101,20 @@ describe('AutoQueuePageComponent (#938)', () => {
     expect(removeDisabled()).toBe(true);
   });
 
+  it('shows no description until the config has loaded', async () => {
+    config$.next(null);
+    pairs$.next([pair(true, true)]);
+    await fixture.whenStable();
+
+    expect(text()).toBe('');
+    expect(inputDisabled()).toBe(true);
+
+    await show(false, true, [pair(true, true)]);
+
+    expect(text()).toContain(ON);
+    expect(inputDisabled()).toBe(false);
+  });
+
   it('hides the description and locks patterns on disconnect', async () => {
     await show(true, true, [pair(true, true)]);
     expect(inputDisabled()).toBe(false);

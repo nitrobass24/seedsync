@@ -1,5 +1,5 @@
 <div id="autoqueue">
-  @if (connected) {
+  @if (connected && configLoaded) {
     <span id="description">
       @if (enabled && patternsOnly) {
         {{ 'autoqueue.matching' | transloco }}

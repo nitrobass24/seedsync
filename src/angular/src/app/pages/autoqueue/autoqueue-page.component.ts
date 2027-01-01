@@ -35,6 +35,7 @@ export class AutoQueuePageComponent implements OnInit {
 
   newPattern = '';
   connected = false;
+  configLoaded = false;
   enabled = false;
   overriddenByPairs = false;
   patternsOnly = false;
@@ -57,6 +58,7 @@ export class AutoQueuePageComponent implements OnInit {
         // Same rule as the backend (auto_queue.py): enabled pairs override the global setting.
         const enabledPairs = pairs.filter((p) => p.enabled);
         this.overriddenByPairs = enabledPairs.length > 0;
+        this.configLoaded = config != null;
         if (config != null) {
           this.enabled = this.overriddenByPairs
             ? enabledPairs.some((p) => p.auto_queue)
