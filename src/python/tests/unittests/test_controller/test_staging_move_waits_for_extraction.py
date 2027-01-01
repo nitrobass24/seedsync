@@ -14,7 +14,7 @@ from controller.commands import Command
 from controller.controller_persist import ControllerPersist
 from controller.extract import ExtractCompletedResult, ExtractFailedResult, ExtractStatus, ExtractStatusResult
 from controller.persist_keys import persist_key
-from controller.validate import ValidateFailedResult
+from controller.validate import ValidateFailedResult, ValidateStatus, ValidateStatusResult
 from model import ModelFile
 from tests.unittests.test_controller import test_nested_downloads_in_staging as staging_tests
 
@@ -183,6 +183,36 @@ class TestStagingMoveWaitsForExtraction(_StagingHarness):
                 self.cycle(2)
                 automatic.on_success.assert_called_once_with()
                 self.extract.extract.assert_called_once()
+
+    def test_automatic_extract_that_waits_for_a_move_outlasts_a_check(self):
+        """AutoQueue sends it only when the row turns Downloaded, not when it turns Validated"""
+        self.context.config.autoqueue.auto_extract = False
+        self.context.config.validate.auto_validate = False
+        self.write(ARCHIVE, root=self.local)
+        self.start()
+        self.cycle(2)
+        move = MagicMock(pair_id=PAIR, file_name="Top/Sub")
+        move.is_alive.return_value = True
+        move.pop_failed.return_value = []
+        self.pipeline.active_move_processes.append(move)
+        automatic = self.send(Action.EXTRACT, auto=True)
+        self.send(Action.VALIDATE).on_success.assert_called_once_with()
+        statuses = [ValidateStatus("Top", True, ValidateStatus.State.VALIDATING, PAIR)]
+        self.validate.worker.pop_latest_statuses.return_value = ValidateStatusResult(datetime.now(), statuses)
+        self.cycle(2)
+        self.assertEqual(S.VALIDATING, self.state())
+        move.is_alive.return_value = False
+        self.cycle(2)
+        self.extract.extract.assert_not_called()
+
+        self.validate.worker.pop_latest_statuses.return_value = ValidateStatusResult(datetime.now(), [])
+        self.validate.finish()
+        self.cycle()
+        self.assertEqual(S.VALIDATED, self.state())
+        self.cycle(2)
+        automatic.on_failure.assert_not_called()
+        automatic.on_success.assert_called_once_with()
+        self.extract.extract.assert_called_once()
 
     def test_extract_again_before_the_result_is_refused(self):
         """As once the row reads Extracting. The first result would end the wait while the second runs"""

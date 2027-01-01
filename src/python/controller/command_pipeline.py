@@ -561,6 +561,10 @@ class CommandPipeline:
         pkey = persist_key(pc.pair_id, file.name)
         # The row can trail the request. One at a time, so a key leaving the set means none runs
         state = ModelFile.State.EXTRACTING if pkey in self.pending_extraction_keys else file.state
+        # A pass turns the row Validated, which AutoQueue sends no new Extract for
+        if command.auto and state == ModelFile.State.VALIDATING:
+            deferred.append(command)
+            return False
         if state not in (
             ModelFile.State.DEFAULT,
             ModelFile.State.DOWNLOADED,
