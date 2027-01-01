@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
+from typing import override
 from unittest.mock import MagicMock, patch
 
 from common import Config, Status
@@ -1490,6 +1491,7 @@ class TestMovesWaitForLocalDeletes(unittest.TestCase):
     on an overlapping name, and must start once that is done. Real pipeline,
     updater, persist and staging dir; only the child processes are fakes."""
 
+    @override
     def setUp(self):
         self.root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.root, True)

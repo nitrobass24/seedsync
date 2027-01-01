@@ -115,13 +115,12 @@ class TestArrNotifier(unittest.TestCase):
         ):
             with self.subTest(name):
                 notifier, _, _ = self._build_notifier(instances=[inst], pairs=[pair])
-                with patch.object(notifier, "_send_post") as mock_send:
+                with patch.object(notifier, "_fire_scan") as mock_fire:
                     for old, new in changes:
                         notifier.file_updated(
                             self._make_file(state=old, pair_id=pair.id), self._make_file(state=new, pair_id=pair.id)
                         )
-                    notifier.shutdown(timeout=2)
-                    self.assertEqual(scans, mock_send.call_count)
+                    self.assertEqual(scans, mock_fire.call_count)
 
     def test_skips_orphan_file_without_pair(self):
         inst = ArrInstance(name="Sonarr", kind="sonarr", url="http://s", api_key="k")

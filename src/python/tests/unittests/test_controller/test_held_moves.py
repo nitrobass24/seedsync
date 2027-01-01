@@ -65,6 +65,7 @@ class TestHeldMoves(unittest.TestCase):
     real pipeline, updater, model and files, driven one controller cycle at a
     time. Child processes do their work in start()."""
 
+    @override
     def setUp(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root, True)

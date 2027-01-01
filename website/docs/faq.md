@@ -126,7 +126,7 @@ Use hard links with a dedicated completion directory and enable "Delete from rem
 
 ## A download shows as finished but its files are still in the staging folder
 
-With the [staging directory](./configuration.md#staging-directory) on, SeedSync does not move a download out of staging when that would replace a file in the final folder with a smaller or unfinished one. Look in the log for `Not moving '<name>' out of staging`; it names the file. Queue the item again to finish the download, or remove the unwanted copy from the staging folder.
+With the [staging directory](./configuration.md#staging-directory) on, SeedSync does not move a download out of staging when that would replace a file in the final folder with an unfinished one, or with a smaller one that is not known to be complete. A smaller new version of a file does move once a scan of the staging folder has seen it at the size the seedbox lists. Look in the log for `Not moving '<name>' out of staging`; it names the file. Queue the item again to finish the download, or remove the unwanted copy from the staging folder.
 
 ## Where are settings stored?
 

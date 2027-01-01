@@ -8,6 +8,7 @@ import os
 import tempfile
 import unittest
 from datetime import datetime
+from typing import override
 from unittest.mock import MagicMock, patch
 
 from common import Config, PathPairsConfig, Status
@@ -51,6 +52,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
     """Auto-validate with auto-delete-remote (#881), through the real pipeline,
     updater, model and AutoQueue; only the worker processes are faked."""
 
+    @override
     def setUp(self):
         self._build()
 
