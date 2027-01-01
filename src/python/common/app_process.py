@@ -7,9 +7,11 @@ import signal
 import sys
 import threading
 import time
+import traceback
 from abc import abstractmethod
 from datetime import datetime
 from multiprocessing import Process, Queue
+from multiprocessing.popen_fork import Popen
 from typing import override
 
 import tblib.pickling_support
@@ -77,12 +79,27 @@ class AppProcess(Process):
 
     @override
     def start(self):
-        super().start()
+        try:
+            super().start()
+        except OSError as e:
+            self.__reap_failed_child(e)
+            raise
         # The child already holds fd copies (spawn pickling / fork). Drop the
         # parent's unused ends so a child killed mid-send leaves EOF — pop_all
         # returns — instead of a partial message that blocks recv() forever
         for pipe in self.__pipes():
             pipe.close_unused_in_parent()
+
+    @staticmethod
+    def __reap_failed_child(error: OSError) -> None:
+        """start() can fail after the child exists, if it can't run Python. multiprocessing
+        then drops the only reference to it, a Popen, and it would stay a zombie."""
+        for frame, _ in traceback.walk_tb(error.__traceback__):
+            popen = frame.f_locals.get("self")
+            if isinstance(popen, Popen) and hasattr(popen, "pid"):
+                popen.kill()
+                popen.wait()
+                return
 
     @override
     def run(self):

@@ -12,12 +12,13 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from queue import Queue
 
-from common import Constants, Context, MultiprocessingLogger, UnrecoverableError
+from common import AppOneShotProcess, Constants, Context, MultiprocessingLogger, UnrecoverableError
 from lftp import LftpError
 from model import ModelError, ModelFile, is_nested_name
 from system import SystemScanner, SystemScannerError
@@ -37,6 +38,8 @@ from .validation_retries import ValidationRetries
 from .worker_supervisor import WorkerSupervisor
 
 _PGET_STATUS_SUFFIX = Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status"
+# Longest wait before an automatic delete whose process could not be started is tried again
+_MAX_START_RETRY_DELAY_IN_SECS = 60
 
 
 def _find_local_only_paths(file: ModelFile) -> list[str]:
@@ -74,6 +77,13 @@ def _is_empty_leftover(staging_path: str, local_path: str) -> bool:
         and os.path.isdir(local_path)
         and not any(filenames for _, _, filenames in os.walk(staging_path, onerror=errors.append))
         and not errors
+    )
+
+
+def _is_repeat(command: Command, deferred: list[Command]) -> bool:
+    """True if one of `deferred` already asks for the same."""
+    return any(
+        (c.action, c.filename, c.pair_id) == (command.action, command.filename, command.pair_id) for c in deferred
     )
 
 
@@ -386,9 +396,7 @@ class CommandPipeline:
         if blocked is None:
             return False
         # AutoQueue sends one each time the remote grows; one job covers them all
-        if not any(
-            (c.action, c.filename, c.pair_id) == (command.action, command.filename, command.pair_id) for c in deferred
-        ):
+        if not _is_repeat(command, deferred):
             if command not in self._deferred:
                 self._logger.info(f"Holding queue of '{command.filename}': {blocked}")
             deferred.append(command)
@@ -641,11 +649,6 @@ class CommandPipeline:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
         delete_path, staged_nested_path = self._local_copy_dirs(command.filename, pc)
-        process = DeleteLocalProcess(
-            local_path=delete_path, file_name=command.filename, second_local_path=staged_nested_path
-        )
-        process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
-
         touched_staging = delete_path != pc.local_path or staged_nested_path is not None
         checked_pairs = self._pairs_with_checked_copy(command.filename, delete_path, pc)
 
@@ -659,6 +662,17 @@ class CommandPipeline:
                 _pc.active_scan_process.force_scan()
                 self.sweep_staged_nested(_pc)
 
+        process = self._start_process(
+            lambda: DeleteLocalProcess(
+                local_path=delete_path, file_name=command.filename, second_local_path=staged_nested_path
+            ),
+            "local delete",
+            command,
+            deferred,
+            _notify_failure,
+        )
+        if process is None:
+            return False
         command_wrapper = CommandProcessWrapper(
             process=process,
             post_callback=post_callback,
@@ -667,7 +681,6 @@ class CommandPipeline:
             deletes_all=True,
         )
         self.active_command_processes.append(command_wrapper)
-        command_wrapper.process.start()
         for checked in checked_pairs:
             # A second click can start another one meanwhile, for the copy the first leaves
             touched = checked.deleted_since_scan.get(command.filename, (None, False))[1]
@@ -706,6 +719,8 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the DELETE_REMOTE action. Returns True on success, False on failure/deferred."""
+        if command.auto and _is_repeat(command, [c for c in deferred if c.auto]):
+            return False  # AutoQueue sends one for each finished state; one delete covers them all
         if command.auto and (
             # The file may be downloading again; the model can't show it until lftp answers
             pc.lftp_job_names is None
@@ -750,20 +765,26 @@ class CommandPipeline:
         if command.recheck is not None and not command.recheck(file):
             _notify_failure(command, f"Remote file '{command.filename}' is no longer ready for auto-delete")
             return False
-        process = DeleteRemoteProcess(
-            remote_address=self._context.config.lftp.remote_address,  # type: ignore[arg-type]
-            remote_username=self._context.config.lftp.remote_username,  # type: ignore[arg-type]
-            remote_password=self._password,
-            remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
-            remote_path=pc.remote_path,
-            file_name=command.filename,
+        process = self._start_process(
+            lambda: DeleteRemoteProcess(
+                remote_address=self._context.config.lftp.remote_address,  # type: ignore[arg-type]
+                remote_username=self._context.config.lftp.remote_username,  # type: ignore[arg-type]
+                remote_password=self._password,
+                remote_port=self._context.config.lftp.remote_port,  # type: ignore[arg-type]
+                remote_path=pc.remote_path,
+                file_name=command.filename,
+            ),
+            "remote delete",
+            command,
+            deferred,
+            _notify_failure,
         )
-        process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
+        if process is None:
+            return False
         command_wrapper = CommandProcessWrapper(
             process=process, post_callback=pc.remote_scan_process.force_scan, filename=command.filename
         )
         self.active_command_processes.append(command_wrapper)
-        command_wrapper.process.start()
         return True
 
     def _handle_cleanup_local(
@@ -823,14 +844,6 @@ class CommandPipeline:
             if root is not None and not is_contained(root, os.path.join(root, command.filename)):
                 _notify_failure(command, f"Cannot clean up '{command.filename}': it is outside the download folder")
                 return False
-        process = CleanupLocalProcess(
-            local_path=cleanup_path,
-            file_name=command.filename,
-            relative_paths=local_only_paths,
-            second_local_path=staged_nested_path,
-        )
-        process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
-
         touched_staging = cleanup_path != pc.local_path or staged_nested_path is not None
 
         def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
@@ -839,18 +852,60 @@ class CommandPipeline:
                 _pc.active_scan_process.force_scan()
                 self.sweep_staged_nested(_pc)
 
+        process = self._start_process(
+            lambda: CleanupLocalProcess(
+                local_path=cleanup_path,
+                file_name=command.filename,
+                relative_paths=local_only_paths,
+                second_local_path=staged_nested_path,
+            ),
+            "local cleanup",
+            command,
+            deferred,
+            _notify_failure,
+        )
+        if process is None:
+            return False
         command_wrapper = CommandProcessWrapper(
             process=process, post_callback=post_callback, filename=command.filename, deletes_local_of=pc
         )
-        try:
-            command_wrapper.process.start()
-        except OSError as exc:
-            self._logger.error(f"Failed to start local cleanup for '{command.filename}'", exc_info=True)
-            command_wrapper.process.close_queues()
-            _notify_failure(command, f"Failed to start local cleanup for '{command.filename}': {exc!s}")
-            return False
         self.active_command_processes.append(command_wrapper)
         return True
+
+    def _start_process(
+        self,
+        create: Callable[[], AppOneShotProcess],
+        description: str,
+        command: Command,
+        deferred: list[Command],
+        _notify_failure: Callable[[Command, str], None],
+    ) -> AppOneShotProcess | None:
+        """Create and start a delete or cleanup process. None if the system is out of
+        file descriptors, processes or memory for it: the command fails, or is retried
+        later if AutoQueue sent it, as it isn't sent again."""
+        if time.monotonic() < command.not_before:
+            deferred.append(command)
+            return None
+        process = None
+        try:
+            process = create()
+            process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
+            process.start()
+        except OSError as exc:
+            if process is not None:
+                process.close_queues()
+            message = f"Failed to start {description} for '{command.filename}': {exc!s}"
+            if not command.retry_delay:
+                # No traceback: the web log cache would keep the process's file descriptors open
+                self._logger.error(message)
+            if command.auto:
+                command.retry_delay = min(max(2, 2 * command.retry_delay), _MAX_START_RETRY_DELAY_IN_SECS)
+                command.not_before = time.monotonic() + command.retry_delay
+                deferred.append(command)
+            else:
+                _notify_failure(command, message)
+            return None
+        return process
 
     def _local_copy_dirs(self, name: str, pc: PairContext) -> tuple[str, str | None]:
         """Where `name`'s local copy is: staging while it is there, else local_path.
