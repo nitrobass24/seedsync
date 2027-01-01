@@ -15,7 +15,14 @@ from common import AppError
 # "(user@host) <text from the server, maybe several lines>password: ". The remote command's
 # output is on the same terminal, so a bare "password: " also matches file names. No prompt
 # contains a NUL, which ends each name in a find -print0 listing: never match across it.
-_PASSWORD_PROMPT_RE = r"[\r\n](?:(?:Enter )?[^\s/]+@\S+'s (?:old )?|\([^\s/]+@\S+\) [^\0]*)password: "
+_PASSWORD_PROMPT_RE = r"[\r\n](?:(?:Enter )?[^\s/]+@\S+'s (?:old )?|\([^\s/]+@\S+\) [^\0]*)(?i:password): "
+
+# The prompt to answer with the password. Same forms, but names may contain slashes and spaces:
+# missing a real prompt here would make login impossible. The server controls this text, so the
+# lengths are limited and only the user name may contain "@": otherwise a search can take minutes.
+_FIRST_PASSWORD_PROMPT_RE = (
+    r"[\r\n](?:[^\r\n]{1,255}@[^\r\n@]{1,255}'s |\([^\r\n]{1,255}@[^\r\n@]{1,255}\) [^\0]{0,4096})(?i:password): "
+)
 
 # How much of the latest output to search for a prompt. Without a limit pexpect searches all
 # output so far on every read, which takes minutes for a large scan.
@@ -166,84 +173,15 @@ class Sshcp:
 
     def _sftp_stat(self, remote_path: str):
         """
-        Use sftp to check if a remote file exists.
+        Check that a remote file exists by downloading it to /dev/null with sftp.
         SFTP uses a subsystem, not the login shell, so it works even
-        when the login shell is broken.
+        when the login shell is broken. Not sftp's batch mode (-b): that never
+        asks for a password.
         :raises SshcpError: if the file does not exist or the command fails
         """
-        flags = [
-            "-P",
-            str(self.__port),
-            "-o",
-            "BatchMode=yes",
-        ]
-
-        # Use sftp batch mode to run 'ls' on the path
-        args = [
-            "-b",
-            "-",  # read commands from stdin
-            self._remote_address(),
-        ]
-
-        command_args = ["sftp", *self.__common_ssh_opts(), *flags]
-        command_args += args
-
-        command = " ".join(command_args)
-        self.logger.debug(f"SFTP stat command: {command}")
-
-        # Suppress DeprecationWarning from pexpect.spawn's internal forkpty call.
-        # Scoped here so it doesn't affect the parent process.
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", message=".*fork.*", category=DeprecationWarning)
-            sp = pexpect.spawn(command)
-        try:
-            if self.__password is not None:
-                i = sp.expect(
-                    [
-                        "password: ",
-                        pexpect.EOF,
-                    ],
-                    timeout=30,
-                )
-                if i == 1:
-                    sp.close()
-                    raise SshcpError("SFTP connection failed")
-                sp.sendline(self.__password)
-
-            # Wait for sftp prompt
-            i = sp.expect(
-                [
-                    "sftp>",
-                    pexpect.EOF,
-                    "password: ",
-                ],
-                timeout=30,
-            )
-            if i != 0:
-                sp.close()
-                raise SshcpError("SFTP connection failed")
-
-            # Send ls command to check if file exists
-            sp.sendline(f"ls {remote_path}")
-            i = sp.expect(
-                [
-                    "sftp>",
-                    pexpect.EOF,
-                ],
-                timeout=30,
-            )
-
-            output = sp.before.decode() if sp.before else ""
-            sp.sendline("bye")
-            sp.expect(pexpect.EOF, timeout=10)
-            sp.close()
-
-            if "No such file" in output or "not found" in output or "Can't ls" in output:
-                raise SshcpError(f"File not found: {remote_path}")
-
-        except pexpect.exceptions.TIMEOUT:
-            sp.close()
-            raise SshcpError("SFTP timed out") from None
+        self.__run_command(
+            command="sftp", flags=f"-P {self.__port}", args=f"{self._remote_address()}:{remote_path} /dev/null"
+        )
 
     def __common_ssh_opts(self) -> list[str]:
         """``-o`` options shared by ssh/scp/sftp invocations."""
@@ -290,13 +228,14 @@ class Sshcp:
                 # before __TIMEOUT_SECS — the bug this branch previously had.
                 i = sp.expect(
                     [
-                        "password: ",
+                        _FIRST_PASSWORD_PROMPT_RE,
                         pexpect.EOF,
                         "lost connection",
                         "Could not resolve hostname",
                         "Connection refused",
                     ],
                     timeout=timeout,
+                    searchwindowsize=_PROMPT_SEARCH_BYTES,
                 )
                 self._classify_expect_result(sp, i, eof_error="Unknown error", password_error=None)
                 sp.sendline(self.__password)
@@ -443,7 +382,6 @@ class Sshcp:
             raise ValueError("Remote path cannot be empty")
 
         flags = [
-            "-q",  # quiet
             "-P",
             str(self.__port),  # port
         ]
