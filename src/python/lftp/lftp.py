@@ -329,7 +329,8 @@ class Lftp:
         self.__consecutive_timeouts = 0
         before = self.__process.before
         assert isinstance(before, bytes)
-        out = before.decode("utf8", "replace")
+        # The scanners name files this way too; a transfer is matched to its file by name
+        out = before.decode("utf8", "backslashreplace")
         out = out.strip()  # remove any CRs
 
         if self.__log_command_output:
@@ -356,7 +357,7 @@ class Lftp:
                 return ""
             before = self.__process.before
             assert isinstance(before, bytes)
-            out = before.decode("utf8", "replace")
+            out = before.decode("utf8", "backslashreplace")
             out = out.strip()  # remove any CRs
             if self.__log_command_output:
                 self.logger.debug(f"retry out ({len(out)} bytes):\n {redact_credentials(out)}")

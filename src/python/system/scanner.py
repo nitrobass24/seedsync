@@ -95,8 +95,9 @@ class SystemScanner:
         Creates a system file from a DirEntry.
 
         Note:
-             Strips out any characters not-supported in utf-8. This prevents problems
-             in other systems.
+             Bytes of a name that aren't valid utf-8 are escaped ("caf\\xe9.txt"). Names
+             that differ only in them must stay distinct, or one file hides the other.
+             scan_fs.py and the lftp status output name files the same way.
 
         Args:
             entry: DirEntry object
@@ -106,7 +107,7 @@ class SystemScanner:
         """
         if entry.is_dir():
             sub_children = self.__create_children(entry.path)
-            name = entry.name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+            name = entry.name.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
             size = sum(sub_child.size for sub_child in sub_children)
             time_created = None
             birthtime = getattr(entry.stat(), "st_birthtime", None)
@@ -125,7 +126,7 @@ class SystemScanner:
                 with open(lftp_status_file_path) as f:
                     file_size = SystemScanner._lftp_status_file_size(f.read())
             # Check to see if this is a lftp temp file, and if so, use the real name
-            file_name = entry.name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+            file_name = entry.name.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
             if (
                 self.__lftp_temp_file_suffix is not None
                 and file_name != self.__lftp_temp_file_suffix

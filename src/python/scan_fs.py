@@ -105,7 +105,7 @@ class SystemScanner:
     def __create_system_file(self, entry: "os.DirEntry[str]") -> SystemFile:
         if entry.is_dir(follow_symlinks=False):
             sub_children = self.__create_children(entry.path)
-            name = entry.name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+            name = entry.name.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
             size = sum(sub_child.size for sub_child in sub_children)
             time_created = None
             birthtime = getattr(entry.stat(), "st_birthtime", None)
@@ -121,7 +121,7 @@ class SystemScanner:
             if os.path.isfile(lftp_status_file_path):
                 with open(lftp_status_file_path) as f:
                     file_size = SystemScanner._lftp_status_file_size(f.read())
-            file_name = entry.name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+            file_name = entry.name.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
             time_created = None
             birthtime = getattr(entry.stat(), "st_birthtime", None)
             if birthtime is not None:

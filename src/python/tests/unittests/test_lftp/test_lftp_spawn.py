@@ -345,6 +345,29 @@ class TestLftpStatusTimeout(unittest.TestCase):
         lftp, _fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
         self.assertEqual([], lftp.status())
 
+    def test_status_names_a_non_utf8_file_as_the_scanners_do(self):
+        """lftp prints the raw bytes; a transfer under another name has no row (#963)."""
+        lftp, fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
+        lftp.set_base_remote_dir_path("/data")
+
+        def expect(_pattern, timeout=None):
+            fake.before = (
+                b"[0] queue (sftp://bob:@host.example.com) \r\n"
+                b"sftp://bob:@host.example.com/\r\n"
+                b"Now executing: [1] mirror -c /data/Show /downloads/ -- 2.5M/7.6M (32%) 600.1 KiB/s\r\n"
+                b"[1] mirror -c /data/Show /downloads/  -- 2.5M/7.6M (32%) 600.1 KiB/s\r\n"
+                b"\\transfer `caf\xe8.bin' \r\n"
+                b"`caf\xe8.bin' at 1274901 (31%) 300.5K/s eta:4s [Receiving data]\r\n"
+                b"\\transfer `caf\xe9.bin' \r\n"
+                b"`caf\xe9.bin' at 1223075 (30%) 300.1K/s eta:4s [Receiving data]\r\n"
+            )
+            return 0
+
+        with patch.object(fake, "expect", side_effect=expect):
+            (status,) = lftp.status()
+        names = {name for name, _ in status.get_active_file_transfer_states()}
+        self.assertEqual({r"caf\xe8.bin", r"caf\xe9.bin"}, names)
+
     def test_status_recovers_after_a_timeout(self):
         lftp, fake = make_lftp(address="host.example.com", port=22, user="bob", password=None)
         with patch.object(fake, "expect", side_effect=lftp_mod.pexpect.exceptions.TIMEOUT("timed out")):

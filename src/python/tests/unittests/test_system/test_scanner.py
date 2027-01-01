@@ -588,8 +588,8 @@ class TestSystemScanner(unittest.TestCase):
         self.assertEqual(2, len(files))
         folder, file = tuple(files)
         self.assertEqual(0, len(folder.children))
-        self.assertEqual("dir�dir", folder.name)
-        self.assertEqual("file�file", file.name)
+        self.assertEqual(r"dir\xe9dir", folder.name)
+        self.assertEqual(r"file\xd9file", file.name)
         self.assertEqual(128, file.size)
 
     def test_symlink_to_outside_directory_is_traversed(self):
