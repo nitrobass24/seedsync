@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import ClassVar, override
 from unittest.mock import MagicMock, patch
 
-from common import Constants, PathPairsConfig
+from common import Constants, PathPair, PathPairsConfig
 from controller import extract
 from controller.auto_queue import AutoQueue, AutoQueuePersist
 from controller.command_pipeline import CleanupLocalProcess, CommandPipeline, dir_to_validate
@@ -2600,6 +2600,74 @@ class TestAutoDeleteWaitsForStaging(_StagingHarness):
         self.cycle(2)
         self.assertEqual(set(), self.files(self.staging))
         self.assertEqual({self.F}, self.files(outside))
+
+    def fail_over_an_older_copy(self):
+        """local_path has an older, smaller Top; the new one is stuck in staging"""
+        self.write_all(SIZE // 2, self.local)
+        self.fail_to_move()
+
+    def assert_older_copy_outlives_one_delete(self):
+        self.command(Action.DELETE_LOCAL, "Top")
+        self.cycle(3)
+        self.assertEqual(set(), self.files(self.staging))
+        self.assertEqual({self.F: SIZE // 2, self.G: SIZE // 2}, self.sizes(self.local))
+        self.command(Action.DELETE_LOCAL, "Top")
+        self.cycle(3)
+        self.assertEqual(set(), self.files(self.local))
+        self.assertEqual(set(), self.persist.move_failed_file_names)
+
+    def test_delete_local_of_a_failed_move_keeps_an_older_copy_once_the_remote_is_gone(self):
+        """Nothing is left to download again, so each copy takes a delete of its own"""
+        self.fail_over_an_older_copy()
+        self.remote.clear()
+        self.cycle(2)
+        self.assert_older_copy_outlives_one_delete()
+
+    def test_delete_local_of_a_failed_move_keeps_a_copy_another_pair_may_own(self):
+        self.fail_over_an_older_copy()
+        self.context.path_pairs_config.add_pair(PathPair(name="Other", remote_path="/other", local_path=self.local))
+        self.assert_older_copy_outlives_one_delete()
+        self.assert_remote_kept()
+
+    def test_delete_local_of_a_failed_move_after_staging_is_turned_off(self):
+        """Without a restart the row still shows the copy in staging"""
+        for older_copy in (False, True):
+            with self.subTest(older_copy=older_copy):
+                self.setUp()
+                if older_copy:
+                    self.fail_over_an_older_copy()
+                else:
+                    self.fail_to_move()
+                self.context.config.controller.use_staging = False
+                self.cycle(2)
+                self.command(Action.DELETE_LOCAL, "Top")
+                self.cycle(3)
+                self.assertEqual(set(), self.files(self.staging) | self.files(self.local))
+                self.assertEqual(set(), self.persist.move_failed_file_names)
+                self.assertIn(self.state(), (S.DEFAULT, S.DELETED))
+                self.assert_remote_kept()
+
+    def test_failed_move_keeps_showing_until_a_retry_works(self):
+        """After each retry and after the last one (#988)"""
+        for auto_delete in (False, True):
+            for tries in (2, 9):
+                with self.subTest(auto_delete=auto_delete, tries=tries):
+                    self.setUp()
+                    self.context.config.autoqueue.auto_delete_remote = auto_delete
+                    self.start()
+                    self.download()
+                    with self.failing_moves():
+                        self.cycle()
+                        states = set()
+                        for _ in range(tries - 1):
+                            self.cycle()
+                            states.add(self.state())
+                    self.assertEqual({S.MOVE_FAILED}, states)
+                    self.cycle(4)
+                    moved = tries == 2  # the retries are used up otherwise
+                    self.assertEqual(S.DOWNLOADED if moved else S.MOVE_FAILED, self.state())
+                    self.assertEqual(moved, self.files(self.local) == {self.F, self.G})
+                    self.assertEqual(set(), self.pc.pending_completion)
 
 
 # The harness itself has no tests to run

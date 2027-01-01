@@ -175,7 +175,7 @@ When enabled, the download flow becomes:
 
 With **Delete from remote after download** on, the remote copy is deleted only after the whole item has left the staging folder. It is kept while any file of the item is still there, also when a move fails or is refused, or when part of the folder is still being downloaded there. **Delete Remote** does not wait.
 
-If a move fails, it is tried again up to three times, and again after a restart. Until it succeeds the item shows as **Move Failed**. To give up on it, use **Delete Local**: it removes the item from both the staging folder and the final folder, including an older copy there, and keeps the remote copy.
+If a move fails, it is tried again up to three times, and again after a restart. Until it succeeds the item shows as **Move Failed**. To give up on it, use **Delete Local**: it removes the item from the staging folder and, including an older copy, from the final folder. The copy in the final folder is left alone if the remote copy is gone, or if another path pair may have files of the item there; use **Delete Local** again to remove that too. Neither touches the remote copy.
 
 A download is never moved and extracted at the same time. The move waits for an extraction to end, also when validation passes first, and **Extract** is refused while the move is running.
 

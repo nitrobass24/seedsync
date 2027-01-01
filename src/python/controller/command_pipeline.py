@@ -649,16 +649,11 @@ class CommandPipeline:
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
-        delete_path, second_path = self._local_copy_dirs(command.filename, pc)
+        if file.state == ModelFile.State.MOVE_FAILED:
+            delete_path, second_path = self._failed_move_dirs(command.filename, file, pc)
+        else:
+            delete_path, second_path = self._local_copy_dirs(command.filename, pc)
         touched_staging = delete_path != pc.local_path or second_path is not None
-        if (
-            file.state == ModelFile.State.MOVE_FAILED
-            and delete_path != pc.local_path
-            and os.path.exists(os.path.join(pc.local_path, command.filename))
-        ):
-            # What the failed move copied goes too. Left there it can read Downloaded, and
-            # AutoQueue would delete the remote copy
-            delete_path, second_path = pc.local_path, delete_path
         checked_pairs = self._pairs_with_checked_copy(command.filename, delete_path, pc)
 
         def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
@@ -699,6 +694,24 @@ class CommandPipeline:
             root_key = persist_key(checked.pair_id, command.filename.split("/", 1)[0])
             self._persist.validated_until_restart.add(root_key)
         return True
+
+    def _failed_move_dirs(self, name: str, file: ModelFile, pc: PairContext) -> tuple[str, str | None]:
+        """Where a Delete Local of `name`, whose move failed, deletes: staging while it is
+        there, and local_path too, as what the move copied there can read Downloaded and
+        AutoQueue would delete the remote copy. Not the copy in local_path when it may be
+        the last one, or another pair's: that takes a second Delete Local."""
+        staged, second_path = self._local_copy_dirs(name, pc)
+        if staged == pc.local_path:
+            # dir_to_validate: staging was turned off, and the row shows that copy until a restart
+            staged = second_path or dir_to_validate(name, pc)
+        if (
+            staged != pc.local_path
+            and os.path.exists(os.path.join(pc.local_path, name))
+            and file.remote_size is not None
+            and self._shared_folder_reason(name, pc) is None
+        ):
+            return pc.local_path, staged
+        return staged, None
 
     def _forget_failed_moves(self, name: str, pc: PairContext) -> None:
         """Clear the failed moves of `name` and what was in it, if nothing of it is left.
