@@ -278,7 +278,7 @@ class CommandPipeline:
         if command.action in (Action.EXTRACT, Action.VALIDATE) and file.parent is not None:
             _notify_failure(command, f"Nested {command.action.name} is not supported")
             return False
-        if command.auto and command.action == Action.QUEUE and self._hold_queue(command, file, pc, deferred):
+        if command.auto and command.action == Action.QUEUE and self._hold_queue(command, pc, deferred):
             return False
         handlers = {
             Action.QUEUE: lambda: self._handle_queue(command, file, pc, _notify_failure),
@@ -303,6 +303,8 @@ class CommandPipeline:
     ) -> bool:
         """Handle the QUEUE action. Returns True on success, False on failure."""
         conflict = self._job_conflict(file, pc)
+        if conflict is None and not command.auto:  # AutoQueue doesn't send it again
+            conflict = self._listed_job_reason(file, pc)
         if conflict is not None:
             _notify_failure(command, conflict)
             return False
@@ -397,13 +399,10 @@ class CommandPipeline:
             return f"A validation is in progress for '{root}'"
         return None
 
-    def _hold_queue(self, command: Command, file: ModelFile, pc: PairContext, deferred: list[Command]) -> bool:
+    def _hold_queue(self, command: Command, pc: PairContext, deferred: list[Command]) -> bool:
         """Defer an AutoQueue Queue that is blocked for now. True if it was. A
         validation can start the root's staging move, so all are waited out."""
         blocked = self._queue_blocked_reason(command.filename, pc)
-        # Not a job that is still downloading: that one may be stopped, or fetch everything
-        if blocked is None and self._shown_job_conflict(file, pc) is None:
-            blocked = self._listed_job_reason(file, pc)
         if blocked is None:
             return False
         # AutoQueue sends one each time the remote grows; one job covers them all
@@ -437,10 +436,6 @@ class CommandPipeline:
         return self.find_overlapping_local_delete(name, pc) is not None
 
     def _job_conflict(self, file: ModelFile, pc: PairContext) -> str | None:
-        """Why a job on `file`, or on something in or above it, rules out a command, or None."""
-        return self._shown_job_conflict(file, pc) or self._listed_job_reason(file, pc)
-
-    def _shown_job_conflict(self, file: ModelFile, pc: PairContext) -> str | None:
         """`_find_active_job_conflict`, plus accepted Queues that the model
         can't show as active yet."""
         conflict = self._find_active_job_conflict(file)
@@ -533,9 +528,7 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the STOP action. Returns True on success, False on failure."""
-        # lftp can list a nested folder's job after its row turned Downloaded
-        listed = command.filename in (pc.lftp_job_names or ())
-        if listed or file.state in (ModelFile.State.DOWNLOADING, ModelFile.State.QUEUED):
+        if file.state in (ModelFile.State.DOWNLOADING, ModelFile.State.QUEUED):
             try:
                 killed = pc.lftp.kill(command.filename)
             except LftpError as e:
@@ -750,7 +743,7 @@ class CommandPipeline:
     ) -> bool:
         """Handle the DELETE_REMOTE action. Returns True on success, False on failure/deferred."""
         # A check would pass without having compared what is deleted (#979)
-        busy = self._job_conflict(file, pc) or self._validation_reason(command.filename, pc)
+        validating = self._validation_reason(command.filename, pc)
         if command.auto and _is_repeat(command, [c for c in deferred if c.auto]):
             return False  # AutoQueue sends one for each finished state; one delete covers them all
         if command.auto and (
@@ -761,8 +754,9 @@ class CommandPipeline:
             or is_local_copy_deleted(command.filename, pc)
             # Its move is due but waits, so the copy in staging may be the only one
             or command.filename in pc.held_moves
-            # Also by a job of a nested folder that lftp still lists after the row turned Downloaded
-            or busy is not None
+            or validating is not None
+            # A nested folder's job can still be listed after the row turned Downloaded
+            or self._listed_job_reason(file, pc) is not None
         ):
             deferred.append(command)
             return False
@@ -789,8 +783,9 @@ class CommandPipeline:
                 f"Remote file '{command.filename}' cannot be deleted in state {file.state!s}",
             )
             return False
-        if busy is not None:
-            _notify_failure(command, busy)
+        conflict = self._job_conflict(file, pc) or validating
+        if conflict is not None:
+            _notify_failure(command, conflict)
             return False
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
@@ -1029,7 +1024,7 @@ class CommandPipeline:
         ):
             _notify_failure(command, f"File '{command.filename}' in state {file.state!s} cannot be validated")
             return False
-        conflict = self._files_changing_reason(command, file, pc)
+        conflict = self._files_changing_reason(command, file, pc) or self._listed_job_reason(file, pc)
         if conflict is not None:
             _notify_failure(command, conflict)
             return False

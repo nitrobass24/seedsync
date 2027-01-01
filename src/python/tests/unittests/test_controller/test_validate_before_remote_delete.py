@@ -300,35 +300,24 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 self._cycle()
                 self._command(action, name).on_success.assert_called_once_with()
 
-    def _auto_queue_held_by_nested_folder_job(self):
+    def test_auto_queue_is_accepted_while_lftp_lists_a_complete_nested_folder(self):
+        """AutoQueue sends one when the remote grows, and not again"""
         self._nested_folder_job_with_all_files_complete(auto_queue=True)
         self._run_auto_commands()
-        self._job_cycle("Show/Sub", remote=[self._show_with_sub(ep9=90)])
-        self.queue_command.assert_called_once()
         self.pc.lftp.queue.reset_mock()
-        for _ in range(3):
-            self._run_auto_commands()
-            self._job_cycle("Show/Sub")
-        self.pc.lftp.queue.assert_not_called()
-
-    def test_auto_queue_waits_until_lftp_has_ended_a_nested_folders_job(self):
-        """AutoQueue sends one when the remote grows, and not again"""
-        self._auto_queue_held_by_nested_folder_job()
-        for _ in range(3):
-            self._cycle()
-            self._run_auto_commands()
+        self._job_cycle("Show/Sub", remote=[self._show_with_sub(ep9=90)])
+        self._run_auto_commands()
         self.pc.lftp.queue.assert_called_once_with("Show", True, exclude_patterns=[])
 
-    def test_nested_folders_job_can_be_stopped_while_lftp_lists_it(self):
-        """Delete Local is refused then, so there would be no way out"""
-        self._nested_folder_job_with_all_files_complete()
-        self._command(Action.DELETE_LOCAL, "Show/Sub").on_failure.assert_called_once()
-        self._command(Action.STOP, "Show/Sub").on_success.assert_called_once_with()
-        self.pc.lftp.kill.assert_called_once_with("Show/Sub")
-        self._cycle()
-        self._command(Action.STOP, "Show/Sub").on_failure.assert_called_once_with(
-            "File 'Show/Sub' is not Queued or Downloading"
-        )
+    def test_other_commands_are_accepted_while_lftp_lists_a_complete_nested_folder(self):
+        for action in (Action.DELETE_LOCAL, Action.DELETE_REMOTE, Action.EXTRACT):
+            with self.subTest(action=action):
+                self._nested_folder_job_with_all_files_complete()
+                with (
+                    patch("controller.command_pipeline.DeleteLocalProcess"),
+                    patch("controller.command_pipeline.DeleteRemoteProcess"),
+                ):
+                    self._command(action, "Show").on_success.assert_called_once_with()
 
     def test_auto_delete_waits_until_lftp_has_ended_a_nested_folders_job(self):
         """AutoQueue sends it when the row turns Downloaded, which is before that, and not again"""
