@@ -69,6 +69,9 @@ class Command:
         self.recheck = recheck
         # A Queue is rechecked only after this wait, which can show the file is complete
         self.waited_for_local_folder = False
+        # Its process could not be started: how long it waits, and until when (time.monotonic)
+        self.retry_delay = 0
+        self.not_before = 0.0
         self.callbacks: list[Command.ICallback] = []
 
     def add_callback(self, callback: ICallback):

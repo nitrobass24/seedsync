@@ -53,7 +53,7 @@ describe("ServerStatusService", () => {
 
   it("should parse and push status on onEvent", () => {
     const statusJson: ServerStatusJson = {
-      server: { up: true, error_msg: "" },
+      server: { up: true, error_msg: "", damaged_files: [] },
       controller: {
         latest_local_scan_time: "1700000000",
         latest_local_scan_failed: false,
@@ -76,7 +76,7 @@ describe("ServerStatusService", () => {
   it("should reset to disconnected status on onDisconnected()", () => {
     // First set a connected status
     const statusJson: ServerStatusJson = {
-      server: { up: true, error_msg: "" },
+      server: { up: true, error_msg: "", damaged_files: [] },
       controller: {
         latest_local_scan_time: "1700000000",
         latest_local_scan_failed: false,
@@ -105,7 +105,7 @@ describe("ServerStatusService", () => {
   it("should not throw and should keep last-good status on a malformed status event (issue #516)", () => {
     // Seed a valid connected status.
     const statusJson: ServerStatusJson = {
-      server: { up: true, error_msg: "" },
+      server: { up: true, error_msg: "", damaged_files: [] },
       controller: {
         latest_local_scan_time: "1700000000",
         latest_local_scan_failed: false,
@@ -130,7 +130,7 @@ describe("ServerStatusService", () => {
     service.onEvent("status", "garbage");
 
     const statusJson: ServerStatusJson = {
-      server: { up: true, error_msg: "" },
+      server: { up: true, error_msg: "", damaged_files: [] },
       controller: {
         latest_local_scan_time: null,
         latest_local_scan_failed: false,

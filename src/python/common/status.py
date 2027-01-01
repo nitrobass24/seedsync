@@ -11,6 +11,14 @@ T = TypeVar("T", bound="StatusComponent")
 type ComponentListener = Callable[[str], None]
 
 
+@dataclass(frozen=True)
+class DamagedFile:
+    """A saved file that could not be loaded. The problem never quotes the file: it can hold secrets."""
+
+    name: str
+    problem: str
+
+
 @dataclass(eq=False)
 class StatusComponent:
     """
@@ -58,6 +66,10 @@ class Status:
     class ServerStatus(StatusComponent):
         up: bool = True
         error_msg: str | None = None
+        damaged_files: tuple[DamagedFile, ...] = ()
+
+        def describe_damaged_files(self) -> str:
+            return "; ".join(f"{file.name}: {file.problem}" for file in self.damaged_files)
 
     @dataclass(eq=False)
     class ControllerStatus(StatusComponent):

@@ -20,6 +20,7 @@ function makeStatus(overrides: Partial<{
     server: {
       up: true,
       errorMessage: null,
+      damagedFiles: [],
       ...overrides.server,
     },
     controller: {
@@ -78,6 +79,28 @@ describe('HeaderComponent', () => {
 
     statusSubject.next(makeStatus({ server: { up: true, errorMessage: null } }));
     expect(notifications.some(n => n.level === NotificationLevel.DANGER)).toBe(false);
+  });
+
+  it('should name each damaged file in one persistent DANGER notification', () => {
+    let notifications: Notification[] = [];
+    notificationService.notifications$.subscribe(n => notifications = n);
+
+    statusSubject.next(makeStatus({
+      server: {
+        up: false,
+        errorMessage: 'Not syncing',
+        damagedFiles: [{ name: 'a.json', problem: 'bad' }, { name: 'b.persist', problem: 'worse' }],
+      },
+    }));
+
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0].level).toBe(NotificationLevel.DANGER);
+    expect(notifications[0].dismissible).toBe(false);
+    expect(notifications[0].text).toBe(Localization.Notification.STATUS_DAMAGED_FILES);
+    expect(notifications[0].params).toEqual({ files: 'a.json: bad<br />b.persist: worse' });
+
+    statusSubject.next(makeStatus());
+    expect(notifications).toHaveLength(0);
   });
 
   // --- Waiting for remote scan ---
@@ -282,6 +305,27 @@ describe('HeaderComponent notification text', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Lost connection to remote server. Retrying automatically.');
     expect(fixture.nativeElement.textContent).toContain('Timeout {{ name }}');
+  });
+
+  it('shows the damaged file and its problem in the current language', async () => {
+    const transloco = TestBed.inject(TranslocoService);
+    await firstValueFrom(transloco.load('en'));
+    await firstValueFrom(transloco.load('fr'));
+    TestBed.inject(NotificationService).show(
+      createNotification(NotificationLevel.DANGER, Localization.Notification.STATUS_DAMAGED_FILES, false, {
+        files: 'path_pairs.json: invalid JSON at line 1 column 2',
+      }),
+    );
+
+    const fixture = TestBed.createComponent(HeaderComponent);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Syncing is stopped');
+    expect(fixture.nativeElement.textContent).toContain('path_pairs.json: invalid JSON at line 1 column 2');
+
+    transloco.setActiveLang('fr');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('La synchronisation est arrêtée');
+    expect(fixture.nativeElement.textContent).toContain('path_pairs.json: invalid JSON at line 1 column 2');
   });
 
   it('translates a key when shown, in the current language, and shows other text as is', async () => {

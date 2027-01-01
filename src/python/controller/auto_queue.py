@@ -5,7 +5,7 @@ import json
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from typing import override
+from typing import Any, cast, override
 
 from common import Constants, Context, Persist, PersistError, Serializable
 from model import IModelListener, ModelFile
@@ -116,13 +116,20 @@ class AutoQueuePersist(Persist):
     def from_str(cls: type["AutoQueuePersist"], content: str) -> "AutoQueuePersist":
         persist = cls()
         try:
-            dct = json.loads(content)
-            pattern_list = dct[AutoQueuePersist.__KEY_PATTERNS]
-            for pattern in pattern_list:
-                persist.add_pattern(AutoQueuePattern.from_str(pattern))
-            return persist
+            dct: Any = json.loads(content)
+            if not isinstance(dct, dict):
+                raise PersistError("Expected JSON object in AutoQueuePersist")
+            pattern_list = cast(dict[str, Any], dct)[AutoQueuePersist.__KEY_PATTERNS]
         except (json.decoder.JSONDecodeError, KeyError) as e:
             raise PersistError(f"Error parsing AutoQueuePersist - {type(e).__name__}: {e!s}") from e
+        if not isinstance(pattern_list, list):
+            raise PersistError(f"Expected '{AutoQueuePersist.__KEY_PATTERNS}' to be a list")
+        for i, pattern in enumerate(cast(list[Any], pattern_list), start=1):
+            try:
+                persist.add_pattern(AutoQueuePattern.from_str(pattern))
+            except (AttributeError, KeyError, TypeError, ValueError):
+                raise PersistError(f"Malformed auto-queue pattern: entry {i}") from None
+        return persist
 
     @override
     def to_str(self) -> str:

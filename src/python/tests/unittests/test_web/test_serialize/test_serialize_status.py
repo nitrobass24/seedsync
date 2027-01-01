@@ -4,7 +4,7 @@ import json
 import unittest
 from datetime import UTC, datetime
 
-from common import Status
+from common import DamagedFile, Status
 from web.serialize import SerializeStatus
 
 from .test_serialize import parse_stream
@@ -47,6 +47,16 @@ class TestSerializeStatus(unittest.TestCase):
         out = parse_stream(serialize.status(status))
         data = json.loads(out["data"])
         self.assertEqual("Bad stuff happened", data["server"]["error_msg"])
+
+    def test_server_status_damaged_files(self):
+        serialize = SerializeStatus()
+        status = Status()
+        data = json.loads(parse_stream(serialize.status(status))["data"])
+        self.assertEqual([], data["server"]["damaged_files"])
+
+        status.server.damaged_files = (DamagedFile("a.json", "bad"),)
+        data = json.loads(parse_stream(serialize.status(status.copy()))["data"])
+        self.assertEqual([{"name": "a.json", "problem": "bad"}], data["server"]["damaged_files"])
 
     def test_controller_status_latest_local_scan_time(self):
         serialize = SerializeStatus()

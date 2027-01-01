@@ -11,6 +11,7 @@ export const Localization = {
     STATUS_REMOTE_SERVER_ERROR: 'notification.remoteServerError',
     STATUS_REMOTE_SERVER_ERROR_DETAILS: 'notification.remoteServerErrorDetails',
     STATUS_LOCAL_SCAN_ERROR: 'notification.localScanError',
+    STATUS_DAMAGED_FILES: 'notification.damagedFiles',
     STATUS_NO_ENABLED_PAIRS: 'notification.noEnabledPairs',
     NEW_VERSION_AVAILABLE: (url: string) =>
       `A new version of SeedSync is available! Click <a href="${url}" target="blank">here</a> to grab the latest version.`,

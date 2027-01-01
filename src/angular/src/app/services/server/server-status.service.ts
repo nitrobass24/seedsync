@@ -8,7 +8,7 @@ import { ServerStatus, ServerStatusJson, serverStatusFromJson } from '../../mode
 
 function disconnectedStatus(errorMessage: string): ServerStatus {
   return {
-    server: { up: false, errorMessage },
+    server: { up: false, errorMessage, damagedFiles: [] },
     controller: {
       latestLocalScanFailed: false,
       latestRemoteScanTime: null,

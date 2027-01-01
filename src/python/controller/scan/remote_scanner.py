@@ -232,7 +232,7 @@ class RemoteScanner(IScanner):
         try:
             self.__ssh.copy(local_path=self.__local_path_to_scan_script, remote_path=self.__remote_path_to_scan_script)
         except SshcpError as e:
-            if "Permission denied" in str(e):
+            if "Permission denied" in str(e) and not self._is_fatal_error(str(e)):
                 self._install_scanfs_with_home_fallback(str(e))
             else:
                 self.logger.exception("Caught scp exception")

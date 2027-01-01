@@ -4,7 +4,7 @@ import { serverStatusFromJson, ServerStatusJson } from './server-status';
 describe('serverStatusFromJson', () => {
   function makeJson(overrides: Partial<ServerStatusJson> = {}): ServerStatusJson {
     return {
-      server: { up: true, error_msg: '' },
+      server: { up: true, error_msg: '', damaged_files: [] },
       controller: {
         latest_local_scan_time: null,
         latest_local_scan_failed: false,
@@ -19,7 +19,7 @@ describe('serverStatusFromJson', () => {
 
   it('should map error_msg to errorMessage and snake_case to camelCase', () => {
     const json = makeJson({
-      server: { up: false, error_msg: 'Connection refused' },
+      server: { up: false, error_msg: 'Connection refused', damaged_files: [{ name: 'a.json', problem: 'bad' }] },
       controller: {
         latest_local_scan_time: null,
         latest_local_scan_failed: true,
@@ -35,6 +35,7 @@ describe('serverStatusFromJson', () => {
     expect(result.server.up).toBe(false);
     expect(result.server.errorMessage).toBe('Connection refused');
     expect(result.controller.latestLocalScanFailed).toBe(true);
+    expect(result.server.damagedFiles).toEqual([{ name: 'a.json', problem: 'bad' }]);
     expect(result.controller.latestRemoteScanFailed).toBe(true);
     expect(result.controller.latestRemoteScanError).toBe('Timeout');
     expect(result.controller.noEnabledPairs).toBe(false);

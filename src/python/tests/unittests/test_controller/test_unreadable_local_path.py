@@ -243,6 +243,46 @@ class TestUnreadableLocalPath(_StagingHarness):
         self.auto_cycle()
         delete_started.assert_called_once()
 
+    def test_auto_remote_delete_that_could_not_start_waits_for_the_local_folder(self):
+        """The retry is due while the disk is away (#975)"""
+        delete_started = self.patch_delete_remote()
+        delete_started.side_effect = OSError("try again")
+        self.write_all(self.local)
+        self.start()
+        self.start_auto_queue(queue=False, delete_remote=True)
+        with patch("controller.command_pipeline.time") as clock:
+            clock.monotonic.return_value = 1000
+            self.auto_cycle()
+            self.auto_cycle()
+            delete_started.assert_called_once()
+            delete_started.side_effect = None
+            self.unmount()
+            self.auto_cycle()  # a local scan has to fail first
+            clock.monotonic.return_value = 2000
+            self.auto_cycle()
+            self.auto_cycle()
+            delete_started.assert_called_once()
+            self.remount()
+            self.auto_cycle()
+            self.auto_cycle()
+        self.assertEqual(2, delete_started.call_count)
+
+    def test_staged_copy_scanned_for_a_validation_moves_once_the_folder_is_back(self):
+        self.auto_validate()
+        self.persist.downloaded_file_names.add(self.KEY)
+        self.write_all(self.staging)
+        self.unmount()
+        self.start()
+        self.cycle(3)
+        self.assertEqual([self.staging], [request.local_path for request in self.validate.requests])
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(set(self.remote), self.files(self.staging))
+        self.remount()
+        self.cycle(3)
+        self.assert_all_moved()
+        self.assertEqual(S.VALIDATED, self.state())
+
     def test_auto_remote_delete_is_dropped_if_the_files_are_gone(self):
         delete_started = self.patch_delete_remote()
         self.write_all(self.local)
