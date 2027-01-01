@@ -226,8 +226,10 @@ class _StagingHarness(unittest.TestCase):
     def scan_staging(self):
         started = datetime.now()
         scanner = ActiveScanner(self.staging, Constants.LFTP_TEMP_FILE_SUFFIX, list(self.active_names))
-        self.addCleanup(scanner.close)
-        return ScannerResult(started, scanner.scan())
+        try:
+            return ScannerResult(started, scanner.scan())
+        finally:
+            scanner.close()  # now, not in a cleanup: musl allows 256 semaphores and its queue holds some
 
     def cycle(self, times=1, staging_scan=None, local_scan=True):
         """Controller.process() with fresh scans, or with `staging_scan` taken earlier.

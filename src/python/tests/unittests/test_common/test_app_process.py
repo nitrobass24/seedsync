@@ -8,9 +8,9 @@ import multiprocessing.util
 import os
 import sys
 import threading
-import time
 import unittest
-from multiprocessing import Value
+from multiprocessing import Event, Value
+from typing import override
 from unittest.mock import patch
 
 import timeout_decorator
@@ -26,21 +26,26 @@ class DummyProcess(AppProcess):
     def __init__(self, fail: bool):
         super().__init__(name=self.__class__.__name__)
         self.fail = fail
+        self.looped = Event()
         self.time = Value("i", 0)
         self.last_loop_time = Value("i", -1)
         self.last_init_time = Value("i", -1)
         self.last_cleanup_time = Value("i", -1)
 
+    @override
     def run_loop(self):
         self.last_loop_time.value = self.time.value
         self.time.value += 1
+        self.looped.set()
         if self.fail:
             raise DummyException()
 
+    @override
     def run_init(self):
         self.last_init_time.value = self.time.value
         self.time.value += 1
 
+    @override
     def run_cleanup(self):
         self.last_cleanup_time.value = self.time.value
         self.time.value += 1
@@ -49,14 +54,19 @@ class DummyProcess(AppProcess):
 class LongRunningProcess(AppProcess):
     def __init__(self):
         super().__init__(name=self.__class__.__name__)
+        self.running = Event()
 
+    @override
     def run_init(self):
         pass
 
+    @override
     def run_loop(self):
+        self.running.set()
         while True:
             pass
 
+    @override
     def run_cleanup(self):
         pass
 
@@ -64,20 +74,24 @@ class LongRunningProcess(AppProcess):
 class LongRunningThreadProcess(AppProcess):
     def __init__(self):
         super().__init__(name=self.__class__.__name__)
+        self.running = Event()
 
+    @override
     def run_init(self):
         self.thread = threading.Thread(target=self.long_task)
         self.thread.start()
 
+    @override
     def run_loop(self):
         pass
 
+    @override
     def run_cleanup(self):
         pass
 
-    # noinspection PyMethodMayBeStatic
     def long_task(self):
         print("Thread task started")
+        self.running.set()
         while True:
             pass
 
@@ -90,12 +104,15 @@ class FloodProcess(AppProcess):
         super().__init__(name=self.__class__.__name__)
         self.stream = PipeStream()
 
+    @override
     def run_init(self):
         pass
 
+    @override
     def run_loop(self):
         self.stream.put(b"x" * (1024 * 1024))
 
+    @override
     def run_cleanup(self):
         pass
 
@@ -105,6 +122,7 @@ class DummyOneShotProcess(AppOneShotProcess):
         super().__init__(name=self.__class__.__name__)
         self.time = Value("i", 0)
 
+    @override
     def run_once(self):
         self.time.value += 1
 
@@ -112,13 +130,17 @@ class DummyOneShotProcess(AppOneShotProcess):
 class OneShotLongRunningProcess(AppOneShotProcess):
     def __init__(self):
         super().__init__(name=self.__class__.__name__)
+        self.running = Event()
 
+    @override
     def run_once(self):
+        self.running.set()
         while True:
             pass
 
 
 class TestAppProcess(unittest.TestCase):
+    @override
     def setUp(self):
         logger = logging.getLogger()
         handler = logging.StreamHandler(sys.stdout)
@@ -132,15 +154,16 @@ class TestAppProcess(unittest.TestCase):
         # even after an error
         self.process = None
 
+    @override
     def tearDown(self):
         if self.process:
             self.process.terminate()
 
-    @timeout_decorator.timeout(2)
+    @timeout_decorator.timeout(15)
     def test_exception_propagates(self):
         self.process = DummyProcess(fail=True)
         self.process.start()
-        time.sleep(0.2)
+        self.process.join()  # it exits on its own after the exception
         with self.assertRaises(DummyException):
             self.process.propagate_exception()
 
@@ -152,20 +175,20 @@ class TestAppProcess(unittest.TestCase):
         self.process.join()
         self.process = None
 
-    @timeout_decorator.timeout(2)
+    @timeout_decorator.timeout(15)
     def test_init_called_before_loop(self):
         self.process = DummyProcess(fail=False)
         self.process.start()
-        time.sleep(0.2)
+        self.assertTrue(self.process.looped.wait(10))
         self.assertGreater(self.process.last_init_time.value, -1)
         self.assertGreater(self.process.last_loop_time.value, -1)
         self.assertGreater(self.process.last_loop_time.value, self.process.last_init_time.value)
 
-    @timeout_decorator.timeout(2)
+    @timeout_decorator.timeout(15)
     def test_cleanup_called_after_loop(self):
         self.process = DummyProcess(fail=False)
         self.process.start()
-        time.sleep(0.2)
+        self.assertTrue(self.process.looped.wait(10))
         self.process.terminate()
         self.process.join()
         self.assertGreater(self.process.last_cleanup_time.value, -1)
@@ -173,20 +196,20 @@ class TestAppProcess(unittest.TestCase):
         self.assertLess(self.process.last_loop_time.value, self.process.last_cleanup_time.value)
         self.process = None
 
-    @timeout_decorator.timeout(5)
+    @timeout_decorator.timeout(15)
     def test_long_running_process_is_force_terminated(self):
         self.process = LongRunningProcess()
         self.process.start()
-        time.sleep(0.2)
+        self.assertTrue(self.process.running.wait(10))
         self.process.terminate()
         self.process.join()
         self.process = None
 
-    @timeout_decorator.timeout(5)
+    @timeout_decorator.timeout(15)
     def test_process_with_long_running_thread_terminates_properly(self):
         self.process = LongRunningThreadProcess()
         self.process.start()
-        time.sleep(0.2)
+        self.assertTrue(self.process.running.wait(10))
         self.process.terminate()
         self.process.join()
         self.process = None
@@ -212,6 +235,7 @@ class TestAppProcess(unittest.TestCase):
 
 
 class TestAppOneShotProcess(unittest.TestCase):
+    @override
     def setUp(self):
         logger = logging.getLogger()
         handler = logging.StreamHandler(sys.stdout)
@@ -225,15 +249,16 @@ class TestAppOneShotProcess(unittest.TestCase):
         # even after an error
         self.process = None
 
+    @override
     def tearDown(self):
         if self.process:
             self.process.terminate()
 
-    @timeout_decorator.timeout(2)
+    @timeout_decorator.timeout(15)
     def test_run_once_called_once(self):
         self.process = DummyOneShotProcess()
         self.process.start()
-        time.sleep(0.2)
+        self.process.join()  # it exits on its own after one run
         self.assertEqual(self.process.time.value, 1)
 
     @timeout_decorator.timeout(10)
@@ -257,11 +282,11 @@ class TestAppOneShotProcess(unittest.TestCase):
         with self.assertRaises(ChildProcessError):
             os.waitpid(pids[0], os.WNOHANG)
 
-    @timeout_decorator.timeout(5)
+    @timeout_decorator.timeout(15)
     def test_long_running_process_is_force_terminated(self):
         self.process = OneShotLongRunningProcess()
         self.process.start()
-        time.sleep(0.2)
+        self.assertTrue(self.process.running.wait(10))
         self.process.terminate()
         self.process.join()
         self.process = None
