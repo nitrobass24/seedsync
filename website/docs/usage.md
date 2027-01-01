@@ -146,7 +146,7 @@ SeedSync can verify downloaded files match their remote originals using checksum
 - **Inline verification** runs automatically during transfer (enabled by default via LFTP's `xfer:verify`).
 - **Post-download validation** is an optional second check that compares checksums via SSH after the file is on disk. It checks every remote file; local-only files, and excluded files that were not downloaded, are ignored. Enable it in Settings under **Integrity Check**.
 
-When post-download validation is enabled, a **Validate** button appears next to downloaded files. Click it to verify a file on demand. Files are marked **Validated** or **Corrupt** based on the result. With auto-validate and **Delete from remote after download** both on, the remote copy is deleted only once the file is **Validated**.
+When post-download validation is enabled, a **Validate** button appears next to downloaded files. Click it to verify a file on demand. Files are marked **Validated** or **Corrupt** based on the result. With auto-validate and **Delete from remote after download** both on, the remote copy is deleted only once the file is **Validated**. If its extraction failed, it shows **Extract Failed** instead, even when the check passed, and the remote copy is kept until an extraction succeeds.
 
 See [Configuration](./configuration.md#integrity-check) for setup details.
 

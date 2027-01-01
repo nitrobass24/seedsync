@@ -1,0 +1,238 @@
+# Copyright 2017, Inderpreet Singh, All rights reserved.
+
+"""A failed extraction of a root that is also validated (#949), through the real
+pipeline, updater, model, AutoQueue and WebhookNotifier. Only lftp, the remote and
+the extract, validate and remote delete workers are faked."""
+
+import itertools
+from datetime import datetime
+from typing import override
+from unittest.mock import MagicMock, patch
+
+from controller import AutoQueue, AutoQueuePersist
+from controller.commands import Command
+from controller.extract import ExtractCompletedResult, ExtractFailedResult, ExtractStatus, ExtractStatusResult
+from controller.notifier import WebhookNotifier
+from controller.persist_keys import persist_key
+from model import ModelFile
+from tests.unittests.test_controller import test_nested_downloads_in_staging as staging_tests
+
+S = ModelFile.State
+Action = Command.Action
+PAIR = staging_tests.PAIR
+ORDERS = (
+    "extraction first",
+    "same cycle",
+    "check first, extraction running",
+    "check first, extraction not shown yet",
+)
+# That module deletes the name once its own classes have it
+_StagingHarness = staging_tests.TestEmptyStagingDirs.__base__
+
+
+class TestFailedExtractionWithValidation(_StagingHarness):
+    @override
+    def setUp(self):
+        super().setUp()
+        patcher = patch("controller.command_pipeline.DeleteRemoteProcess")
+        self.delete_remote = patcher.start()
+        self.delete_remote.return_value.is_alive.return_value = False
+        self.addCleanup(patcher.stop)
+        self.auto_validate()
+        self.context.config.autoqueue.enabled = False
+        self.context.config.autoqueue.patterns_only = False
+        self.context.config.autoqueue.auto_extract = True
+        self.context.config.autoqueue.auto_delete_remote = True
+        notifications = self.context.config.notifications
+        notifications.webhook_url = "http://hook"
+        notifications.discord_webhook_url = notifications.telegram_bot_token = ""
+        notifications.notify_on_download_start = notifications.notify_on_download_complete = True
+        notifications.notify_on_extraction_complete = notifications.notify_on_extraction_failed = True
+        self.remote[:] = ["Top/a.rar"]
+
+    @override
+    def start(self):
+        super().start()
+        self.extract.recreate_if_dead.return_value = False
+        self.events = []
+        notifier = WebhookNotifier(self.context.config, self.context.logger)
+        self.addCleanup(notifier.shutdown)
+        notifier._fire_webhook = lambda event, name, _timestamp, **_: self.events.append((event, name))
+        self.registry.add_listener(notifier)
+        controller = MagicMock()
+        controller.get_model_files.side_effect = self.registry.get_files
+        controller.get_model_files_and_add_listener.side_effect = self.registry.get_files_and_add_listener
+        controller.pending_validation_keys = self.pipeline.pending_validation_keys
+        controller.queue_command = self.pipeline.queue
+        self.auto_queue = AutoQueue(self.context, AutoQueuePersist(), controller)
+
+    @override
+    def cycle(self, times=1, staging_scan=None):
+        for _ in range(times):
+            super().cycle(staging_scan=staging_scan)
+            self.auto_queue.process()
+            self.extract.worker.pop_latest_statuses.return_value = None
+            self.extract.pop_completed.return_value = []
+            self.extract.pop_failed.return_value = []
+
+    def _show_extracting(self, running=True):
+        statuses = [ExtractStatus("Top", True, ExtractStatus.State.EXTRACTING, PAIR)] if running else []
+        self.extract.worker.pop_latest_statuses.return_value = ExtractStatusResult(datetime.now(), statuses)
+
+    def _end_extraction(self, failed=True):
+        self._show_extracting(False)
+        if failed:
+            self.extract.pop_failed.return_value = [ExtractFailedResult(datetime.now(), "Top", True, PAIR)]
+        else:
+            self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Top", True, PAIR)]
+
+    def _download(self, staging=False):
+        """Top is downloaded; its extraction and its validation are requested."""
+        self.context.config.controller.use_staging = staging
+        self.start()
+        self.delete_remote.reset_mock()
+        self.cycle()
+        self.queue("Top")
+        self.write("Top/a.rar", root=self.staging if staging else self.local)
+        self.jobs = []
+        self.cycle(2)
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.extract.extract.assert_called_once()
+        self.assertEqual(["Top"], [request.name for request in self.validate.requests])
+
+    def _run_order(self, order, failed):
+        if order == "extraction first":
+            self._show_extracting()
+            self.cycle()
+            self._end_extraction(failed)
+            self.cycle(2)
+            self.validate.finish()
+        elif order == "same cycle":
+            self._end_extraction(failed)
+            self.validate.finish()
+        else:
+            if order == "check first, extraction running":
+                self._show_extracting()
+                self.cycle()
+            self.validate.finish()
+            self.cycle(3)
+            self.delete_remote.assert_not_called()
+            self._end_extraction(failed)
+        self.cycle(4)
+
+    def _count(self, event):
+        return self.events.count((event, "Top"))
+
+    def _failed_and_validated(self):
+        self._download()
+        self._run_order("extraction first", failed=True)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.events.clear()
+
+    def test_failure_is_shown_and_reported_once_and_keeps_the_remote_copy(self):
+        for staging, order in itertools.product((False, True), ORDERS):
+            with self.subTest(staging=staging, order=order):
+                self.setUp()
+                self._download(staging)
+                self._run_order(order, failed=True)
+                self.assertEqual(S.EXTRACT_FAILED, self.state())
+                self.assertEqual(1, self._count("extraction_failed"))
+                self.assertEqual(1, self._count("download_complete"))
+                self.delete_remote.assert_not_called()
+                self.assertEqual([], self.validate.requests)  # not checked again
+                self.assertEqual({"Top/a.rar"}, self.files(self.local))
+
+    def test_success_ends_validated_and_deletes_the_remote_copy(self):
+        for staging, order in itertools.product((False, True), ORDERS):
+            with self.subTest(staging=staging, order=order):
+                self.setUp()
+                self._download(staging)
+                self._run_order(order, failed=False)
+                self.assertEqual(S.VALIDATED, self.state())
+                self.assertEqual(0, self._count("extraction_failed"))
+                self.assertEqual(1, self.delete_remote.call_count)
+
+    def test_corrupt_wins_and_the_failure_is_still_reported(self):
+        self._download()
+        self.remote.append("Top/missing")
+        self.validate.finish()
+        self.remote.remove("Top/missing")
+        self._end_extraction()
+        self.cycle(3)
+        self.assertEqual(S.CORRUPT, self.state())
+        self.assertEqual(1, self._count("extraction_failed"))
+
+    def test_extracting_again_reports_a_new_failure_and_a_success_clears_it(self):
+        self._failed_and_validated()
+        self.command(Action.EXTRACT, "Top")
+        self.cycle(2)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())  # until there is a result
+        self._end_extraction()  # too fast for Extracting to show
+        self.cycle(3)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.assertEqual([("extraction_failed", "Top")], self.events)
+        self.delete_remote.assert_not_called()
+
+        self.command(Action.EXTRACT, "Top")
+        self._show_extracting()
+        self.cycle()
+        self.assertEqual(S.EXTRACTING, self.state())
+        self._end_extraction(failed=False)
+        self.cycle(3)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assertEqual(1, self._count("extraction_failed"))
+        self.assertEqual(1, self.delete_remote.call_count)
+
+    def test_failure_of_a_later_extraction_shows_on_an_extracted_root(self):
+        self.context.config.autoqueue.auto_delete_remote = False
+        self._download()
+        self._run_order("extraction first", failed=False)
+        self.command(Action.EXTRACT, "Top")
+        self._end_extraction()
+        self.cycle(2)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.assertEqual(1, self._count("extraction_failed"))
+
+    def test_restart_keeps_the_state_and_reports_nothing(self):
+        for remote_scan_first in (False, True):
+            with self.subTest(remote_scan_first=remote_scan_first):
+                self.setUp()
+                self._failed_and_validated()
+                self.start()
+                if remote_scan_first:
+                    with patch.object(staging_tests, "LocalScanner") as scan:
+                        scan.return_value.scan.return_value = []
+                        self.cycle()
+                self.cycle(3)
+                self.assertEqual(S.EXTRACT_FAILED, self.state())
+                self.assertEqual(0, self._count("extraction_failed"))
+                self.assertEqual([], self.validate.requests)
+                self.delete_remote.assert_not_called()
+
+    def test_restart_finishes_the_move_out_of_staging(self):
+        self.write("Top/a.rar")
+        key = persist_key(PAIR, "Top")
+        for names in ("downloaded", "validated", "extract_failed"):
+            self.persist.all_sets()[names].add(key)
+        self.start()
+        self.cycle(3)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.assert_all_moved()
+
+    def test_manual_remote_delete_is_allowed(self):
+        self._failed_and_validated()
+        self.command(Action.DELETE_REMOTE, "Top")
+        self.delete_remote.return_value.start.assert_called_once_with()
+
+    def test_remote_delete_is_not_held_by_an_extraction_lost_with_its_worker(self):
+        self._download()
+        self.validate.finish()
+        self.cycle(2)
+        self.delete_remote.assert_not_called()
+        self.extract.recreate_if_dead.return_value = True
+        self.cycle()
+        self.assertEqual(1, self.delete_remote.call_count)
+
+
+# The harness itself has no tests to run
+del _StagingHarness

@@ -49,7 +49,7 @@ _SETTLED_STATES = frozenset(
         ModelFile.State.CORRUPT,
     }
 )
-# Of those, the ones that are moved out of staging
+# Of those, the ones that are always moved out of staging (see _is_moved_when_settled)
 _MOVED_SETTLED_STATES = _SETTLED_STATES - {ModelFile.State.DELETED, ModelFile.State.EXTRACT_FAILED}
 # The builder gives these only to a root it has complete, or already recorded as downloaded
 _COMPLETE_STATES = _SETTLED_STATES - {ModelFile.State.DELETED} | {
@@ -122,10 +122,13 @@ class ModelUpdater:
         for pc in self._pair_contexts:
             self._update_pair_model_state(pc, latest_extract_statuses, latest_validate_statuses)
 
+        # Before the model is built, or a validated root whose extraction just failed
+        # would read Validated for a cycle, and its remote copy be deleted (#949)
         self._process_extraction_completions(latest_extracted_results)
-        # Before the model is built: this cycle's statuses no longer list a finished
-        # validation, so without its result the root would read Downloaded again and be
-        # validated a second time, racing the remote delete a pass allows (#881).
+        self._process_extraction_failures(latest_failed_extractions)
+        # Likewise: this cycle's statuses no longer list a finished validation, so
+        # without its result the root would read Downloaded again and be validated a
+        # second time, racing the remote delete a pass allows (#881).
         self._process_validation_results(latest_validated_results, latest_failed_validations)
         self._forget_scanned_deletes()
 
@@ -155,7 +158,6 @@ class ModelUpdater:
                 self._recheck_pending_completion(pc)
 
         self._prune_stale_persist()
-        self._process_extraction_failures(latest_failed_extractions)
         self._pipeline.release_lost_validations()
         self._retry_failed_moves()
         self._resume_deferred_post_downloads()
@@ -169,14 +171,16 @@ class ModelUpdater:
         if not latest_extracted_results:
             return
         for result in latest_extracted_results:
+            pkey = persist_key(result.pair_id, result.name)
+            self._pipeline.pending_extraction_keys.discard(pkey)
             owner_pc = self._pipeline.find_pair_by_id(result.pair_id)
             if owner_pc is None:
                 self._logger.warning(
                     f"Ignoring extract completion for '{result.name}': pair '{result.pair_id}' no longer exists"
                 )
                 continue
-            pkey = persist_key(result.pair_id, result.name)
             self._persist.extracted_file_names.add(pkey)
+            self._persist.extract_failed_file_names.discard(pkey)
             if self._context.config.controller.use_staging and self._context.config.controller.staging_path:
                 if pkey not in self._pipeline.pending_validation_keys:
                     self._pipeline.spawn_move_process(result.name, owner_pc)
@@ -342,9 +346,17 @@ class ModelUpdater:
                 # Otherwise its state moved on; a later Downloaded diff starts it afresh
                 if file.state in self._finished_states():
                     self._start_post_download(file, pc)
-                elif file.state in _MOVED_SETTLED_STATES:
+                elif self._is_moved_when_settled(file):
                     # Its move was refused until a scan had the staging copy complete
                     self._pipeline.spawn_move_process(name, pc)
+
+    def _is_moved_when_settled(self, file: ModelFile) -> bool:
+        """True if a root is moved in the state it ended in. One whose extraction failed
+        is moved once a check passed."""
+        return file.state in _MOVED_SETTLED_STATES or (
+            file.state == ModelFile.State.EXTRACT_FAILED
+            and persist_key(file.pair_id, file.name) in self._persist.validated_file_names
+        )
 
     def _resume_held_moves(self) -> None:
         """Start each move held behind a local delete or cleanup that is done.
@@ -429,7 +441,7 @@ class ModelUpdater:
         elif use_staging:
             move_key = persist_key(file.pair_id, file.name)
             if (
-                file.state in _MOVED_SETTLED_STATES
+                self._is_moved_when_settled(file)
                 and move_key not in self._pipeline.moved_file_keys
                 and move_key not in self._pipeline.pending_validation_keys
             ):
@@ -532,12 +544,14 @@ class ModelUpdater:
             self.sync_persist_to_all_builders()
 
     def _process_extraction_failures(self, latest_failed_extractions: list[ExtractFailedResult]) -> None:
-        """Process extraction failures -- mark as failed immediately."""
+        """Process extraction failures -- mark as failed and report each one."""
         for result in latest_failed_extractions:
             self._logger.error(f"Extraction failed for '{result.name}'")
             fail_key = persist_key(result.pair_id, result.name)
+            self._pipeline.pending_extraction_keys.discard(fail_key)
             self._persist.extract_failed_file_names.add(fail_key)
             self.sync_persist_to_all_builders()
+            self._registry.notify_extraction_failed(result.name, result.pair_id)
 
     def _process_validation_results(
         self,

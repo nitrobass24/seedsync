@@ -173,6 +173,8 @@ class CommandPipeline:
         # Of those, the ones a dead validate worker took with it
         self._lost_validation_keys: set[str] = set()
         self.validation_retries = ValidationRetries()
+        # Roots with an extraction requested and its result not applied yet
+        self.pending_extraction_keys: set[str] = set()
 
         # Worker ids already reported as dead, so a permanently-dead extract/
         # validate worker is surfaced once at ERROR rather than every cycle.
@@ -571,11 +573,11 @@ class CommandPipeline:
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
-        pkey = persist_key(pc.pair_id, file.name)
-        self._persist.extract_failed_file_names.discard(pkey)
-        self.sync_persist_callback()
+        # An earlier failure stays recorded until an extraction succeeds: without it a
+        # validated root would read Validated, and its remote copy be deleted (#949)
         req = self._build_extract_request(file, pc)
         self._extract_process.extract(req)
+        self.pending_extraction_keys.add(persist_key(pc.pair_id, file.name))
         return True
 
     def _handle_delete_local(
@@ -727,6 +729,10 @@ class CommandPipeline:
             return False
         if command.recheck is not None and not command.recheck(file):
             _notify_failure(command, f"Remote file '{command.filename}' is no longer ready for auto-delete")
+            return False
+        if command.auto and persist_key(pc.pair_id, file.name) in self.pending_extraction_keys:
+            # Requested, but the row doesn't show it yet, or no longer. It may fail
+            deferred.append(command)
             return False
         process = DeleteRemoteProcess(
             remote_address=self._context.config.lftp.remote_address,  # type: ignore[arg-type]
@@ -1080,7 +1086,8 @@ class CommandPipeline:
         # pipeline and updater (which share the same supervisor) both see it.
         self.__report_if_worker_dead(self._extract_process, "Extract")
         self.__report_if_worker_dead(self._validate_process, "Validate")
-        self._extract_process.recreate_if_dead()
+        if self._extract_process.recreate_if_dead():
+            self.pending_extraction_keys.clear()
         if self._validate_process.recreate_if_dead():
             self._lost_validation_keys.update(self.pending_validation_keys)
             # The new worker reports nothing until it gets a request, so the row the

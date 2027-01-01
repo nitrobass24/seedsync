@@ -4,6 +4,7 @@ import threading
 import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
+from typing import override
 
 from common import Config
 from controller.notification_formatters import format_discord, format_telegram
@@ -35,19 +36,23 @@ class WebhookNotifier(IModelListener):
             return
 
         event_type = self._resolve_event_type(new_file.state)
-        if not event_type:
-            return
+        if event_type:
+            self._fire(event_type, new_file.name, new_file.pair_id, new_file.full_path)
 
+    @override
+    def extraction_failed(self, name: str, pair_id: str | None):
+        if self._config.notifications.notify_on_extraction_failed:
+            self._fire("extraction_failed", name, pair_id, name)
+
+    def _fire(self, event_type: str, name: str, pair_id: str | None, full_path: str) -> None:
+        """Send the event to every configured service."""
         timestamp = datetime.now(UTC).isoformat()
-        pair_id = new_file.pair_id
-        full_path = new_file.full_path
-
         if self._config.notifications.webhook_url:
-            self._fire_webhook(event_type, new_file.name, timestamp, pair_id=pair_id, full_path=full_path)
+            self._fire_webhook(event_type, name, timestamp, pair_id=pair_id, full_path=full_path)
         if self._config.notifications.discord_webhook_url:
-            self._fire_discord(event_type, new_file.name, timestamp, pair_id=pair_id, full_path=full_path)
+            self._fire_discord(event_type, name, timestamp, pair_id=pair_id, full_path=full_path)
         if self._config.notifications.telegram_bot_token and self._config.notifications.telegram_chat_id:
-            self._fire_telegram(event_type, new_file.name, pair_id=pair_id, full_path=full_path)
+            self._fire_telegram(event_type, name, pair_id=pair_id, full_path=full_path)
 
     def _is_return_from_validating(self, old_file: ModelFile, new_file: ModelFile) -> bool:
         """True if a check that ended in an error put the file back in a state it was
@@ -61,12 +66,13 @@ class WebhookNotifier(IModelListener):
             return False
         unreported = key in self._extraction_unreported
         self._extraction_unreported.discard(key)
-        if new_file.state in (ModelFile.State.EXTRACTED, ModelFile.State.EXTRACT_FAILED):
+        if new_file.state == ModelFile.State.EXTRACTED:
             return not unreported
         return new_file.state == ModelFile.State.DOWNLOADED
 
     def _resolve_event_type(self, state: ModelFile.State) -> str | None:
-        """Map a file state to an event type string, gated by config flags."""
+        """Map a file state to an event type string, gated by config flags.
+        Not Extract Failed: see extraction_failed()."""
         notif = self._config.notifications
         if state == ModelFile.State.DOWNLOADING and notif.notify_on_download_start:
             return "download_start"
@@ -74,8 +80,6 @@ class WebhookNotifier(IModelListener):
             return "download_complete"
         if state == ModelFile.State.EXTRACTED and notif.notify_on_extraction_complete:
             return "extraction_complete"
-        if state == ModelFile.State.EXTRACT_FAILED and notif.notify_on_extraction_failed:
-            return "extraction_failed"
         if state == ModelFile.State.DELETED and notif.notify_on_delete_complete:
             return "delete_complete"
         return None

@@ -1776,14 +1776,14 @@ class TestModelBuilder(unittest.TestCase):
         model = self.model_builder.build_model()
         self.assertEqual(ModelFile.State.VALIDATED, model.get_file("a").state)
 
-        # Extract failed + validated → VALIDATED
+        # Extract failed + validated → EXTRACT_FAILED (a pass must not hide the failure)
         self.model_builder.clear()
         self.model_builder.set_remote_files([SystemFile("a", 100, False)])
         self.model_builder.set_local_files([SystemFile("a", 100, False)])
         self.model_builder.set_extract_failed_files({"a"})
         self.model_builder.set_validated_files({"a"})
         model = self.model_builder.build_model()
-        self.assertEqual(ModelFile.State.VALIDATED, model.get_file("a").state)
+        self.assertEqual(ModelFile.State.EXTRACT_FAILED, model.get_file("a").state)
 
         # Local-only + validated → DEFAULT (validated requires Downloaded/Extracted base)
         self.model_builder.clear()

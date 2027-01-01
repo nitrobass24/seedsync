@@ -638,7 +638,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
                 self.assertEqual(["Top"], [request.name for request in self.validate.requests])
                 self.validate.finish()
                 self.cycle(3)
-                self.assertEqual(S.VALIDATED, self.state())
+                self.assertEqual(S.EXTRACT_FAILED if failed else S.VALIDATED, self.state())
                 self.assert_all_moved()
 
     def _mark_corrupt(self):

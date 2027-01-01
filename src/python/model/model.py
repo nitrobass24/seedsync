@@ -50,6 +50,15 @@ class IModelListener(ABC):
         """
         pass
 
+    def extraction_failed(self, name: str, pair_id: str | None):  # noqa: B027 (optional to override)
+        """
+        Event indicating that an extraction of the given root failed. Sent once per
+        failure: the file's state can hide it, and shows it again after a restart
+        :param name:
+        :param pair_id:
+        :return:
+        """
+
 
 class Model:
     """
@@ -152,6 +161,16 @@ class Model:
         self.__files[key] = new_file
         for listener in self.__listeners:
             listener.file_updated(old_file, new_file)
+
+    def notify_extraction_failed(self, name: str, pair_id: str | None) -> None:
+        """
+        Tell the listeners that an extraction failed. Doesn't change the file
+        :param name:
+        :param pair_id:
+        :return:
+        """
+        for listener in self.__listeners:
+            listener.extraction_failed(name, pair_id)
 
     def get_file(self, name: str, pair_id: str | None = None) -> ModelFile:
         """

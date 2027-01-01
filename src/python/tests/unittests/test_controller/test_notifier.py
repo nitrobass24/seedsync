@@ -1,3 +1,4 @@
+import json
 import logging
 import threading
 import time
@@ -285,14 +286,49 @@ class TestWebhookNotifierValidationErrors(unittest.TestCase):
 
     def test_extraction_that_ended_during_the_check_is_reported_once(self):
         S = ModelFile.State
-        for state, event in ((S.EXTRACTED, "extraction_complete"), (S.EXTRACT_FAILED, "extraction_failed")):
-            with self.subTest(state=state):
-                errors = [S.VALIDATING, state] * 3
-                self.assertEqual([event], self._events(S.EXTRACTING, *errors))
-                self.assertEqual([event], self._events(S.EXTRACTING, state, *errors))
-                # Extracted too fast for Extracting to show
-                self.assertEqual(["download_complete", event], self._events(S.QUEUED, S.DOWNLOADED, *errors))
-                self.assertEqual([], self._events(state, *errors))
+        errors = [S.VALIDATING, S.EXTRACTED] * 3
+        self.assertEqual(["extraction_complete"], self._events(S.EXTRACTING, *errors))
+        self.assertEqual(["extraction_complete"], self._events(S.EXTRACTING, S.EXTRACTED, *errors))
+        # Extracted too fast for Extracting to show
+        self.assertEqual(["download_complete", "extraction_complete"], self._events(S.QUEUED, S.DOWNLOADED, *errors))
+        self.assertEqual([], self._events(S.EXTRACTED, *errors))
+
+
+class TestWebhookNotifierExtractionFailed(unittest.TestCase):
+    def _notifier(self, enabled: bool) -> WebhookNotifier:
+        config = MagicMock()
+        config.notifications.notify_on_extraction_failed = enabled
+        config.notifications.webhook_url = config.notifications.discord_webhook_url = "http://hook"
+        config.notifications.telegram_bot_token = config.notifications.telegram_chat_id = "chat"
+        notifier = WebhookNotifier(config, logging.getLogger("test_notifier"))
+        self.addCleanup(notifier.shutdown, timeout=1)
+        return notifier
+
+    def test_failure_goes_to_every_service_when_enabled(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                notifier = self._notifier(enabled)
+                with patch.object(notifier, "_fire_raw") as fire:
+                    notifier.extraction_failed("a.rar", "pair-1")
+                services = [call.args[0] for call in fire.call_args_list]
+                self.assertEqual(["webhook", "Discord", "Telegram"] if enabled else [], services)
+                if enabled:
+                    payload = json.loads(fire.call_args_list[0].args[3])
+                    del payload["timestamp"]
+                    self.assertEqual(
+                        {"event_type": "extraction_failed", "filename": "a.rar", "pair_id": "pair-1", "path": "a.rar"},
+                        payload,
+                    )
+
+    def test_state_alone_reports_no_failure(self):
+        """After a restart a recorded failure shows up as a state change (#918)"""
+        S = ModelFile.State
+        old, new = ModelFile("a.rar", False), ModelFile("a.rar", False)
+        old.state, new.state = S.DEFAULT, S.EXTRACT_FAILED
+        notifier = self._notifier(True)
+        with patch.object(notifier, "_fire_raw") as fire:
+            notifier.file_updated(old, new)
+        fire.assert_not_called()
 
 
 class TestWebhookNotifierDownloadStart(unittest.TestCase):

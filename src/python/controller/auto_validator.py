@@ -16,8 +16,9 @@ from .persist_keys import persist_key
 from .validate import ValidateProcess, ValidateRequest
 from .worker_supervisor import WorkerSupervisor
 
-# A root in one of these has no validation result (Validated and Corrupt take
-# precedence in ModelBuilder) and nothing running on it
+# A root in one of these has nothing running on it and no validation result (Validated and
+# Corrupt take precedence in ModelBuilder). Except that Extract Failed hides a pass, but
+# then ValidationRetries owes it nothing
 _UNCHECKED_STATES = frozenset(
     {ModelFile.State.DOWNLOADED, ModelFile.State.EXTRACTED, ModelFile.State.EXTRACT_FAILED},
 )

@@ -1649,18 +1649,22 @@ class TestAutoQueue(unittest.TestCase):
         plain = [S.DOWNLOADING, S.DOWNLOADED, S.VALIDATING, S.VALIDATED]
         extract_last = [S.DOWNLOADING, S.DOWNLOADED, S.EXTRACTING, S.VALIDATED]
         validate_last = [S.DOWNLOADING, S.DOWNLOADED, S.EXTRACTING, S.EXTRACTED, S.VALIDATING, S.VALIDATED]
-        extract_failed = [S.DOWNLOADING, S.DOWNLOADED, S.EXTRACTING, S.EXTRACT_FAILED, S.VALIDATING, S.VALIDATED]
         for auto_extract, extractable, states in (
             (False, False, plain),
             (False, True, plain),
             (True, False, plain),
             (True, True, extract_last),
             (True, True, validate_last),
-            (True, True, extract_failed),
         ):
             with self.subTest(auto_extract=auto_extract, extractable=extractable, states=states):
                 auto_queue = self._make_validating_auto_queue(auto_extract)
                 self.assertEqual([S.VALIDATED], self._delete_states(auto_queue, states, extractable))
+
+    def test_failed_extraction_keeps_remote_after_a_pass(self):
+        S = ModelFile.State
+        auto_queue = self._make_validating_auto_queue(auto_extract=True)
+        states = [S.DOWNLOADED, S.EXTRACTING, S.EXTRACT_FAILED, S.VALIDATING, S.EXTRACT_FAILED]
+        self.assertEqual([], self._delete_states(auto_queue, states, extractable=True))
 
     def test_auto_validate_resends_delete_when_validated_before_extraction(self):
         """The delete sent on the first VALIDATED is refused if the file is EXTRACTING by then"""

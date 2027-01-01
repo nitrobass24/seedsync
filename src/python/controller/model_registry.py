@@ -76,6 +76,11 @@ class ModelRegistry:
                     self._model.update_file(diff.new_file)
             return diffs
 
+    def notify_extraction_failed(self, name: str, pair_id: str | None) -> None:
+        """Tell the listeners that an extraction failed (thread-safe)."""
+        with self._lock:
+            self._model.notify_extraction_failed(name, pair_id)
+
     # --- Direct access (controller thread only, no lock needed) ---
 
     def get_file(self, name: str, pair_id: str | None = None) -> ModelFile:

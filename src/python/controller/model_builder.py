@@ -641,17 +641,21 @@ class ModelBuilder:
             model_file.state = ModelFile.State.EXTRACTED
 
         # next we check if root has failed extraction
-        if model_file.name in self.__extract_failed_files and model_file.state == ModelFile.State.DOWNLOADED:
+        # The record goes when an extraction succeeds, so it is newer than any Extracted one
+        if model_file.name in self.__extract_failed_files and model_file.state in (
+            ModelFile.State.DOWNLOADED,
+            ModelFile.State.EXTRACTED,
+        ):
             model_file.state = ModelFile.State.EXTRACT_FAILED
 
         self._check_validating(model_file)
 
         # next we check if root is Validated
-        # root is Validated if it is in Downloaded/Extracted/ExtractFailed state and in validated files list
+        # root is Validated if it is in Downloaded/Extracted state and in validated files list
+        # Not ExtractFailed: a pass must not hide the failure (#949)
         if model_file.name in self.__validated_files and model_file.state in (
             ModelFile.State.DOWNLOADED,
             ModelFile.State.EXTRACTED,
-            ModelFile.State.EXTRACT_FAILED,
         ):
             model_file.state = ModelFile.State.VALIDATED
 
