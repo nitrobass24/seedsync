@@ -188,11 +188,12 @@ class ExtractDispatch:
                             break
 
                         self.logger.debug(f"Extracting {archive_path}")
-                        Extract.extract_archive(archive_path=archive_path, out_dir_path=out_dir_path)
-
-                except ExtractError:
-                    self.logger.exception("Caught an extraction error")
-                    completed = False
+                        try:
+                            Extract.extract_archive(archive_path=archive_path, out_dir_path=out_dir_path)
+                        except ExtractError:
+                            # The item has failed, but its other archives can still be extracted
+                            self.logger.exception("Caught an extraction error")
+                            completed = False
                 finally:
                     # pop the task
                     self.__task_queue.get(block=False)

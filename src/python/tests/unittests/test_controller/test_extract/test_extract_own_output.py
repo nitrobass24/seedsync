@@ -14,7 +14,7 @@ import unittest
 import zipfile
 import zlib
 from typing import override
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from controller.extract import Extract, ExtractDispatch, ExtractError, ExtractRequest
 from model import ModelFile
@@ -235,3 +235,34 @@ class TestExtractOwnOutput(unittest.TestCase):
         with self.assertRaises(ExtractError):
             Extract.extract_archive(self.write("archives/bad.tar", bad), self.out)
         self.assertEqual({"out/folder/keep": b"mine"}, self.tree())
+
+    def test_archive_that_fails_does_not_stop_the_others_in_its_folder(self):
+        for failing, content in {
+            "Subs.gz": gzip_bytes(b"Subs"),  # the folder Subs is in the way
+            "damaged.zip": zip_bytes({"lost.mkv": DATA}, {})[:40],
+        }.items():
+            with self.subTest(failing):
+                item = ModelFile("Top", True)
+                for name, archive in {
+                    "before.zip": zip_bytes({"before.mkv": DATA}, {}),
+                    failing: content,
+                    "movie.zip": zip_bytes({"movie.mkv": DATA}, {}),
+                }.items():
+                    self.write("out/Top/" + name, archive)
+                    child = ModelFile(name, False)
+                    child.local_size = len(archive)
+                    item.add_child(child)
+                self.write("out/Top/Subs/en.srt")
+
+                with self.assertLogs("ExtractDispatch", "ERROR") as logs:
+                    listener = self.dispatch(ExtractRequest(item, self.out, self.out))
+
+                self.assertEqual([call.extract_failed("Top", True, None)], listener.mock_calls)
+                self.assertEqual(1, len(logs.output))
+                self.assertIn(failing, logs.output[0])
+                found = self.tree()
+                self.assertEqual(
+                    [DATA, DATA, b"mine"],
+                    [found.get("out/Top/" + name) for name in ("before.mkv", "movie.mkv", "Subs/en.srt")],
+                )
+                shutil.rmtree(self.out)
