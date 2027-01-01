@@ -274,6 +274,9 @@ class Controller:
         """
         pair_label = name or pair_id or "default"
         pair_logger = self.logger.getChild(f"Pair[{pair_label}]")
+        # With a saved file damaged the records or pairs are unknown, and the controller won't
+        # start. The next start creates what is missing, unless it may be unmounted
+        may_create_folders = not self.__context.status.server.damaged_files
 
         # Determine effective local path: use staging_path when staging is enabled
         # Each pair gets its own staging subdirectory to prevent cross-pair collisions
@@ -282,11 +285,12 @@ class Controller:
                 effective_local_path = os.path.join(self.__context.config.controller.staging_path, pair_id)  # type: ignore[arg-type]
             else:
                 effective_local_path = self.__context.config.controller.staging_path  # type: ignore[arg-type]
-            os.makedirs(effective_local_path, exist_ok=True)
+            if may_create_folders:
+                os.makedirs(effective_local_path, exist_ok=True)
         else:
             effective_local_path = local_path
 
-        if not self._may_be_unmounted(pair_id, local_path):
+        if may_create_folders and not self._may_be_unmounted(pair_id, local_path):
             with contextlib.suppress(OSError):  # the local scan reports it
                 os.makedirs(local_path, exist_ok=True)
 

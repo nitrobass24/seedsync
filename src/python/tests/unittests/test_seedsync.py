@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import os
+import shutil
 import tempfile
 import traceback
 import unittest
@@ -16,12 +17,14 @@ from common import (
     DamagedFile,
     IntegrationsConfig,
     Localization,
+    PathPair,
     PathPairsConfig,
     ServiceExit,
     ServiceRestart,
     UnrecoverableError,
 )
-from controller import ControllerPersist
+from controller import Controller, ControllerPersist
+from controller.persist_keys import persist_key
 from controller.scan import ScannerError
 from seedsync import Seedsync, parse_umask
 from web.serialize.serialize_status import SerializeStatusJson
@@ -482,6 +485,50 @@ class TestDamagedFiles(unittest.TestCase):
                 )
                 self.assertFalse(seedsync._can_start_controller())
                 self.assertNotIn("remove", seedsync.context.status.server.error_msg.lower())
+
+    def _build_controller(self, damaged, *, recorded=True, staging=None):
+        """Start with a pair whose local folder is missing. Returns the dir it would be created in."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        config_dir, disk = os.path.join(root, "config"), os.path.join(root, "disk")
+        os.mkdir(config_dir)
+        os.mkdir(disk)
+        local = os.path.join(disk, "tv")
+        config = Seedsync._create_default_config()
+        config.lftp.remote_address = config.lftp.remote_username = config.lftp.remote_password = "value"
+        config.lftp.remote_path, config.lftp.local_path = "/remote", local
+        if staging:
+            config.controller.use_staging, config.controller.staging_path = True, os.path.join(disk, staging)
+        config.to_file(os.path.join(config_dir, "settings.cfg"))
+        pairs = PathPairsConfig()
+        pairs.add_pair(PathPair(pair_id="p1", name="TV", remote_path="/remote", local_path=local))
+        pairs.to_file(os.path.join(config_dir, "path_pairs.json"))
+        persist = ControllerPersist()
+        if recorded:
+            persist.downloaded_file_names.add(persist_key("p1", "Show"))
+        persist.to_file(os.path.join(config_dir, "controller.persist"))
+        if damaged:
+            with open(os.path.join(config_dir, damaged), "w") as f:
+                f.write("{")
+        seedsync = _start(config_dir)
+        self.assertEqual(not damaged, seedsync._can_start_controller())
+        with patch("controller.controller.Lftp"):
+            Controller(seedsync.context, seedsync.controller_persist)
+        return disk
+
+    def test_missing_local_folder_is_not_created(self):
+        """It may be on an unmounted disk: the next start would scan it as empty and lose the records (#916)"""
+        for damaged in ("controller.persist", "path_pairs.json", "integrations.json", "autoqueue.persist"):
+            for recorded in (True, False):
+                with self.subTest(damaged=damaged, recorded=recorded):
+                    self.assertEqual([], os.listdir(self._build_controller(damaged, recorded=recorded)))
+
+    def test_missing_staging_folder_is_not_created(self):
+        """Creating one inside the local folder would create that too"""
+        for damaged in ("controller.persist", "path_pairs.json"):
+            for staging in ("tv/.staging", "staging"):
+                with self.subTest(damaged=damaged, staging=staging):
+                    self.assertEqual([], os.listdir(self._build_controller(damaged, staging=staging)))
 
     def test_exit_flag_raises(self):
         with tempfile.TemporaryDirectory() as config_dir:
