@@ -291,7 +291,7 @@ class TestFailedExtractionWithValidation(_StagingHarness):
         self.delete_remote.assert_not_called()
 
     def test_restart_while_the_move_waits_for_a_second_extraction_still_moves_the_root(self):
-        """The pass isn't saved as the move waits, and the earlier failure is"""
+        """The pass isn't saved as the move waits, so the root is checked again"""
         self._download(staging=True)
         self._end_extraction()
         self.cycle(2)
@@ -333,15 +333,13 @@ class TestFailedExtractionWithValidation(_StagingHarness):
     def test_check_by_hand_waits_for_the_staging_scan_after_a_failed_extraction(self):
         self.context.config.validate.auto_validate = False
         self.context.config.controller.use_staging = True
-        self.start()
-        self.cycle()
-        self.queue("Top")
         self.write("Top/a.rar")
         self.write("Top/a.rar", root=self.local)  # an older copy, shown until staging is scanned
-        self.jobs = []
-        self.cycle(2)
-        self._end_extraction()
-        self.cycle(3)
+        for names in ("downloaded", "extract_failed"):
+            self.persist.all_sets()[names].add(persist_key(PAIR, "Top"))
+        self.start()
+        with patch.object(self, "scan_staging", return_value=None):
+            self.cycle()
         self.assertEqual(S.EXTRACT_FAILED, self.state())
         command = Command(Action.VALIDATE, "Top", PAIR)
         callback = MagicMock()
@@ -356,9 +354,53 @@ class TestFailedExtractionWithValidation(_StagingHarness):
         self.validate.finish()
         self.cycle(3)
         self.assertEqual(S.EXTRACT_FAILED, self.state())
-        self.assertEqual(1, self._count("extraction_failed"))
         self.assert_all_moved()
         self.delete_remote.assert_not_called()
+
+    def test_restart_before_the_check_passed_checks_and_moves_the_root(self):
+        """Also when the restart interrupts a second extraction"""
+        for extracting_again in (True, False):
+            with self.subTest(extracting_again=extracting_again):
+                self.setUp()
+                self._download(staging=True)
+                self._end_extraction()
+                self.cycle(2)
+                if extracting_again:
+                    self.command(Action.EXTRACT, "Top")
+                self.persist = ControllerPersist.from_str(self.persist.to_str())
+                self.start()
+                self.cycle(3)
+                self.assertEqual(S.EXTRACT_FAILED, self.state())
+                self.assertEqual(["Top"], [request.name for request in self.validate.requests])
+                self.validate.finish()
+                self.cycle(3)
+                self.assertEqual(S.EXTRACT_FAILED, self.state())
+                self.assert_all_moved()
+                self.assertEqual([True], self.scans)
+                self.assertEqual(0, self._count("extraction_failed"))
+                self.delete_remote.assert_not_called()
+
+    def test_failed_extraction_in_staging_stays_visible_and_can_be_repeated(self):
+        """#995"""
+        self.context.config.validate.auto_validate = False
+        self.context.config.controller.use_staging = True
+        self.start()
+        self.cycle()
+        self.queue("Top")
+        self.write("Top/a.rar")
+        self.jobs = []
+        self.cycle(2)
+        self._end_extraction()
+        self.cycle(6)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.start()
+        self.cycle(6)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.command(Action.EXTRACT, "Top")
+        self._end_extraction(failed=False)
+        self.cycle(3)
+        self.assertEqual(S.EXTRACTED, self.state())
+        self.assert_all_moved()
 
     def _extract_an_old_failure(self):
         """Extract by hand, with success, a root whose failure an earlier session recorded."""

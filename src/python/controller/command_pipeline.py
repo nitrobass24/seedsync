@@ -1332,10 +1332,7 @@ class CommandPipeline:
             # first. An extraction that auto-extract would not request is not repeated (#997).
             # Corrupt is saved: forgotten, it could let the good remote copy be deleted. So that
             # root does move after a restart, maybe with a partial extracted file (#997)
-            # Likewise a pass whose earlier extraction failed: that failure is saved, and would
-            # keep the root from being extracted, checked or moved (#949)
-            if move_key not in self._persist.extract_failed_file_names:
-                self._persist.validated_until_restart.add(move_key)
+            self._persist.validated_until_restart.add(move_key)
             pc.held_moves.add(file_name)
             return False
 

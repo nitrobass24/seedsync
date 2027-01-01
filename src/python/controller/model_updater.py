@@ -493,11 +493,17 @@ class ModelUpdater:
             if file.name in pc.held_moves:
                 # The active scan must keep seeing it in staging
                 return
-            # One whose extraction failed still moves if it is waiting for a validation;
-            # dropped, it would no longer be scanned and never get either
+            if (
+                file.state == ModelFile.State.EXTRACT_FAILED
+                and self._pipeline.auto_validate_enabled
+                and not self._is_moved_when_settled(file)
+            ):
+                # It may have failed in an earlier session, before its check passed
+                self._pipeline.validation_retries.unsettled(move_key)
+            # One whose extraction failed stays in staging until it is extracted or checked;
+            # dropped, it would no longer be scanned and never get either (#995)
             if move_key in self._pipeline.moved_file_keys or (
-                file.state in _SETTLED_STATES
-                and not (self._is_waiting_for_validation(file.name, pc) and self._will_leave_staging(file.name, pc))
+                file.state in _SETTLED_STATES and file.state != ModelFile.State.EXTRACT_FAILED
             ):
                 pc.pending_completion.discard(file.name)
         elif file.state == ModelFile.State.DOWNLOADED or file.state in _SETTLED_STATES:
