@@ -189,7 +189,7 @@ class ModelUpdater:
             if pkey in self._persist.extract_failed_file_names:
                 self._persist.extract_failed_file_names.discard(pkey)
                 # A failure from an earlier session may never have been checked
-                if self._pipeline.auto_validate_enabled:
+                if self._pipeline.auto_validate_enabled and pkey not in self._persist.validated_file_names:
                     self._pipeline.validation_retries.unsettled(pkey)
             if self._context.config.controller.use_staging and self._context.config.controller.staging_path:
                 if pkey not in self._pipeline.pending_validation_keys:

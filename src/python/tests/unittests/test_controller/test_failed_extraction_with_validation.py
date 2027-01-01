@@ -424,6 +424,21 @@ class TestFailedExtractionWithValidation(_StagingHarness):
                 self.cycle(3)
                 self.extract.extract.assert_not_called()  # it has ended
 
+    def test_only_the_interrupted_extraction_is_repeated_after_a_restart(self):
+        self.remote.append("Other/b.rar")
+        for name in self.remote:
+            self.write(name)
+        for name in ("Top", "Other"):
+            self.persist.downloaded_file_names.add(persist_key(PAIR, name))
+            self.persist.extract_failed_file_names.add(persist_key(PAIR, name))
+        self.start()
+        self.cycle(2)
+        self.command(Action.EXTRACT, "Top")
+        self._restart_from_file()
+        self.cycle(3)
+        self.assertEqual(S.EXTRACT_FAILED, self.state("Other"))
+        self.assertEqual(["Top"], [call.args[0].model_file.name for call in self.extract.extract.call_args_list])
+
     def test_repeated_extraction_waits_for_the_staging_scan_and_a_running_move(self):
         """It is requested once, and no attempt fails meanwhile"""
         self._download(staging=True)
@@ -469,6 +484,17 @@ class TestFailedExtractionWithValidation(_StagingHarness):
         self.context.config.validate.auto_validate = True
         self.cycle(3)
         self.assertEqual([], self.validate.requests)  # extracted before it was turned on
+
+    def test_passed_root_is_not_checked_again_after_a_retry(self):
+        """A success clears the failure, and a later attempt fails again"""
+        self.context.config.autoqueue.auto_delete_remote = False
+        self._failed_and_validated()
+        for failed in (False, True):
+            self.command(Action.EXTRACT, "Top")
+            self._end_extraction(failed)
+            self.cycle(3)
+            self.assertEqual(S.EXTRACT_FAILED if failed else S.VALIDATED, self.state())
+            self.assertEqual([], self.validate.requests)
 
     def _extract_an_old_failure(self):
         """Extract by hand, with success, a root whose failure an earlier session recorded."""
