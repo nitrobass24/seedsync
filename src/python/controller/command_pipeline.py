@@ -765,8 +765,12 @@ class CommandPipeline:
         if command.recheck is not None and not command.recheck(file):
             _notify_failure(command, f"Remote file '{command.filename}' is no longer ready for auto-delete")
             return False
-        if command.auto and persist_key(pc.pair_id, file.name) in self.pending_extraction_keys:
+        if command.auto and (
             # Requested, but the row doesn't show it yet, or no longer. It may fail
+            persist_key(pc.pair_id, file.name) in self.pending_extraction_keys
+            # AutoQueue sent the Extract first, and it still waits
+            or _is_repeat(Command(Command.Action.EXTRACT, command.filename, command.pair_id), deferred)
+        ):
             deferred.append(command)
             return False
         process = self._start_process(
@@ -1328,7 +1332,10 @@ class CommandPipeline:
             # first. An extraction that auto-extract would not request is not repeated (#997).
             # Corrupt is saved: forgotten, it could let the good remote copy be deleted. So that
             # root does move after a restart, maybe with a partial extracted file (#997)
-            self._persist.validated_until_restart.add(move_key)
+            # Likewise a pass whose earlier extraction failed: that failure is saved, and would
+            # keep the root from being extracted, checked or moved (#949)
+            if move_key not in self._persist.extract_failed_file_names:
+                self._persist.validated_until_restart.add(move_key)
             pc.held_moves.add(file_name)
             return False
 

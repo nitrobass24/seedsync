@@ -14,6 +14,7 @@ from common import ArrInstance, IntegrationsConfig, PathPair, PathPairsConfig
 from controller import AutoQueue, AutoQueuePersist
 from controller.arr_notifier import ArrNotifier
 from controller.commands import Command
+from controller.controller_persist import ControllerPersist
 from controller.extract import ExtractCompletedResult, ExtractFailedResult, ExtractStatus, ExtractStatusResult
 from controller.notifier import WebhookNotifier
 from controller.persist_keys import persist_key
@@ -263,6 +264,100 @@ class TestFailedExtractionWithValidation(_StagingHarness):
         self.extract.recreate_if_dead.return_value = False
         self.cycle(3)
         self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.delete_remote.assert_not_called()
+
+    def test_remote_delete_waits_for_an_automatic_extract_that_waits_for_a_move(self):
+        self.write("Top/a.rar", root=self.local)
+        self.context.config.validate.auto_validate = False
+        self.start()
+        move = MagicMock(pair_id=PAIR, file_name="Top/Sub")
+        move.is_alive.return_value = True
+        move.pop_failed.return_value = []
+        self.pipeline.active_move_processes.append(move)
+        self.cycle(2)  # AutoQueue has sent the Extract
+        self.command(Action.VALIDATE, "Top")
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.extract.extract.assert_not_called()
+        self.delete_remote.assert_not_called()
+        move.is_alive.return_value = False
+        self.cycle(2)
+        self.extract.extract.assert_called_once()
+        self._end_extraction()
+        self.cycle(3)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.assertEqual(1, self._count("extraction_failed"))
+        self.delete_remote.assert_not_called()
+
+    def test_restart_while_the_move_waits_for_a_second_extraction_still_moves_the_root(self):
+        """The pass isn't saved as the move waits, and the earlier failure is"""
+        self._download(staging=True)
+        self._end_extraction()
+        self.cycle(2)
+        self.command(Action.EXTRACT, "Top")
+        self.validate.finish()
+        self.cycle(2)
+        self.assertEqual({"Top"}, self.pc.held_moves)
+        self.persist = ControllerPersist.from_str(self.persist.to_str())
+        self.start()
+        self.cycle(3)
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.assert_all_moved()
+        self.delete_remote.assert_not_called()
+
+    def test_check_that_ends_in_an_error_is_repeated_after_a_failed_extraction(self):
+        for order in ("extraction first", "same cycle"):
+            with self.subTest(order=order):
+                self.setUp()
+                self._download(staging=True)
+                self._end_extraction()
+                if order == "extraction first":
+                    self.cycle(2)
+                self.validate.finish(error="No remote files to compare")
+                self.cycle(2)
+                self.assertEqual(S.EXTRACT_FAILED, self.state())
+                self.assert_all_moved()  # an error doesn't keep it in staging
+                self.assertEqual([False], self.scans)
+                with patch.object(self.pipeline.validation_retries, "_clock", return_value=float("inf")):
+                    self.cycle()
+                self.validate.finish()
+                self.cycle(3)
+                self.assertEqual(S.EXTRACT_FAILED, self.state())
+                self.assertEqual(1, self._count("extraction_failed"))
+                self.assertEqual([False, True], self.scans)
+                self.delete_remote.assert_not_called()
+
+    def test_check_by_hand_waits_for_the_staging_scan_after_a_failed_extraction(self):
+        self.context.config.validate.auto_validate = False
+        self.context.config.controller.use_staging = True
+        self.start()
+        self.cycle()
+        self.queue("Top")
+        self.write("Top/a.rar")
+        self.write("Top/a.rar", root=self.local)  # an older copy, shown until staging is scanned
+        self.jobs = []
+        self.cycle(2)
+        self._end_extraction()
+        self.cycle(3)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        command = Command(Action.VALIDATE, "Top", PAIR)
+        callback = MagicMock()
+        command.add_callback(callback)
+        self.pipeline.queue(command)
+        self.cycle(2)
+        callback.on_failure.assert_called_once_with(
+            "The staging copy of 'Top' has not been scanned yet, try again in a moment"
+        )
+        self.command(Action.VALIDATE, "Top")
+        self.assertEqual([self.staging], [request.local_path for request in self.validate.requests])
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.EXTRACT_FAILED, self.state())
+        self.assertEqual(1, self._count("extraction_failed"))
+        self.assert_all_moved()
         self.delete_remote.assert_not_called()
 
     def _extract_an_old_failure(self):
