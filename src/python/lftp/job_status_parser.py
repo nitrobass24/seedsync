@@ -171,8 +171,9 @@ _RE_PARTIAL_PROGRESS = re.compile(
 #   "tmos.7.1.DV.HDR.H.265-TheFarm.mkv' at 22283455338 (0%) 427.6K/s eta:28m [Receiving data]"
 # These are the tail of a `filename' at <pos> (<pct>%) ... line where
 # the leading backtick and start of the filename are on the previous line.
+# The tail can start with a byte that isn't UTF-8, which Lftp escapes ("\xe9").
 _RE_CHUNK_WRAP = re.compile(
-    r"^(?:[^`\\].*)?'\s+at\s+\d+\s+"
+    r"^(?:(?:[^`\\]|\\x[0-9a-f]{2}).*)?'\s+at\s+\d+\s+"
     r"(?:\(\d+%\)\s+)?"
     rf"(?:(?:\d+\.?\d*\s?({_SIZE_UNITS_REGEX}))\/s\s+)?"
     rf"(?:eta:({_TIME_UNITS_REGEX})\s+)?"

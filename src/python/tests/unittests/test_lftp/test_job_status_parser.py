@@ -1776,6 +1776,16 @@ class TestLftpJobStatusParser(unittest.TestCase):
         statuses = parser.parse(output)
         self.assertEqual(1, len(statuses))
 
+    def test_chunk_line_wrap_fragment_starting_with_an_escaped_byte(self):
+        """The wrap can land before a byte that isn't UTF-8, or inside a multi-byte
+        character: the tail then starts with that byte, escaped (#963)."""
+        for tail in (b"\xe9.mkv", b"\xa9.mkv"):
+            with self.subTest(tail=tail):
+                fragment = tail + b"' at 22283455338 (0%) 427.6K/s eta:28m [Receiving data]\n"
+                output = fragment.decode("utf8", "backslashreplace") + "[1] mirror -c /remote/show /local/\n"
+                statuses = LftpJobStatusParser().parse(output)
+                self.assertEqual(["show"], [status.name for status in statuses])
+
     def test_chunk_line_wrap_at_quote_boundary(self):
         """Edge case: wrap lands exactly at the closing quote."""
         output = (
