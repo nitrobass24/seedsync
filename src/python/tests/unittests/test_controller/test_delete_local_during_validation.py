@@ -1,8 +1,8 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
-"""Delete Local while the root is being validated, or waits for it (#956): the real
-pipeline, updater, delete and check on real dirs. The check runs inline, with only
-its ssh connection faked."""
+"""Files deleted on either side while their root is being validated, or waits for it
+(#956, #972, #973): the real pipeline, updater, local delete and check on real dirs.
+The check runs inline, with only its ssh connection faked."""
 
 import hashlib
 import os
@@ -16,6 +16,7 @@ from controller.persist_keys import persist_key
 from controller.validate import ValidateProcess
 from controller.worker_supervisor import WorkerSupervisor
 from model import ModelFile
+from ssh import SshcpError
 from tests.unittests.test_controller import test_nested_downloads_in_staging as staging
 
 S = ModelFile.State
@@ -49,9 +50,11 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
     def _remote_shell(self, cmd, extra_timeout=0):
         if "find" in cmd:
             self.on_listing()
-            return "".join(f"./{name.removeprefix('Show/')}\0" for name in self.remote).encode()
+            files = [name for name in self.remote if not name.endswith("/")]
+            return "".join(f"./{name.removeprefix('Show/')}\0" for name in files).encode()
         name = shlex.split(cmd)[1].removeprefix("/remote/")
-        self.assertIn(name, self.remote)
+        if name not in self.remote:
+            raise SshcpError(f"sha256sum: /remote/{name}: No such file or directory")
         self.on_hash(name)
         return hashlib.sha256(b"x" * SIZE).hexdigest().encode()
 
@@ -72,6 +75,10 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
     def delete(self, name):
         self.send(Action.DELETE_LOCAL, name).on_success.assert_called_once_with()
         self.assertFalse(os.path.exists(os.path.join(self.local, name)))
+
+    def write_bad(self, name):
+        with open(os.path.join(self.local, name), "w") as f:
+            f.write("y" * SIZE)
 
     def finish_check(self):
         self.validate.worker.run_loop()
@@ -187,3 +194,71 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
                 self.cycle(2)
                 self.assertEqual(corrupt, self.persist.corrupt_file_names)
                 self.assertEqual(set(), self.persist.validated_file_names)
+
+    def test_remote_files_deleted_before_the_check_lists_them(self):
+        """Nothing was compared, so it is neither a pass nor a mismatch (#972)"""
+        for auto in (False, True):
+            for corrupt in (set(), {KEY}):
+                with self.subTest(auto=auto, corrupt=corrupt):
+                    self.setUp()
+                    self.remote[:] = ["Show/ep1"]
+                    self.request_check(auto)
+                    self.persist.corrupt_file_names.update(corrupt)
+                    with patch("controller.command_pipeline.DeleteRemoteProcess") as delete:
+                        delete.return_value.is_alive.return_value = False
+                        self.send(Action.DELETE_REMOTE, "Show/ep1").on_success.assert_called_once_with()
+                    self.remote[:] = ["Show/"]  # the folder stays
+                    self.finish_check()
+                    self.assertEqual(corrupt, self.persist.corrupt_file_names)
+                    self.assertEqual(set(), self.persist.validated_file_names)
+
+    def test_wrong_checksum_counts_when_another_file_vanishes_during_the_check(self):
+        """Whichever is read first: ep1, then ep2 (#973)"""
+        for auto in (False, True):
+            for bad, deleted in (("Show/ep1", "Show/ep2"), ("Show/ep2", "Show/ep1")):
+                with self.subTest(auto=auto, bad=bad):
+                    self.setUp()
+                    self.request_check(auto)
+                    self.write_bad(bad)
+                    self.on_listing = lambda deleted=deleted: self.delete(deleted)
+                    self.finish_check()
+                    self.assertEqual({KEY}, self.persist.corrupt_file_names)
+
+    def test_wrong_checksum_counts_when_a_remote_file_vanishes_during_the_check(self):
+        for auto in (False, True):
+            with self.subTest(auto=auto):
+                self.setUp()
+                self.request_check(auto)
+                self.write_bad("Show/ep1")
+                self.on_hash = lambda name: self.remote.remove("Show/ep2") if name == "Show/ep1" else None
+                self.finish_check()
+                self.assertEqual({KEY}, self.persist.corrupt_file_names)
+
+    def test_remote_file_vanishing_during_the_check_is_an_error(self):
+        self.request_check(auto=True)
+        self.on_hash = lambda name: self.remote.remove("Show/ep2") if name == "Show/ep1" else None
+        self.finish_check()
+        self.assert_no_result()
+        self.assertTrue(self.pipeline.validation_retries.is_owed(KEY))
+
+    def test_comparison_error_beside_a_deleted_file_is_a_failed_attempt(self):
+        """The deleted file is ignored, the error is not: the check is retried later"""
+
+        def fail_ep2(name):
+            if name == "Show/ep2":
+                raise SshcpError("Timed out")
+
+        for auto in (False, True):
+            for corrupt in (set(), {KEY}):
+                with self.subTest(auto=auto, corrupt=corrupt):
+                    self.setUp()
+                    self.request_check(auto)
+                    self.persist.corrupt_file_names.update(corrupt)
+                    self.delete("Show/ep1")
+                    self.on_hash = fail_ep2
+                    self.finish_check()
+                    self.assertEqual(corrupt, self.persist.corrupt_file_names)
+                    self.assertEqual(set(), self.persist.validated_file_names)
+                    retries = self.pipeline.validation_retries
+                    self.assertTrue(retries.is_owed(KEY))
+                    self.assertGreater(retries.not_before(KEY), 0)

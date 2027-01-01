@@ -10,6 +10,7 @@ import os
 import tempfile
 import unittest
 from datetime import datetime
+from typing import override
 from unittest.mock import MagicMock, patch
 
 from common import Constants, PathPairsConfig
@@ -31,7 +32,7 @@ from controller.scan.scanner_process import ScannerResult
 from controller.validate.validate_process import ValidateCompletedResult, ValidateFailedResult
 from lftp import LftpError, LftpJobStatus
 from model import Model, ModelError, ModelFile
-from system import SystemFile
+from system import SystemFile, SystemScanner
 from tests.unittests.test_controller.test_controller_lftp_wiring import _make_context
 
 S = ModelFile.State
@@ -836,7 +837,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
             self.assertEqual(set(), self.pc.held_moves)
 
     def test_validation_wins_over_extraction(self):
-        """With both on, the check's result moves the root whatever the extraction does."""
+        """With both on, the check's result moves the root if no extraction was requested."""
         self.remote = [self.F, self.G, "Top/a.rar"]
         self.context.config.autoqueue.auto_extract = True
         self.auto_validate()
@@ -1184,9 +1185,12 @@ class TestEmptyStagingDirs(_StagingHarness):
         self.write(self.F, SIZE // 2)  # downloaded again, partway
         self.chmod(os.path.join(self.staging, "Top", "Sub"), 0)
         self.assertEqual(self.staging, dir_to_validate("Top", self.pc))
-        self.pipeline.queue(Command(Action.DELETE_LOCAL, "Top", PAIR))
-        with self.assertRaises(PermissionError):  # deleting the staged copy
-            self.pipeline.step()
+        command = Command(Action.DELETE_LOCAL, "Top", PAIR)
+        callback = MagicMock()
+        command.add_callback(callback)
+        self.pipeline.queue(command)
+        self.pipeline.step()  # the inline process deletes in start(): the staged copy
+        self.assertIn("Permission denied", callback.on_failure.call_args[0][0])
         self.assertEqual(set(self.remote), self.files(self.local))
 
     def test_folder_of_empty_dirs_is_validated_in_staging(self):
@@ -1886,6 +1890,273 @@ class TestPartialStagedCopy(_StagingHarness):
         with patch.object(self.pipeline, "_find_partial_file") as find:
             self.updater.update()
         find.assert_not_called()
+
+
+class TestValidationBeforeTheStagingScan(_StagingHarness):
+    """Top is complete in local_path and in staging only in part, which no staging scan
+    has shown yet: its row is the local_path copy, so the partial one isn't checked (#908)."""
+
+    KEY = persist_key(PAIR, "Top")
+    NOT_SCANNED = "The staging copy of 'Top' has not been scanned yet, try again in a moment"
+
+    @override
+    def setUp(self):
+        super().setUp()
+        self.auto_validate()
+        for name in self.remote:
+            self.write(name, root=self.local)
+
+    def restart_before_the_staging_scan(self):
+        # Through the file format, like a real restart
+        self.persist = ControllerPersist.from_str(self.persist.to_str())
+        self.start()
+        with patch.object(self, "scan_staging", return_value=None):
+            self.cycle()
+        self.assertEqual(S.DOWNLOADED, self.state())
+
+    def assert_local_copy_is_validated_once_the_partial_is_gone(self):
+        """The partial copy was shown, and stays shown, without a check of it"""
+        for _ in range(4):
+            self.cycle()
+            self.assertEqual(S.DEFAULT, self.state())
+        self.assertEqual([], self.validate.requests)
+        self.assertEqual(set(), self.persist.corrupt_file_names)
+        self.command(Action.DELETE_LOCAL, "Top")
+        self.cycle(2)
+        self.assertEqual([self.local], [request.local_path for request in self.validate.requests])
+        self.validate.finish()
+        self.cycle(2)
+        self.assertEqual(S.VALIDATED, self.state())
+
+    def test_restart_does_not_validate_a_partial_staged_copy(self):
+        self.write(self.F, SIZE // 2)
+        self.restart_before_the_staging_scan()
+        self.assertEqual([], self.validate.requests)
+        self.assert_local_copy_is_validated_once_the_partial_is_gone()
+
+    def test_stop_before_a_scan_does_not_mark_the_root_corrupt(self):
+        self.persist.validated_file_names.add(self.KEY)
+        self.start()
+        self.cycle(2)
+        before = self.scan_staging()
+        self.queue("Top")
+        self.write(self.F, SIZE // 2)
+        self.jobs = []
+        self.cycle(staging_scan=before)
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual([], self.validate.requests)
+        self.assert_local_copy_is_validated_once_the_partial_is_gone()
+
+    def test_partial_of_a_root_that_moved_earlier_stays_shown(self):
+        """lftp never lists the job, so nothing else notes that Top is in staging again"""
+        self.persist.validated_file_names.add(self.KEY)
+        self.start()
+        self.cycle(2)
+        self.pipeline.moved_file_keys.add(self.KEY)
+        before = self.scan_staging()
+        self.pipeline.queue(Command(Action.QUEUE, "Top", PAIR))
+        self.pipeline.step()
+        self.write(self.F, SIZE // 2)
+        self.cycle(staging_scan=before)
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual([], self.validate.requests)
+        self.cycle()  # Top is in the scan after this one
+        self.assert_local_copy_is_validated_once_the_partial_is_gone()
+
+    def test_partial_left_beside_a_moved_nested_download_is_not_validated(self):
+        """Top was left out of the staging scan for the nested download's sake"""
+        for auto in (True, False):
+            with self.subTest(auto=auto):
+                self.setUp()
+                self.context.config.validate.auto_validate = auto
+                self.write(self.F)
+                self.write(self.G, SIZE // 2)
+                self.persist.staged_nested_file_names.add(persist_key(PAIR, self.F))
+                self.start()
+                self.cycle(3)
+                self.assertEqual({self.G}, self.files(self.staging))
+                if not auto:
+                    self.assert_manual_validate_is_rejected()
+                self.cycle(3)
+                self.assertEqual([], self.validate.requests)
+                self.assertEqual(set(), self.persist.corrupt_file_names)
+                self.assertEqual(S.DEFAULT, self.state())
+
+    def click_validate(self):
+        """The error, or None if it was accepted"""
+        command, callback = Command(Action.VALIDATE, "Top", PAIR), MagicMock()
+        command.add_callback(callback)
+        self.pipeline.queue(command)
+        self.pipeline.step()
+        return callback.on_failure.call_args[0][0] if callback.on_failure.called else None
+
+    def assert_manual_validate_is_rejected(self, error=NOT_SCANNED):
+        self.assertEqual(error, self.click_validate())
+        self.assertEqual([], self.validate.requests)
+
+    def settle_then_stage(self, record):
+        """Full-size files with other bytes turn up in staging, with the scans settled"""
+        self.context.config.validate.auto_validate = False
+        self.persist = ControllerPersist()
+        self.persist.downloaded_file_names.add(self.KEY)
+        if record:
+            getattr(self.persist, record).add(self.KEY)
+        self.start()
+        self.cycle(3)
+        for name in self.remote:
+            self.write(name)
+            with open(os.path.join(self.staging, name), "w") as f:
+                f.write("B" * SIZE)
+
+    def test_rejected_validate_does_not_move_the_unchecked_copy(self):
+        for record in (None, "validated_file_names", "corrupt_file_names"):
+            with self.subTest(record=record):
+                self.setUp()
+                self.settle_then_stage(record)
+                self.pipeline.moved_file_keys.add(self.KEY)
+                saved = self.persist.to_str()
+                self.assert_manual_validate_is_rejected()
+                self.assertEqual({self.KEY}, self.pipeline.moved_file_keys)
+                self.assertEqual(set(), self.pc.pending_completion)
+                self.cycle(5)
+                for name in self.remote:
+                    with open(os.path.join(self.local, name)) as f:
+                        self.assertEqual("x" * SIZE, f.read())
+                self.assertEqual(set(self.remote), self.files(self.staging))
+                self.assertEqual(saved, self.persist.to_str())
+
+    def test_validate_is_accepted_whenever_it_is_tried_again(self):
+        """Extract Failed settles a root, so nothing else keeps it in the staging scan"""
+        for cycles in (2, 6, 10, 20):
+            with self.subTest(cycles=cycles):
+                self.setUp()
+                self.settle_then_stage("extract_failed_file_names")
+                self.assertEqual(S.EXTRACT_FAILED, self.state())
+                self.assert_manual_validate_is_rejected()
+                for _ in range(3):
+                    self.cycle(cycles)
+                    self.assertEqual(S.EXTRACT_FAILED, self.state())
+                    self.assertIsNone(self.click_validate())
+                self.assertEqual([self.staging], [request.local_path for request in self.validate.requests])
+
+    def test_unreadable_staged_copy_is_not_scanned(self):
+        """A scan of it would end the active scanner, and the app with it"""
+        self.write(self.F)
+        self.chmod(os.path.join(self.staging, "Top/Sub"), 0)
+        for _ in range(3):
+            self.start()
+            self.cycle(3)
+            self.assert_manual_validate_is_rejected("The staging copy of 'Top' can't be read")
+            self.cycle(3)
+            self.assertNotIn("Top", self.active_names)
+        self.assertEqual(set(), self.persist.corrupt_file_names)
+
+    def test_unreadable_staged_copy_is_logged_once_and_read_once_per_scan(self):
+        self.write(self.F)
+        self.chmod(os.path.join(self.staging, "Top/Sub"), 0)
+        self.start()
+        with (
+            patch.object(SystemScanner, "scan_single", side_effect=PermissionError("denied")) as read,
+            patch.object(self.pipeline._logger, "warning") as warning,
+        ):
+            with patch.object(self, "scan_staging", return_value=None):
+                self.cycle(5)
+            read.assert_called_once_with("Top")
+            self.cycle(3)
+            self.assertEqual(4, read.call_count)
+            warning.assert_called_once_with("Not validating 'Top': its staging copy can't be read: denied")
+
+    def test_row_does_not_show_the_half_moved_copy(self):
+        for name in self.remote:
+            self.write(name)
+        self.restart_before_the_staging_scan()
+        self.cycle()
+        self.assertEqual({"Top"}, self.pc.staging_scan_requests)
+        self.validate.finish()
+        with (
+            patch.object(_InlineMoveProcess, "start"),
+            patch.object(_InlineMoveProcess, "is_alive", return_value=True),
+        ):
+            self.cycle(2)
+            self.assertEqual(1, len(self.pipeline.active_move_processes))
+            os.remove(os.path.join(self.staging, self.G))  # as the move deletes its source
+            for _ in range(3):
+                self.cycle()
+                self.assertEqual(S.VALIDATED, self.state())
+
+    def test_nested_partial_left_by_the_move_does_not_hide_the_rest(self):
+        self.settle_then_stage("extract_failed_file_names")
+        self.pipeline.moved_file_keys.clear()
+        self.assert_manual_validate_is_rejected()
+        self.cycle(2)
+        self.queue(self.F)
+        self.stop(self.F)
+        self.persist.extract_failed_file_names.clear()
+        self.extract.pop_completed.return_value = [ExtractCompletedResult(datetime.now(), "Top", True, PAIR)]
+        self.cycle()
+        self.extract.pop_completed.return_value = []
+        self.cycle(4)
+        self.assertEqual({self.F}, self.files(self.staging))
+        row = self.registry.resolve_full_path(self.G, pair_id=PAIR)
+        self.assertEqual((S.DOWNLOADED, SIZE), (row.state, row.local_size))
+
+    def test_nested_partial_whose_remote_file_is_gone(self):
+        self.write(self.F, SIZE // 2)
+        self.persist.staged_nested_file_names.add(persist_key(PAIR, self.F))
+        self.remote.remove(self.F)
+        self.start()
+        for _ in range(3):
+            self.cycle(2)
+            self.assertEqual(S.DOWNLOADED, self.state())
+            self.assert_manual_validate_is_rejected("Cannot validate 'Top' while 'Top/Sub/f' is in staging")
+        self.command(Action.DELETE_LOCAL, self.F)
+        self.cycle(2)
+        self.assertEqual([self.local], [request.local_path for request in self.validate.requests])
+
+    def test_staging_turned_off_without_a_restart(self):
+        self.write(self.F, SIZE // 2)
+        self.start()
+        self.context.config.controller.use_staging = False
+        with patch.object(self, "scan_staging", return_value=None):
+            self.cycle()
+        self.assertEqual(S.DOWNLOADED, self.state())
+        self.assertEqual([], self.validate.requests)
+        self.cycle(2)
+        self.assertEqual(S.DEFAULT, self.state())
+        self.assertEqual([], self.validate.requests)
+
+    def test_manual_validate_is_rejected_until_the_staged_copy_is_scanned(self):
+        self.context.config.validate.auto_validate = False
+        for record in ("validated_file_names", "corrupt_file_names"):
+            with self.subTest(record=record):
+                self.persist = ControllerPersist()
+                getattr(self.persist, record).add(self.KEY)
+                self.write(self.F, SIZE // 2)
+                self.start()
+                with patch.object(self, "scan_staging", return_value=None):
+                    self.cycle()
+                self.assert_manual_validate_is_rejected()
+                self.assertEqual({self.KEY}, getattr(self.persist, record))
+
+    def test_finished_staged_copy_is_validated_after_its_scan(self):
+        for name in self.remote:
+            self.write(name)
+        self.restart_before_the_staging_scan()
+        self.assertEqual([], self.validate.requests)
+        self.cycle()
+        self.assertEqual([self.staging], [request.local_path for request in self.validate.requests])
+        self.validate.finish()
+        self.cycle(3)
+        self.assertEqual(S.VALIDATED, self.state())
+        self.assert_all_moved()
+
+    def test_local_copy_is_validated_when_staging_has_none(self):
+        for leftover in (False, True):
+            with self.subTest(leftover=leftover):
+                if leftover:
+                    os.makedirs(os.path.join(self.staging, "Top/Sub"))
+                self.restart_before_the_staging_scan()
+                self.assertEqual([self.local], [request.local_path for request in self.validate.requests])
 
 
 class TestJobThatEndedShort(_StagingHarness):

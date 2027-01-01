@@ -177,6 +177,25 @@ class TestExtractDispatch(unittest.TestCase):
         self.listener.extract_failed.assert_called_once_with("aaa", False, None)
 
     @timeout_decorator.timeout(5)
+    def test_unexpected_error_fails_the_extraction_and_not_the_worker(self):
+        """Such as an out dir that can't be created. With no result, or no worker, a staging
+        move would wait forever (#950)"""
+        self.mock_is_archive.return_value = True
+        self.mock_extract_archive.side_effect = [PermissionError("read-only"), None]
+        failed, completed = threading.Event(), threading.Event()
+        self.listener.extract_failed.side_effect = lambda *_: failed.set()
+        self.listener.extract_completed.side_effect = lambda *_: completed.set()
+        self.dispatch.add_listener(self.listener)
+        for name in ("aaa", "bbb"):
+            mf = ModelFile(name, False)
+            mf.local_size = 100
+            self.dispatch.extract(self._make_req(mf))
+        self.assertTrue(failed.wait(2))
+        self.assertTrue(completed.wait(2))
+        self.listener.extract_failed.assert_called_once_with("aaa", False, None)
+        self.listener.extract_completed.assert_called_once_with("bbb", False, None)
+
+    @timeout_decorator.timeout(5)
     def test_extract_calls_listeners_in_correct_sequence(self):
         self.mock_is_archive.return_value = True
         self.count = 0
