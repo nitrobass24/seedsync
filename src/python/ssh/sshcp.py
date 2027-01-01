@@ -17,9 +17,9 @@ from common import AppError
 # contains a NUL, which ends each name in a find -print0 listing: never match across it.
 _PASSWORD_PROMPT_RE = r"[\r\n](?:(?:Enter )?[^\s/]+@\S+'s (?:old )?|\([^\s/]+@\S+\) [^\0]*)(?i:password): "
 
-# The prompt to answer with the password. Same forms, but the user name may contain a slash:
+# The prompt to answer with the password. Same forms, but names may contain slashes and spaces:
 # missing a real prompt here would make login impossible.
-_FIRST_PASSWORD_PROMPT_RE = r"[\r\n](?:\S+@\S+'s |\(\S+@\S+\) [^\0]*)(?i:password): "
+_FIRST_PASSWORD_PROMPT_RE = r"[\r\n](?:[^\r\n]+@[^\r\n]+'s |\([^\r\n]+@[^\r\n]+\) [^\0]*)(?i:password): "
 
 # How much of the latest output to search for a prompt. Without a limit pexpect searches all
 # output so far on every read, which takes minutes for a large scan.

@@ -233,6 +233,8 @@ class TestSshcpOutputMatching(unittest.TestCase):
             self.PROMPT_KBD_LINES,
             "\rDOMAIN/user@host's password: ",
             "Some banner\r\n\r(DOMAIN/user@::1) Password: ",
+            "\rtwo words@host's password: ",
+            "\r(user@my alias) Password: ",
         ):
             with self.subTest(prompt=prompt):
                 self.assertEqual(b"out", self._sshcp("S3CRET", (prompt,), "out").shell("scan"))
