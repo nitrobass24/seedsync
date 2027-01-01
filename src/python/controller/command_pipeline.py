@@ -699,7 +699,7 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the DELETE_REMOTE action. Returns True on success, False on failure/deferred."""
-        if command.auto and _is_repeat(command, deferred):
+        if command.auto and _is_repeat(command, [c for c in deferred if c.auto]):
             return False  # AutoQueue sends one for each finished state; one delete covers them all
         if command.auto and (
             # The file may be downloading again; the model can't show it until lftp answers

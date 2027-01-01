@@ -1052,6 +1052,22 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.assertEqual(2, start.call_count)  # the refused one, and one more
         self.assertTrue(self.pipeline.command_queue.empty())
 
+    def test_auto_delete_outlives_a_manual_one_that_cannot_be_started(self):
+        """Both wait at the process cap. The manual one isn't retried, so it can't stand in for the other"""
+        self._build_for_start_failure()
+        self._fill_command_processes()
+        callback = self._command(Action.DELETE_REMOTE, "Show")
+        self.pipeline.queue(self.queue_command.call_args[0][0])
+        self.pipeline.step()
+        self.pipeline.active_command_processes = []
+        with patch("time.monotonic", lambda: self.now):
+            with patch("multiprocessing.process.BaseProcess.start", side_effect=OSError(errno.EAGAIN, "try again")):
+                self.pipeline.step()
+            callback.on_failure.assert_called_once()
+            self.now += 60
+            self._cycle()
+            self.assertTrue(self._run_auto_commands())
+
     def test_waiting_auto_delete_is_dropped_when_no_longer_ready(self):
         self._build_for_start_failure()
         self.pipeline.queue(self.queue_command.call_args[0][0])
