@@ -257,12 +257,16 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         """#934"""
         # As of the last scans. In an incomplete folder, the files in it already refused it
         for name, local in (("Show", _folder(ep1=10, ep2=20)), ("Show/ep2", _folder(ep1=10))):
-            for state in LftpJobStatus.State:
-                with self.subTest(name=name, state=state):
+            # After a failed status call only the row still shows the job
+            for state, status_failed in itertools.product(LftpJobStatus.State, (False, True)):
+                with self.subTest(name=name, state=state, status_failed=status_failed):
                     self._build(auto_validate=False)
                     self._cycle(remote=[_folder(ep1=10, ep2=20)], local=[local])
                     self._command(Action.QUEUE, name).on_success.assert_called_once_with()
                     self._job_cycle(name, state=state)
+                    if status_failed:
+                        self.pipeline.step()
+                        self._status_fails()
                     self._command(Action.QUEUE, name).on_failure.assert_called_once_with(
                         f"'{name}' is already queued/downloading"
                     )
