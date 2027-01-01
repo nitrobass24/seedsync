@@ -415,6 +415,7 @@
     "restrict": "Pour limiter les fichiers mis en file, activez les motifs dans les réglages.",
     "disabled": "AutoQueue est désactivé.",
     "enableHint": "Activez AutoQueue dans les réglages pour mettre les fichiers en file automatiquement.",
+    "enablePairHint": "La file automatique est désactivée pour toutes les paires de dossiers activées. Activez « File automatique » pour une paire dans Réglages → Paires de dossiers.",
     "removePattern": "Supprimer le motif {{pattern}}",
     "addPattern": "Ajouter un motif",
     "patternExists": "Le motif « {{pattern}} » existe déjà.",
