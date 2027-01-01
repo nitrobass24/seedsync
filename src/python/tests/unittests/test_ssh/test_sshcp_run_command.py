@@ -311,6 +311,22 @@ class TestSshcpOutputMatching(unittest.TestCase):
                 self.assertEqual((expected, output), (type(ctx.exception), str(ctx.exception)))
 
     @timeout_decorator.timeout(20)
+    def test_shell_path_inside_a_file_name_is_not_a_missing_login_shell(self):
+        """#979. sshd reports a missing login shell with status 1 too, but at the start of a line"""
+        output = "sha256sum: /remote/Show/bin/shared.dat: No such file or directory"
+        with self.assertRaises(RemoteCommandError) as ctx:
+            self._sshcp(None, (), output, status=1).shell("sha256sum x")
+        self.assertEqual(output, str(ctx.exception))
+
+        for output in ("/bin/sh: No such file or directory", "Welcome\r\n/bin/sh: No such file or directory"):
+            with (
+                self.subTest(output=output),
+                self.assertRaisesRegex(SshcpError, "login shell not found: /bin/sh") as ctx,
+            ):
+                self._sshcp(None, (), output, status=1).shell("sha256sum x")
+            self.assertNotIsInstance(ctx.exception, RemoteCommandError)
+
+    @timeout_decorator.timeout(20)
     def test_missing_login_shell_error_lists_the_shells_found_over_sftp(self):
         for password, prompts in ((None, ()), ("S3CRET", (self.PROMPT,)), ("S3CRET", (self.PROMPT_PAM,))):
             with self.subTest(prompts=prompts):

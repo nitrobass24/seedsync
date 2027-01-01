@@ -333,10 +333,9 @@ class Sshcp:
 
     def _check_shell_not_found(self, output: str) -> None:
         """Check if a command failure is due to a missing login shell."""
-        if "No such file or directory" not in output:
-            return
         for shell in self.SHELL_CANDIDATES:
-            if shell in output:
+            # As sshd prints it. In a command's own error the path is that of a file
+            if f"\n{shell}: No such file or directory" in f"\n{output}":
                 raise SshcpError(
                     f"Remote user's login shell not found: {shell}. "
                     "Run detect_shell() or fix by running on the remote server: "
