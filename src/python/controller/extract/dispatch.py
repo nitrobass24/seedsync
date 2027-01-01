@@ -12,7 +12,7 @@ from enum import Enum
 
 from common import AppError
 
-from .extract import Extract, ExtractError
+from .extract import Extract
 from .extract_request import ExtractRequest
 
 
@@ -190,7 +190,7 @@ class ExtractDispatch:
                         self.logger.debug(f"Extracting {archive_path}")
                         Extract.extract_archive(archive_path=archive_path, out_dir_path=out_dir_path)
 
-                except ExtractError:
+                except Exception:  # any, or this thread ends and no extraction gets a result again
                     self.logger.exception("Caught an extraction error")
                     completed = False
                 finally:

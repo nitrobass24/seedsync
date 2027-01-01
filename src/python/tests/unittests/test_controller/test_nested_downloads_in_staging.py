@@ -836,7 +836,7 @@ class TestRootMovesWithItsNestedDownload(_StagingHarness):
             self.assertEqual(set(), self.pc.held_moves)
 
     def test_validation_wins_over_extraction(self):
-        """With both on, the check's result moves the root whatever the extraction does."""
+        """With both on, the check's result moves the root if no extraction was requested."""
         self.remote = [self.F, self.G, "Top/a.rar"]
         self.context.config.autoqueue.auto_extract = True
         self.auto_validate()

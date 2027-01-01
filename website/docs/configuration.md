@@ -173,6 +173,8 @@ When enabled, the download flow becomes:
 3. Completed files are moved to `/downloads` (final location)
 4. Staging copy is deleted after size verification
 
+A download is never moved and extracted at the same time. The move waits for an extraction to end, also when validation passes first, and **Extract** is refused while the move is running.
+
 A finished download is **not** moved when the move would replace a file in the final folder with a smaller or unfinished one, such as a partial copy left in staging over a complete copy that is already there. The log then has a warning, `Not moving '<name>' out of staging: '<file>' is not known to be complete there`, and the download stays in staging until it is queued again or deleted. A smaller new version of a file does move once a scan of the staging folder, taken after its download ended, has seen it at the size the seedbox lists.
 
 :::tip
