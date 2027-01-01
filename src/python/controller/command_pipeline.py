@@ -649,10 +649,11 @@ class CommandPipeline:
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
-        if file.state == ModelFile.State.MOVE_FAILED:
-            delete_path, second_path = self._failed_move_dirs(command.filename, file, pc)
-        else:
-            delete_path, second_path = self._local_copy_dirs(command.filename, pc)
+        delete_path, second_path = self._dirs_to_delete(command.filename, file, pc)
+        blocked = self._delete_both_blocked_reason(file, second_path, pc)
+        if blocked is not None:
+            _notify_failure(command, f"Cannot delete '{command.filename}': {blocked}")
+            return False
         touched_staging = delete_path != pc.local_path or second_path is not None
         checked_pairs = self._pairs_with_checked_copy(command.filename, delete_path, pc)
 
@@ -695,23 +696,28 @@ class CommandPipeline:
             self._persist.validated_until_restart.add(root_key)
         return True
 
-    def _failed_move_dirs(self, name: str, file: ModelFile, pc: PairContext) -> tuple[str, str | None]:
-        """Where a Delete Local of `name`, whose move failed, deletes: staging while it is
-        there, and local_path too, as what the move copied there can read Downloaded and
-        AutoQueue would delete the remote copy. Not the copy in local_path when it may be
-        the last one, or another pair's: that takes a second Delete Local."""
+    def _dirs_to_delete(self, name: str, file: ModelFile, pc: PairContext) -> tuple[str, str | None]:
+        """Where a Delete Local of `name` deletes. If its move failed, that is both local_path
+        and staging when both have it: what the move copied to local_path can read Downloaded,
+        and AutoQueue would delete the remote copy."""
         staged, second_path = self._local_copy_dirs(name, pc)
+        if file.state != ModelFile.State.MOVE_FAILED:
+            return staged, second_path
         if staged == pc.local_path:
-            # dir_to_validate: staging was turned off, and the row shows that copy until a restart
-            staged = second_path or dir_to_validate(name, pc)
-        if (
-            staged != pc.local_path
-            and os.path.exists(os.path.join(pc.local_path, name))
-            and file.remote_size is not None
-            and self._shared_folder_reason(name, pc) is None
-        ):
+            # Staging was turned off: the row shows the copy there until a restart
+            staged = dir_to_validate(name, pc)
+        if staged != pc.local_path and os.path.exists(os.path.join(pc.local_path, name)):
             return pc.local_path, staged
         return staged, None
+
+    def _delete_both_blocked_reason(self, file: ModelFile, second_path: str | None, pc: PairContext) -> str | None:
+        """Why `file`, whose move failed, can't be deleted while both folders have it, or None.
+        The copy in staging may be the only complete one, the other one another pair's."""
+        if file.state != ModelFile.State.MOVE_FAILED or second_path is None:
+            return None
+        if file.remote_size is None:
+            return "its remote copy is gone"
+        return self._shared_folder_reason(file.full_path, pc)
 
     def _forget_failed_moves(self, name: str, pc: PairContext) -> None:
         """Clear the failed moves of `name` and what was in it, if nothing of it is left.

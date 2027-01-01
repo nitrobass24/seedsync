@@ -2606,28 +2606,67 @@ class TestAutoDeleteWaitsForStaging(_StagingHarness):
         self.write_all(SIZE // 2, self.local)
         self.fail_to_move()
 
-    def assert_older_copy_outlives_one_delete(self):
-        self.command(Action.DELETE_LOCAL, "Top")
-        self.cycle(3)
+    def assert_delete_local_is_refused(self, error):
+        """Nothing is deleted, and a restart lets the move finish"""
+        before = self.sizes(self.staging), self.sizes(self.local)
+        command = Command(Action.DELETE_LOCAL, "Top", PAIR)
+        callback = MagicMock()
+        command.add_callback(callback)
+        self.pipeline.queue(command)
+        with self.failing_moves():
+            self.cycle(3)
+        callback.on_failure.assert_called_once_with(error)
+        self.assertEqual(before, (self.sizes(self.staging), self.sizes(self.local)))
+        self.assertEqual(S.MOVE_FAILED, self.state())
+        self.start()
+        self.cycle(4)
+        self.assertEqual({self.F: SIZE, self.G: SIZE}, self.sizes(self.local))
         self.assertEqual(set(), self.files(self.staging))
-        self.assertEqual({self.F: SIZE // 2, self.G: SIZE // 2}, self.sizes(self.local))
-        self.command(Action.DELETE_LOCAL, "Top")
-        self.cycle(3)
-        self.assertEqual(set(), self.files(self.local))
-        self.assertEqual(set(), self.persist.move_failed_file_names)
+        self.assertEqual(S.DOWNLOADED, self.state())
 
-    def test_delete_local_of_a_failed_move_keeps_an_older_copy_once_the_remote_is_gone(self):
-        """Nothing is left to download again, so each copy takes a delete of its own"""
-        self.fail_over_an_older_copy()
-        self.remote.clear()
-        self.cycle(2)
-        self.assert_older_copy_outlives_one_delete()
+    def test_delete_local_of_a_failed_move_is_refused_once_the_remote_is_gone(self):
+        """local_path has half of what the move copied, or an older version: staging has the
+        only complete copy"""
+        for copied in ({self.F: SIZE, self.G: SIZE // 2}, {self.F: SIZE // 2, self.G: SIZE // 2}):
+            with self.subTest(copied=copied):
+                self.setUp()
+                self.fail_to_move()
+                for name, size in copied.items():
+                    self.write(name, size, self.local)
+                self.remote.clear()
+                self.cycle(2)
+                self.assert_delete_local_is_refused("Cannot delete 'Top': its remote copy is gone")
 
-    def test_delete_local_of_a_failed_move_keeps_a_copy_another_pair_may_own(self):
+    def test_delete_local_of_a_failed_move_is_refused_when_another_pair_may_own_a_copy(self):
         self.fail_over_an_older_copy()
-        self.context.path_pairs_config.add_pair(PathPair(name="Other", remote_path="/other", local_path=self.local))
-        self.assert_older_copy_outlives_one_delete()
-        self.assert_remote_kept()
+        other = MagicMock(pair_id="p2", local_path=self.local, remote_scan_in_model=True)
+        other.name = "Other"
+        self.persist.downloaded_file_names.add(persist_key("p2", "Top"))
+        self.pipeline._pair_contexts = [self.pc, other]
+        self.assert_delete_local_is_refused(
+            "Cannot delete 'Top': 'Other' uses the same local folder and has, or had, 'Top'"
+        )
+
+    def test_delete_local_of_a_failed_move_with_the_only_copy_in_staging(self):
+        """Nothing is left behind that could be taken for the download, so it is a way out
+        with the remote copy gone or a shared folder too"""
+        for remote_gone in (True, False):
+            with self.subTest(remote_gone=remote_gone):
+                self.setUp()
+                self.fail_to_move()
+                self.context.path_pairs_config.add_pair(PathPair(name="Other", remote_path="/o", local_path=self.local))
+                if remote_gone:
+                    self.remote.clear()
+                    self.cycle(2)
+                self.command(Action.DELETE_LOCAL, "Top")
+                self.cycle(3)
+                self.assertEqual(set(), self.files(self.staging) | self.files(self.local))
+                self.assertEqual(set(), self.persist.move_failed_file_names)
+                if remote_gone:
+                    self.assertRaises(ModelError, self.state)
+                else:
+                    self.assertIn(self.state(), (S.DEFAULT, S.DELETED))
+                    self.assert_remote_kept()
 
     def test_delete_local_of_a_failed_move_after_staging_is_turned_off(self):
         """Without a restart the row still shows the copy in staging"""
