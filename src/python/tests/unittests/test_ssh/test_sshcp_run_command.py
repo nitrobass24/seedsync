@@ -235,9 +235,22 @@ class TestSshcpOutputMatching(unittest.TestCase):
             "Some banner\r\n\r(DOMAIN/user@::1) Password: ",
             "\rtwo words@host's password: ",
             "\r(user@my alias) Password: ",
+            "\r(user@domain@host) Password: ",
+            "\r(user@host) " + "Your account expires soon\r\n" * 100 + "Password: ",
+            "Some long banner\r\n" * 2000 + self.PROMPT_PAM,
         ):
             with self.subTest(prompt=prompt):
                 self.assertEqual(b"out", self._sshcp("S3CRET", (prompt,), "out").shell("scan"))
+
+    @timeout_decorator.timeout(60)
+    def test_waiting_for_the_prompt_is_fast_for_any_output(self):
+        # Output that almost looks like a prompt, over and over: a slow search runs into the 3 s limit
+        size = 32768
+        for text in ("a@", "@", "(a@b)", "(a@b) ", "\n(a@b) ", "a@b's "):
+            for start in ("\n", "\n("):
+                sshcp = self._sshcp("S3CRET", (), start + text * (size // len(text)))
+                with self.subTest(start=start, text=text), self.assertRaisesRegex(SshcpError, "^Unknown error"):
+                    sshcp.shell("scan")
 
     @timeout_decorator.timeout(10)
     def test_repeated_password_prompt_is_incorrect_password(self):

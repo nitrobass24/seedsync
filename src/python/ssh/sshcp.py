@@ -18,8 +18,11 @@ from common import AppError
 _PASSWORD_PROMPT_RE = r"[\r\n](?:(?:Enter )?[^\s/]+@\S+'s (?:old )?|\([^\s/]+@\S+\) [^\0]*)(?i:password): "
 
 # The prompt to answer with the password. Same forms, but names may contain slashes and spaces:
-# missing a real prompt here would make login impossible.
-_FIRST_PASSWORD_PROMPT_RE = r"[\r\n](?:[^\r\n]+@[^\r\n]+'s |\([^\r\n]+@[^\r\n]+\) [^\0]*)(?i:password): "
+# missing a real prompt here would make login impossible. The server controls this text, so the
+# lengths are limited and only the user name may contain "@": otherwise a search can take minutes.
+_FIRST_PASSWORD_PROMPT_RE = (
+    r"[\r\n](?:[^\r\n]{1,255}@[^\r\n@]{1,255}'s |\([^\r\n]{1,255}@[^\r\n@]{1,255}\) [^\0]{0,4096})(?i:password): "
+)
 
 # How much of the latest output to search for a prompt. Without a limit pexpect searches all
 # output so far on every read, which takes minutes for a large scan.
@@ -232,6 +235,7 @@ class Sshcp:
                         "Connection refused",
                     ],
                     timeout=timeout,
+                    searchwindowsize=_PROMPT_SEARCH_BYTES,
                 )
                 self._classify_expect_result(sp, i, eof_error="Unknown error", password_error=None)
                 sp.sendline(self.__password)
