@@ -40,6 +40,14 @@ class LftpError(AppError):
     pass
 
 
+class LftpNotSentError(LftpError):
+    """
+    The command was not sent: lftp still owes the reply of an earlier one
+    """
+
+    pass
+
+
 class Lftp:
     """
     Lftp command utility
@@ -306,20 +314,20 @@ class Lftp:
             self.__pending_error = None
             raise LftpError(error)
 
-    def __handle_timeout(self):
+    def __handle_timeout(self, error: type[LftpError] = LftpError):
         self.__reply_owed = True
         self.__consecutive_timeouts += 1
         self.logger.warning(f"Lftp timeout on command (consecutive timeouts: {self.__consecutive_timeouts})")
         if self.__consecutive_timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
             self.__restart_process()
-            raise LftpError(f"lftp process restarted after {MAX_CONSECUTIVE_TIMEOUTS} consecutive timeouts")
+            raise error(f"lftp process restarted after {MAX_CONSECUTIVE_TIMEOUTS} consecutive timeouts")
 
     def __skip_late_reply(self):
         """
         Read past everything a timed-out command still had to print, or every later
         command would get the reply of the one before it. How many prompts are owed
         isn't known, so wait for the output of an echo instead of counting them.
-        :raises LftpError: if lftp still doesn't answer
+        :raises LftpNotSentError: if lftp still doesn't answer
         """
         assert self.__process is not None
         self.__sync_count += 1
@@ -336,8 +344,8 @@ class Lftp:
                 self.__pending_error = redact_credentials(out)
             self.__process.expect(self.__expect_pattern, timeout=self.__timeout)
         except pexpect.exceptions.TIMEOUT:
-            self.__handle_timeout()
-            raise LftpError("lftp has not answered an earlier command yet") from None
+            self.__handle_timeout(LftpNotSentError)
+            raise LftpNotSentError("lftp has not answered an earlier command yet") from None
         self.__reply_owed = False
         self.__consecutive_timeouts = 0
 

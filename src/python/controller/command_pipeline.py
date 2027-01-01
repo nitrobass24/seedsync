@@ -18,7 +18,7 @@ from datetime import datetime
 from queue import Queue
 
 from common import Constants, Context, MultiprocessingLogger, UnrecoverableError
-from lftp import LftpError
+from lftp import LftpError, LftpNotSentError
 from model import ModelError, ModelFile, is_nested_name
 
 from .commands import MAX_CONCURRENT_COMMAND_PROCESSES, Command, CommandProcessWrapper
@@ -237,6 +237,14 @@ class CommandPipeline:
         for wrapper in self.active_command_processes:
             if wrapper.deletes_local_of is not None and wrapper.deletes_all:
                 drop[(wrapper.deletes_local_of.pair_id, wrapper.filename)] = "a local delete of it is running"
+        for cmd in deferred:
+            pc = self._get_pair_context_for_command(cmd)
+            if (
+                pc is not None
+                and not cmd.auto
+                and cmd.action in (Command.Action.DELETE_LOCAL, Command.Action.DELETE_REMOTE)
+            ):
+                drop[(pc.pair_id, cmd.filename)] = "a delete of it is waiting"
         self._deferred = []
         for cmd in deferred:
             reason = drop.get((cmd.pair_id, cmd.filename))
@@ -307,12 +315,15 @@ class CommandPipeline:
             exclude = parse_exclude_patterns(self._context.config.general.exclude_patterns)
             pc.lftp.queue(command.filename, file.is_dir, exclude_patterns=exclude)
         except LftpError as e:
-            command.lftp_errors += 1
-            # AutoQueue sends it once (#937). Not forever: the send may be what kills lftp
-            if command.auto and command.lftp_errors < MAX_AUTO_QUEUE_TRIES:
-                self._defer_queue(command, f"Lftp error: {e!s}", deferred)
-                return False
-            _notify_failure(command, f"Lftp error: {e!s}")
+            if not isinstance(e, LftpNotSentError):
+                command.lftp_errors += 1
+            error = f"Lftp error: {e!s}"
+            if command.auto:  # AutoQueue sends it once (#937)
+                if command.lftp_errors < MAX_AUTO_QUEUE_TRIES:  # the send may be what kills lftp
+                    self._defer_queue(command, error, deferred)
+                    return False
+                error = f"Automatic queue of '{command.filename}' given up: {error}"
+            _notify_failure(command, error)
             return False
         if is_nested_name(command.filename):
             if pc.effective_local_path != pc.local_path:
