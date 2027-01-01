@@ -2,7 +2,7 @@
 
 import json
 import re
-from typing import override
+from typing import Any, cast, override
 
 from common import Constants, Persist, PersistError
 
@@ -68,11 +68,16 @@ class ControllerPersist(Persist):
     def from_str(cls: type["ControllerPersist"], content: str) -> "ControllerPersist":
         persist = cls()
         try:
-            dct = json.loads(content)
+            dct: Any = json.loads(content)
+            if not isinstance(dct, dict):
+                raise PersistError("Expected JSON object in ControllerPersist")
+            dct = cast(dict[str, Any], dct)
             for key, required in cls._KEYS:
                 values = dct[key] if required else dct.get(key, [])
+                if not isinstance(values, list) or not all(isinstance(v, str) for v in cast(list[Any], values)):
+                    raise PersistError(f"Expected '{key}' to be a list of strings")
                 # Migrate any legacy colon-separated keys to unit-separator keys
-                setattr(persist, f"{key}_file_names", cls._migrate_legacy_keys(set(values)))
+                setattr(persist, f"{key}_file_names", cls._migrate_legacy_keys(set(cast(list[str], values))))
             return persist
         except (json.decoder.JSONDecodeError, KeyError) as e:
             raise PersistError(f"Error parsing ControllerPersist - {type(e).__name__}: {e!s}") from e

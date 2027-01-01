@@ -445,6 +445,7 @@
     "remoteScanWaiting": "Waiting for remote server to respond...",
     "remoteServerError": "Lost connection to remote server. Retrying automatically.",
     "remoteServerErrorDetails": "Lost connection to remote server. Retrying automatically. <br />{{error}}",
+    "damagedFiles": "Syncing is stopped because saved files are damaged or can't be read. No file was changed, and nothing can be saved until this is fixed. Fix each file below in the config folder, then restart SeedSync. <br />{{files}}",
     "noEnabledPairs": "All path pairs are disabled. Enable a pair in Settings to start syncing."
   },
   "format": {

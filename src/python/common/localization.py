@@ -8,3 +8,5 @@ class Localization:
         REMOTE_SERVER_INSTALL = "An error occurred while installing scanner script to remote server: '{}'."
         LOCAL_SERVER_SCAN = "An error occurred while scanning the local system."
         SETTINGS_INCOMPLETE = "The settings are not fully configured."
+        DAMAGED_FILES = "Not syncing: a saved file is damaged or can't be read. Fix it, then restart. {}"
+        NOT_SAVED_DAMAGED_FILES = "Not saved: a saved file is damaged or can't be read. Fix it and restart first. {}"
