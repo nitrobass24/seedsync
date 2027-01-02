@@ -303,6 +303,8 @@ class CommandPipeline:
     ) -> bool:
         """Handle the QUEUE action. Returns True on success, False on failure."""
         conflict = self._job_conflict(file, pc)
+        if conflict is None and not command.auto:  # AutoQueue doesn't send it again
+            conflict = self._listed_job_reason(file, pc)
         if conflict is not None:
             _notify_failure(command, conflict)
             return False
@@ -381,12 +383,20 @@ class CommandPipeline:
         if deleting is not None:
             return f"A local delete or cleanup is in progress for '{deleting}'"
         # The result would be recorded for the root, new files included (#881)
+        validating = self._validation_reason(name, pc)
+        if validating is not None:
+            return validating
         root = name.split("/", 1)[0]
-        if persist_key(pc.pair_id, root) in self.pending_validation_keys:
-            return f"A validation is in progress for '{root}'"
         # Its end starts the root's move, which would take along what lftp is writing
         if persist_key(pc.pair_id, root) in self.pending_extraction_keys:
             return f"An extraction is in progress for '{root}'"
+        return None
+
+    def _validation_reason(self, name: str, pc: PairContext) -> str | None:
+        """Why what a check reads can't be changed: one of `name`'s root is requested or running."""
+        root = name.split("/", 1)[0]
+        if persist_key(pc.pair_id, root) in self.pending_validation_keys:
+            return f"A validation is in progress for '{root}'"
         return None
 
     def _hold_queue(self, command: Command, pc: PairContext, deferred: list[Command]) -> bool:
@@ -438,6 +448,24 @@ class CommandPipeline:
         return None
 
     @staticmethod
+    def _listed_job_reason(file: ModelFile, pc: PairContext) -> str | None:
+        """For a job lftp lists, whatever the rows show: a nested folder reads Downloaded
+        once all of its files are at full size."""
+        for job in pc.lftp_job_names or ():
+            if _overlaps(file.full_path, job):
+                return f"'{job}' is already queued/downloading"
+        return None
+
+    def _files_changing_reason(self, command: Command, file: ModelFile, pc: PairContext) -> str | None:
+        """Why no command may read, move or delete `file`'s local copy right now: a job or
+        a staging move is working on it, or on something in or above it. Else None."""
+        conflict = self._job_conflict(file, pc)
+        if conflict is not None:
+            return conflict
+        moving = self.find_overlapping_move(command.filename, pc)
+        return None if moving is None else f"A staging move is in progress for '{moving}'"
+
+    @staticmethod
     def _iter_active_descendants(file: ModelFile) -> Iterator[ModelFile]:
         """BFS over `file`'s descendants, yielding each independently active
         (Queued/Downloading) node.
@@ -459,8 +487,8 @@ class CommandPipeline:
 
     @staticmethod
     def _find_active_job_conflict(file: ModelFile) -> str | None:
-        """Check for ancestor/descendant job conflicts before queuing or
-        deleting `file`.
+        """Check for jobs on `file`, its ancestors or its descendants before
+        queuing or deleting it.
 
         If any ancestor is already queued/downloading, its mirror job owns
         `file`: a new nested job would race it, and a delete would pull files
@@ -479,6 +507,8 @@ class CommandPipeline:
             descendant = next(CommandPipeline._iter_active_descendants(file), None)
             if descendant is not None:
                 return f"'{descendant.full_path}' inside this folder is already queued/downloading"
+        if file.state in active_states:
+            return f"'{file.full_path}' is already queued/downloading"
         return None
 
     @staticmethod
@@ -586,10 +616,7 @@ class CommandPipeline:
             return False
         # Extraction overwrites files in the folder a nested job is writing to, and a move
         # would take the archives away and delete what is extracted to staging (#950)
-        conflict = self._job_conflict(file, pc)
-        moving = self.find_overlapping_move(command.filename, pc)
-        if conflict is None and moving is not None:
-            conflict = f"A staging move is in progress for '{moving}'"
+        conflict = self._files_changing_reason(command, file, pc)
         if conflict is not None:
             if command.auto:  # AutoQueue sends it once, when the row turns Downloaded
                 deferred.append(command)
@@ -637,13 +664,9 @@ class CommandPipeline:
                 f"Local file '{command.filename}' cannot be deleted in state {file.state!s}",
             )
             return False
-        conflict = self._job_conflict(file, pc)
+        conflict = self._files_changing_reason(command, file, pc)
         if conflict is not None:
             _notify_failure(command, conflict)
-            return False
-        moving = self.find_overlapping_move(command.filename, pc)
-        if moving is not None:
-            _notify_failure(command, f"A staging move is in progress for '{moving}'")
             return False
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
@@ -719,8 +742,12 @@ class CommandPipeline:
         _notify_failure: Callable[[Command, str], None],
     ) -> bool:
         """Handle the DELETE_REMOTE action. Returns True on success, False on failure/deferred."""
-        if command.auto and _is_repeat(command, [c for c in deferred if c.auto]):
-            return False  # AutoQueue sends one for each finished state; one delete covers them all
+        # A check would pass without having compared what is deleted (#979)
+        validating = self._validation_reason(command.filename, pc)
+        # AutoQueue sends one for each finished state; one delete covers them all. Also one
+        # that waited until this step, and may have started in it
+        if command.auto and _is_repeat(command, [c for c in deferred + self._deferred if c.auto and c is not command]):
+            return False
         if command.auto and (
             # The file may be downloading again; the model can't show it until lftp answers
             pc.lftp_job_names is None
@@ -729,6 +756,9 @@ class CommandPipeline:
             or is_local_copy_deleted(command.filename, pc)
             # Its move is due but waits, so the copy in staging may be the only one
             or command.filename in pc.held_moves
+            or validating is not None
+            # A nested folder's job can still be listed after the row turned Downloaded
+            or self._listed_job_reason(file, pc) is not None
         ):
             deferred.append(command)
             return False
@@ -755,7 +785,7 @@ class CommandPipeline:
                 f"Remote file '{command.filename}' cannot be deleted in state {file.state!s}",
             )
             return False
-        conflict = self._job_conflict(file, pc)
+        conflict = self._job_conflict(file, pc) or validating
         if conflict is not None:
             _notify_failure(command, conflict)
             return False
@@ -932,12 +962,9 @@ class CommandPipeline:
         move overlaps it (both would change the same tree), while the remote
         listing can't be trusted, and when another pair may own files in it.
         """
-        conflict = self._job_conflict(file, pc)
+        conflict = self._files_changing_reason(command, file, pc)
         if conflict is not None:
             return conflict
-        moving = self.find_overlapping_move(command.filename, pc)
-        if moving is not None:
-            return f"A staging move is in progress for '{moving}'"
         remote_failure_reason = _remote_listing_failure_reason(pc, file)
         if remote_failure_reason is not None:
             return f"Cannot clean up '{command.filename}': {remote_failure_reason}"
@@ -998,6 +1025,10 @@ class CommandPipeline:
             ModelFile.State.CORRUPT,
         ):
             _notify_failure(command, f"File '{command.filename}' in state {file.state!s} cannot be validated")
+            return False
+        conflict = self._files_changing_reason(command, file, pc) or self._listed_job_reason(file, pc)
+        if conflict is not None:
+            _notify_failure(command, conflict)
             return False
         if file.local_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")

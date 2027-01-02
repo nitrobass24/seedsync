@@ -16,7 +16,7 @@ from controller.persist_keys import persist_key
 from controller.validate import ValidateProcess
 from controller.worker_supervisor import WorkerSupervisor
 from model import ModelFile
-from ssh import SshcpError
+from ssh import RemoteCommandError, SshcpError
 from tests.unittests.test_controller import test_nested_downloads_in_staging as staging
 
 S = ModelFile.State
@@ -54,7 +54,7 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
             return "".join(f"./{name.removeprefix('Show/')}\0" for name in files).encode()
         name = shlex.split(cmd)[1].removeprefix("/remote/")
         if name not in self.remote:
-            raise SshcpError(f"sha256sum: /remote/{name}: No such file or directory")
+            raise RemoteCommandError(f"sha256sum: /remote/{name}: No such file or directory")
         self.on_hash(name)
         return hashlib.sha256(b"x" * SIZE).hexdigest().encode()
 
@@ -204,10 +204,7 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
                     self.remote[:] = ["Show/ep1"]
                     self.request_check(auto)
                     self.persist.corrupt_file_names.update(corrupt)
-                    with patch("controller.command_pipeline.DeleteRemoteProcess") as delete:
-                        delete.return_value.is_alive.return_value = False
-                        self.send(Action.DELETE_REMOTE, "Show/ep1").on_success.assert_called_once_with()
-                    self.remote[:] = ["Show/"]  # the folder stays
+                    self.remote[:] = ["Show/"]  # on the server itself; the folder stays
                     self.finish_check()
                     self.assertEqual(corrupt, self.persist.corrupt_file_names)
                     self.assertEqual(set(), self.persist.validated_file_names)
@@ -224,6 +221,21 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
                     self.finish_check()
                     self.assertEqual({KEY}, self.persist.corrupt_file_names)
 
+    def test_remote_delete_is_refused_until_the_check_has_ended(self):
+        """#979: the check would pass without having compared the deleted file"""
+        for auto in (False, True):
+            for name in ("Show/ep1", "Show/Sub", "Show"):
+                with self.subTest(auto=auto, name=name):
+                    self.setUp()
+                    self.request_check(auto)
+                    with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
+                        refused = self.send(Action.DELETE_REMOTE, name)
+                        refused.on_failure.assert_called_once_with("A validation is in progress for 'Show'")
+                        delete_process.assert_not_called()
+                        self.finish_check()
+                        self.assertEqual(S.VALIDATED, self.state("Show"))
+                        self.send(Action.DELETE_REMOTE, name).on_success.assert_called_once_with()
+
     def test_wrong_checksum_counts_when_a_remote_file_vanishes_during_the_check(self):
         for auto in (False, True):
             with self.subTest(auto=auto):
@@ -231,6 +243,17 @@ class TestDeleteLocalDuringValidation(staging.TestEmptyStagingDirs.__base__):
                 self.request_check(auto)
                 self.write_bad("Show/ep1")
                 self.on_hash = lambda name: self.remote.remove("Show/ep2") if name == "Show/ep1" else None
+                self.finish_check()
+                self.assertEqual({KEY}, self.persist.corrupt_file_names)
+
+    def test_remote_file_that_cannot_be_read_does_not_hide_a_later_wrong_checksum(self):
+        """#979: ep1 vanishes after the listing, ep2 is bad"""
+        for auto in (False, True):
+            with self.subTest(auto=auto):
+                self.setUp()
+                self.request_check(auto)
+                self.write_bad("Show/ep2")
+                self.on_hash = lambda name: self.remote.remove("Show/ep1") if name == "Show/Sub/ep3" else None
                 self.finish_check()
                 self.assertEqual({KEY}, self.persist.corrupt_file_names)
 

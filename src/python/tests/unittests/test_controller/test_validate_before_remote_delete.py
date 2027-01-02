@@ -249,6 +249,143 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                     self._command(Action.QUEUE, queued).on_success.assert_called_once_with()
                     self.assertEqual((S.DOWNLOADED, True, False), self._cycle(local=[both]))
 
+    def _job_cycle(self, *names, state=LftpJobStatus.State.RUNNING, **kwargs):
+        """A cycle in which lftp lists jobs for `names`"""
+        jobs = [LftpJobStatus(i, LftpJobStatus.Type.MIRROR, state, name, "") for i, name in enumerate(names)]
+        with patch.object(self.pc.lftp, "status", side_effect=lambda: jobs):
+            return self._cycle(**kwargs)
+
+    def test_queue_is_refused_while_the_item_has_a_job(self):
+        """#934"""
+        # As of the last scans. In an incomplete folder, the files in it already refused it
+        for name, local in (("Show", _folder(ep1=10, ep2=20)), ("Show/ep2", _folder(ep1=10))):
+            # After a failed status call only the row still shows the job
+            for state, status_failed in itertools.product(LftpJobStatus.State, (False, True)):
+                with self.subTest(name=name, state=state, status_failed=status_failed):
+                    self._build(auto_validate=False)
+                    self._cycle(remote=[_folder(ep1=10, ep2=20)], local=[local])
+                    self._command(Action.QUEUE, name).on_success.assert_called_once_with()
+                    self._job_cycle(name, state=state)
+                    if status_failed:
+                        self.pipeline.step()
+                        self._status_fails()
+                    self._command(Action.QUEUE, name).on_failure.assert_called_once_with(
+                        f"'{name}' is already queued/downloading"
+                    )
+                    self.pc.lftp.queue.assert_called_once()
+
+                    self._cycle()
+                    self._command(Action.QUEUE, name).on_success.assert_called_once_with()
+
+    @staticmethod
+    def _show_with_sub(**files):
+        sub = SystemFile("Sub", 10, True)
+        sub.add_child(SystemFile("ep1", 10))
+        show = SystemFile("Show", 10 + sum(files.values()), True)
+        show.add_child(sub)
+        for name, size in files.items():
+            show.add_child(SystemFile(name, size))
+        return show
+
+    def _nested_folder_job_with_all_files_complete(self, auto_queue=False):
+        """lftp still lists Show/Sub, which reads Downloaded by the size of its files"""
+        self._build(auto_validate=False, auto_queue=auto_queue)
+        self._cycle(remote=[self._show_with_sub()])
+        self._command(Action.QUEUE, "Show/Sub").on_success.assert_called_once_with()
+        self._job_cycle("Show/Sub")
+        complete = self._job_cycle("Show/Sub", local=[self._show_with_sub()])
+        self.assertEqual((S.DOWNLOADED, False, True), complete)
+
+    def test_commands_are_refused_until_lftp_has_ended_a_nested_folders_job(self):
+        """#934, #935"""
+        refused = "'Show/Sub' is already queued/downloading"
+        for action, name in ((Action.VALIDATE, "Show"), (Action.QUEUE, "Show"), (Action.QUEUE, "Show/Sub")):
+            with self.subTest(action=action, name=name):
+                self._nested_folder_job_with_all_files_complete()
+                self._command(action, name).on_failure.assert_called_once_with(refused)
+                self._cycle()
+                self._command(action, name).on_success.assert_called_once_with()
+
+    def test_auto_queue_is_accepted_while_lftp_lists_a_complete_nested_folder(self):
+        """AutoQueue sends one when the remote grows, and not again"""
+        self._nested_folder_job_with_all_files_complete(auto_queue=True)
+        self._run_auto_commands()
+        self.pc.lftp.queue.reset_mock()
+        self._job_cycle("Show/Sub", remote=[self._show_with_sub(ep9=90)])
+        self._run_auto_commands()
+        self.pc.lftp.queue.assert_called_once_with("Show", True, exclude_patterns=[])
+
+    def test_other_commands_are_accepted_while_lftp_lists_a_complete_nested_folder(self):
+        for action in (Action.DELETE_LOCAL, Action.DELETE_REMOTE, Action.EXTRACT):
+            with self.subTest(action=action):
+                self._nested_folder_job_with_all_files_complete()
+                with (
+                    patch("controller.command_pipeline.DeleteLocalProcess"),
+                    patch("controller.command_pipeline.DeleteRemoteProcess"),
+                ):
+                    self._command(action, "Show").on_success.assert_called_once_with()
+
+    def test_auto_delete_waits_until_lftp_has_ended_a_nested_folders_job(self):
+        """AutoQueue sends it when the row turns Downloaded, which is before that, and not again"""
+        self._nested_folder_job_with_all_files_complete()
+        self.assertFalse(self._run_auto_commands())
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle())
+        self.assertTrue(self._run_auto_commands())
+
+    def test_auto_queue_during_a_job_starts_no_second_one_after_it(self):
+        """The scan that shows all of it downloaded comes in after the job is gone"""
+        for running in ("Show", "Show/ep1"):
+            with self.subTest(running=running):
+                self._build(auto_validate=False, auto_queue=True)
+                both = [_folder(ep1=10, ep2=20)]
+                self._cycle(remote=[_folder(ep1=10)], local=[_folder(ep1=5)])
+                self._command(Action.QUEUE, running).on_success.assert_called_once_with()
+                # The folder grows before lftp has shown the job, so AutoQueue sends a Queue
+                with patch.object(self.pc.lftp, "status", side_effect=LftpError("timed out")):
+                    self._cycle(remote=both)
+                self.queue_command.assert_called_once()
+                self._run_auto_commands()
+                self._job_cycle(running)
+                self._run_auto_commands()
+                self._cycle()
+                self._run_auto_commands()
+                self._cycle(local=both)
+                self._run_auto_commands()
+                self.pc.lftp.queue.assert_called_once()
+                self.assertTrue(self.pipeline.command_queue.empty())
+
+    def test_auto_queue_during_a_job_does_not_fetch_a_file_deleted_meanwhile(self):
+        self._build(auto_validate=False, auto_queue=True)
+        self._cycle(remote=[_folder(ep1=10, ep2=20)], local=[_folder(ep1=5, ep2=20)])
+        self._command(Action.QUEUE, "Show/ep1").on_success.assert_called_once_with()
+        self._job_cycle("Show/ep1")
+        self._job_cycle("Show/ep1", remote=[_folder(ep1=10, ep2=20, ep3=30)])
+        self._run_auto_commands()
+        process = self._start_local_delete("Show/ep2")
+        self._job_cycle("Show/ep1")
+        process.is_alive.return_value = False
+        self.pipeline.cleanup()
+        for _ in range(3):
+            self._cycle(local=[_folder(ep1=10)])
+            self._run_auto_commands()
+        self.pc.lftp.queue.assert_called_once()
+
+    def test_partly_failed_stop_does_not_restart_what_it_stopped(self):
+        self._build(auto_validate=False, auto_queue=True)
+        self._cycle(remote=[_folder(ep1=10, ep2=20)], local=[_folder(ep1=5)])
+        for name in ("Show/ep1", "Show/ep2"):
+            self._command(Action.QUEUE, name).on_success.assert_called_once_with()
+        self._job_cycle("Show/ep1", "Show/ep2")
+        self._job_cycle("Show/ep1", "Show/ep2", remote=[_folder(ep1=10, ep2=20, ep3=30)])
+        self._run_auto_commands()
+        with patch.object(self.pc.lftp, "kill", side_effect=[True, LftpError("timed out")]):
+            self._command(Action.STOP, "Show").on_failure.assert_called_once()
+        self._job_cycle("Show/ep2")
+        self._run_auto_commands()
+        self._cycle()
+        self._run_auto_commands()
+        self.assertEqual(2, self.pc.lftp.queue.call_count)
+
     def test_only_one_validation_is_requested_at_a_time(self):
         """A second request would still be running once the first result ends the wait"""
         folder = [_folder(ep1=10)]
@@ -335,6 +472,44 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 self.assertEqual((S.VALIDATING, False, False), self._cycle(validating=True))
                 self.assertEqual((S.VALIDATED, False, True), self._cycle(passed=True))
                 self.assertTrue(self._run_auto_commands())
+
+    def _status_fails(self):
+        """A cycle in which lftp doesn't answer"""
+        with patch.object(self.pc.lftp, "status", side_effect=LftpError("timed out")):
+            return self._cycle()
+
+    def test_validate_is_refused_while_a_queued_job_is_not_shown_yet(self):
+        """#935"""
+        folder = [_folder(ep1=10)]
+        for queued in ("Show", "Show/ep1"):
+            for status_failed in (True, False):  # False: in the same step
+                with self.subTest(queued=queued, status_failed=status_failed):
+                    self._build(auto_validate=False)
+                    self._cycle(remote=folder, local=folder)
+                    if status_failed:
+                        self._command(Action.QUEUE, queued).on_success.assert_called_once_with()
+                        self.assertEqual(S.DOWNLOADED, self._status_fails()[0])
+                    else:
+                        self.pipeline.queue(Controller.Command(Action.QUEUE, queued))
+                    self._command(Action.VALIDATE, "Show").on_failure.assert_called_once_with(
+                        f"'{queued}' was just queued, which overlaps 'Show'"
+                    )
+                    self._cycle()
+                    self.validate.validate.assert_not_called()
+                    self._command(Action.VALIDATE, "Show").on_success.assert_called_once_with()
+
+    def test_refused_validate_does_not_drop_a_waiting_auto_extract(self):
+        """#935: as Validated, AutoQueue would not send the Extract again"""
+        self._build(auto_validate=False, auto_extract=True)
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        self._command(Action.QUEUE, "Show").on_success.assert_called_once_with()
+        self._status_fails()
+        self.pipeline.queue(Controller.Command(Action.EXTRACT, "Show", auto=True))
+        self._command(Action.VALIDATE, "Show").on_failure.assert_called_once()
+        self._cycle()
+        self.pipeline.step()
+        self.extract.extract.assert_called_once()
 
     def test_manual_validate_of_a_corrupt_folder_that_errors_keeps_it_corrupt(self):
         self._validated_then_auto_validate_off(failed=self._error(mismatch=True))
@@ -474,7 +649,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.assertEqual((S.DOWNLOADED, False, True), self._cycle(remote=[_folder(ep1=20)], local=local))
         self.assertTrue(self._run_auto_commands())
 
-    def test_deferred_auto_delete_is_dropped_when_a_check_was_requested(self):
+    def test_deferred_auto_delete_waits_when_a_check_was_requested(self):
         self._defer_auto_delete(auto_validate=False)
         with patch("controller.command_pipeline.DeleteRemoteProcess") as delete_process:
             # The deferred delete is still ahead of it in the queue
@@ -483,6 +658,32 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             self.pipeline.active_command_processes.clear()
             self.pipeline.step()
         delete_process.assert_not_called()
+        # Too quick to show as Validating, so no change of state has AutoQueue send another
+        self.assertEqual((S.DOWNLOADED, False, False), self._cycle(failed=self._error()))
+        self.assertTrue(self._run_auto_commands())
+
+    def test_auto_delete_that_waited_for_a_check_runs_once(self):
+        """AutoQueue sends another when the check ends. Run after the first, it would delete
+        what was uploaded again under that name"""
+        for shown in (True, False):  # as Validating
+            for result in ({"passed": True}, {"failed": self._error()}):
+                with self.subTest(shown=shown, result=result):
+                    self._build(auto_validate=False)
+                    folder = [_folder(ep1=10)]
+                    self.assertTrue(self._cycle(remote=folder, local=folder)[2])
+                    self.pipeline.queue(Controller.Command(Action.VALIDATE, "Show"))  # ahead of the delete
+                    self.assertFalse(self._run_auto_commands())
+                    self._cycle(validating=shown)
+                    self._cycle(**result)
+                    started = 0
+                    for _ in range(4):  # the remote scan that shows it deleted isn't back yet
+                        started += self._run_auto_commands()
+                        for wrapper in self.pipeline.active_command_processes:
+                            wrapper.process.is_alive.return_value = False
+                        self.pipeline.cleanup()
+                        self._cycle()
+                    self.assertEqual(1, started)
+                    self.assertTrue(self.pipeline.command_queue.empty())
 
     def test_auto_delete_waits_for_an_lftp_status(self):
         """The model can't show a job that is downloading the folder again until lftp answers"""

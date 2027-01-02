@@ -42,6 +42,15 @@ class SshcpError(AppError):
     pass
 
 
+class RemoteCommandError(SshcpError):
+    """
+    The remote command ran and failed with status 1, such as a checksum of a file that
+    can't be read. Says nothing about the connection: the next command may succeed.
+    """
+
+    pass
+
+
 class Sshcp:
     """
     Scp command utility
@@ -286,7 +295,7 @@ class Sshcp:
             if exit_status == _SSH_ERROR_STATUS:
                 self._check_connection_error(out_before)
             self._check_shell_not_found(out_before)
-            raise SshcpError(out_before)
+            raise RemoteCommandError(out_before) if exit_status == 1 else SshcpError(out_before)
 
         return out_raw
 
@@ -341,10 +350,9 @@ class Sshcp:
 
     def _check_shell_not_found(self, output: str) -> None:
         """Check if a command failure is due to a missing login shell."""
-        if "No such file or directory" not in output:
-            return
         for shell in self.SHELL_CANDIDATES:
-            if shell in output:
+            # As sshd prints it. In a command's own error the path is that of a file
+            if f"\n{shell}: No such file or directory" in f"\n{output}":
                 raise SshcpError(
                     f"Remote user's login shell not found: {shell}. "
                     "Run detect_shell() or fix by running on the remote server: "

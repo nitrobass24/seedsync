@@ -49,7 +49,9 @@ The Dashboard lists files and folders on the remote server and the local machine
 - **Delete Remote** — remove the item from the seedbox.
 - **Multi-select** files using checkboxes, then apply bulk actions (queue, stop, delete).
 
-While an item is queued or downloading, Extract, Delete and Cleanup of it are refused. This already applies in the moment before the Dashboard shows the new transfer (about a second, longer while lftp is not responding): these commands, and another Queue, are then refused with a "was just queued" message, also for anything inside or above the item.
+While an item is queued or downloading, another Queue, Extract, Validate, Delete and Cleanup of it are refused. This already applies in the moment before the Dashboard shows the new transfer (about a second, longer while lftp is not responding): these commands are then refused with a "was just queued" message, also for anything inside or above the item.
+
+Validate is also refused while the item, or something in it, is being moved out of staging. Delete Remote is refused while the item, or the folder it is in, is being validated, or its validation has been requested. With auto-validate, one item at a time is requested: those still waiting their turn can be deleted.
 
 ### Cleanup Local vs Delete Local
 
@@ -83,7 +85,7 @@ With it on:
 - A nested file or folder can be **queued**, **stopped**, and **deleted** (local or remote) by itself, without touching the rest of its parent.
 - Checking a folder checks everything in it; a folder with only some items checked shows a partial checkbox.
 - A folder with a nested download running shows **Nested Files Downloading** and offers **Stop Nested Downloads**, which stops every nested download under it.
-- Queue, delete and cleanup are refused while they would collide with a running download above or below the item.
+- Queue, Validate, delete and cleanup are refused while they would collide with a running download above or below the item.
 
 **Extract** and **Validate** are not available on nested items; use them on the top-level folder.
 

@@ -136,7 +136,7 @@ Validation checks that every remote file is present locally with a matching chec
 - **Auto-validate after download**: Automatically queue files for validation when their download finishes. Requires post-download validation to be enabled.
 - **Hash Algorithm**: Algorithm used for both inline verification and post-download validation. Options: `md5`, `sha1`, `sha256`.
 
-Once post-download validation is enabled, a **Validate** button appears next to downloaded files in the dashboard. Click it to manually verify a file at any time. Files show a status of **Validated** (checksum match) or **Corrupt** (mismatch). While a file or folder is being validated, it and anything inside it can't be queued. An automatic validation that can't complete, for example because the server is unreachable, is retried after a minute, then at growing intervals of up to 30 minutes.
+Once post-download validation is enabled, a **Validate** button appears next to downloaded files in the dashboard. Click it to manually verify a file. Files show a status of **Validated** (checksum match) or **Corrupt** (mismatch). While a file or folder is being validated, it and anything inside it can't be queued or deleted from the remote. An automatic validation that can't complete, for example because the server is unreachable, is retried after a minute, then at growing intervals of up to 30 minutes.
 
 With **Auto-validate after download** on, files that are already **Downloaded** and still have a remote copy are also checked in the background, one at a time, after a restart or when the setting is switched on. New downloads are checked first. If **Delete from remote after download** is on too, their remote copies are deleted once they pass.
 
@@ -173,7 +173,7 @@ When enabled, the download flow becomes:
 3. Completed files are moved to `/downloads` (final location)
 4. Staging copy is deleted after size verification
 
-A download is never moved and extracted at the same time. The move waits for an extraction to end, also when validation passes first, and **Extract** is refused while the move is running.
+A download is never moved and extracted at the same time. The move waits for an extraction to end, also when validation passes first, and **Extract** and **Validate** are refused while the move is running.
 
 A finished download is **not** moved when the move would replace a file in the final folder with a smaller or unfinished one, such as a partial copy left in staging over a complete copy that is already there. The log then has a warning, `Not moving '<name>' out of staging: '<file>' is not known to be complete there`, and the download stays in staging until it is queued again or deleted. A smaller new version of a file does move once a scan of the staging folder, taken after its download ended, has seen it at the size the seedbox lists.
 

@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pexpect
 import timeout_decorator
 
-from ssh import Sshcp, SshcpError
+from ssh import RemoteCommandError, Sshcp, SshcpError
 
 
 # noinspection SpellCheckingInspection
@@ -333,6 +333,33 @@ class TestSshcpOutputMatching(unittest.TestCase):
             with self.subTest(output=output):
                 self._assert_fails(output, self._sshcp(None, (), output, status=255))
                 self._assert_fails(f"Unknown error - {output}", self._sshcp("S3CRET", (), output, status=255))
+
+    @timeout_decorator.timeout(20)
+    def test_only_a_command_that_ran_and_failed_is_a_remote_command_error(self):
+        """#979. 126 and 127: the command can't be run, 255: ssh itself failed"""
+        output = "sha256sum: /remote/a: No such file or directory"
+        for status, expected in ((1, RemoteCommandError), (126, SshcpError), (127, SshcpError), (255, SshcpError)):
+            for password in (None, "S3CRET"):
+                with self.subTest(status=status, password=password), self.assertRaises(SshcpError) as ctx:
+                    prompts = (self.PROMPT,) if password else ()
+                    self._sshcp(password, prompts, output, status=status).shell("sha256sum /remote/a")
+                self.assertEqual((expected, output), (type(ctx.exception), str(ctx.exception)))
+
+    @timeout_decorator.timeout(20)
+    def test_shell_path_inside_a_file_name_is_not_a_missing_login_shell(self):
+        """#979. sshd reports a missing login shell with status 1 too, but at the start of a line"""
+        output = "sha256sum: /remote/Show/bin/shared.dat: No such file or directory"
+        with self.assertRaises(RemoteCommandError) as ctx:
+            self._sshcp(None, (), output, status=1).shell("sha256sum x")
+        self.assertEqual(output, str(ctx.exception))
+
+        for output in ("/bin/sh: No such file or directory", "Welcome\r\n/bin/sh: No such file or directory"):
+            with (
+                self.subTest(output=output),
+                self.assertRaisesRegex(SshcpError, "login shell not found: /bin/sh") as ctx,
+            ):
+                self._sshcp(None, (), output, status=1).shell("sha256sum x")
+            self.assertNotIsInstance(ctx.exception, RemoteCommandError)
 
     @timeout_decorator.timeout(20)
     def test_missing_login_shell_error_lists_the_shells_found_over_sftp(self):
