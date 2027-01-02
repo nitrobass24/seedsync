@@ -94,7 +94,7 @@ describe('AutoQueuePageComponent adding a pattern (#964)', () => {
 
   it.each([
     {
-      reply: '<!DOCTYPE HTML><html><body><pre>bad &lt;img src=http://h/x&gt;&lt;b&gt;bold&lt;/b&gt;</pre></body></html>',
+      reply: '<!DOCTYPE HTML><html><head><title>Error: 500 Error</title></head><body><pre>bad &lt;img src=http://h/x&gt;&lt;b&gt;bold&lt;/b&gt;</pre></body></html>',
       expected: 'bad <img src=http://h/x><b>bold</b>',
     },
     { reply: 'Bad value a & b < c &amp; d', expected: 'Bad value a & b < c &amp; d' },

@@ -14,12 +14,14 @@ export interface WebReaction {
 }
 
 /**
- * The web server's own error pages have the message in a <pre>. Of any other HTML page, such as a
- * proxy's, only the status is shown. Not HttpErrorResponse.message: its URL can hold a password.
+ * The web server's own error pages are titled "Error: <status>" and have the message in a <pre>.
+ * Of any other HTML page, such as a proxy's, only the status is shown. The rest of it can quote the
+ * request URL, as HttpErrorResponse.message does, and that can hold a password.
  */
 function errorText({ error, status, statusText }: HttpErrorResponse): string | null {
   if (!/^\s*<(!doctype|html)/i.test(error ?? '')) return error;
-  const message = new DOMParser().parseFromString(error, 'text/html').querySelector('pre')?.textContent?.trim();
+  const page = new DOMParser().parseFromString(error, 'text/html');
+  const message = page.title.startsWith('Error: ') && page.querySelector('pre')?.textContent?.trim();
   return message || `${status} ${statusText}`;
 }
 

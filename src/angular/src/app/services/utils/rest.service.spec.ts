@@ -100,7 +100,7 @@ describe("RestService", () => {
 
     httpTesting
       .expectOne("/server/limited")
-      .flush("\n    <!DOCTYPE HTML><html><body><h1>Error: 429</h1><pre>Rate limit exceeded</pre></body></html>\n", {
+      .flush("\n    <!DOCTYPE HTML><html><head><title>Error: 429 Too Many Requests</title></head><body><pre>Rate limit exceeded</pre></body></html>\n", {
         status: 429,
         statusText: "Too Many Requests",
       });
@@ -120,6 +120,21 @@ describe("RestService", () => {
     httpTesting.expectOne(url).flush(page, { status: 502, statusText: "Bad Gateway" });
 
     expect(result!.errorMessage).toBe(expected);
+  });
+
+  it("should not show the <pre> of a page that isn't SeedSync's own: it can hold the URL", () => {
+    let result: WebReaction | undefined;
+    const url = "/server/config/set/lftp/remote_password/hunter2";
+    service.sendRequest(url).subscribe((r) => (result = r));
+
+    httpTesting
+      .expectOne(url)
+      .flush(`<!DOCTYPE html><html><head><title>Error</title></head><body><pre>Cannot GET ${url}</pre></body></html>`, {
+        status: 404,
+        statusText: "Not Found",
+      });
+
+    expect(result!.errorMessage).toBe("404 Not Found");
   });
 
   it("should handle network error (Event-based error)", () => {
