@@ -26,7 +26,7 @@ import { ServerStatusService } from '../../services/server/server-status.service
 import { CommandFailure } from '../../models/server-status';
 import { LoggerService } from '../../services/utils/logger.service';
 import { NotificationService } from '../../services/utils/notification.service';
-import { NotificationLevel, createNotification } from '../../models/notification';
+import { NotificationLevel, createNotification, escapeHtml } from '../../models/notification';
 import { fileKey, viewFileKey } from '../../services/files/file-key';
 import { flattenVisibleRows, FlatViewFileRow } from '../../services/files/view-file-tree-flatten';
 import { FileAction } from '../../models/file-action';
@@ -242,7 +242,7 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
     event: Pick<FileActionEvent, 'clearActiveAction'>,
     params?: Record<string, unknown>,
   ): void {
-    this.notifService.show(createNotification(NotificationLevel.DANGER, text, true, params));
+    this.notifService.show(createNotification(NotificationLevel.DANGER, escapeHtml(text), true, params));
     event.clearActiveAction();
     this.logger.error(text);
   }

@@ -96,7 +96,7 @@ describe('HeaderComponent', () => {
     expect(notifications[0].level).toBe(NotificationLevel.DANGER);
     expect(notifications[0].dismissible).toBe(false);
     expect(notifications[0].text).toBe(Localization.Notification.STATUS_DAMAGED_FILES);
-    expect(notifications[0].params).toEqual({ files: 'a.json: bad<br />b.persist: worse' });
+    expect(notifications[0].params).toEqual({ files: 'a.json: bad\nb.persist: worse' });
 
     statusSubject.next(makeStatus());
     expect(notifications).toHaveLength(0);
@@ -328,5 +328,27 @@ describe('HeaderComponent notification text', () => {
     transloco.setActiveLang('fr');
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Échec pour 1 élément(s) sur 2');
+  });
+
+  it('shows markup in a param as text, and keeps that of the translation', async () => {
+    const markup = '<img src=x onerror=alert(1)><b>x</b>.mkv';
+    await firstValueFrom(TestBed.inject(TranslocoService).load('en'));
+    const notifications = TestBed.inject(NotificationService);
+    notifications.show(createNotification(NotificationLevel.DANGER, 'action.lateFailure', true, { name: markup, error: 'a & b' }));
+    notifications.show(createNotification(
+      NotificationLevel.WARNING, Localization.Notification.STATUS_REMOTE_SERVER_ERROR_DETAILS, false, { error: markup },
+    ));
+    notifications.show(createNotification(
+      NotificationLevel.DANGER, Localization.Notification.STATUS_DAMAGED_FILES, false, { files: `a.json: ${markup}\nb.json: bad` },
+    ));
+
+    const fixture = TestBed.createComponent(HeaderComponent);
+    fixture.detectChanges();
+    const header: HTMLElement = fixture.nativeElement;
+    expect(header.querySelectorAll('img, b')).toHaveLength(0);
+    expect(header.textContent).toContain(`Action on '${markup}' failed: a & b`);
+    expect(header.textContent).toContain(`Retrying automatically. ${markup}`);
+    expect(header.textContent).toContain(`a.json: ${markup}b.json: bad`);
+    expect(header.querySelectorAll('br')).toHaveLength(3);
   });
 });

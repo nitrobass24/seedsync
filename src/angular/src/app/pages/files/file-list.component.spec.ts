@@ -401,6 +401,16 @@ describe('FileListComponent', () => {
     expect(event.clearActiveAction).toHaveBeenCalledTimes(1);
   });
 
+  it("escapes markup in the server's message, which can quote a file name", () => {
+    mockViewFileService.command.mockReturnValue(
+      of({ success: false, data: null, errorMessage: "File '<img src=x>' not found" }),
+    );
+
+    component.onAction(makeActionEvent(makeViewFile()));
+
+    expect(mockNotifService.show.mock.calls[0][0].text).toBe("File '&lt;img src=x&gt;' not found");
+  });
+
   it('falls back to a generic message when a failed reaction has no errorMessage', () => {
     const event = makeActionEvent(makeViewFile());
     mockViewFileService.command.mockReturnValue(
