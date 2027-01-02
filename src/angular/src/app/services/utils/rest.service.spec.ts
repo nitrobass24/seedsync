@@ -108,6 +108,19 @@ describe("RestService", () => {
     expect(result!.errorMessage).toBe("Rate limit exceeded");
   });
 
+  it.each([
+    ["nginx", "<html>\r\n<head><title>502</title></head>\r\n<body>\r\n<h1>502 Bad Gateway</h1>\r\n</body>\r\n</html>", "502 Bad Gateway"],
+    ["a page without <pre>", "<!doctype html><html><body><p>Proxy error</p></body></html>", "Proxy error"],
+    ["an empty page", "<!DOCTYPE html><html></html>", "Http failure response for /server/proxied: 502 Bad Gateway"],
+  ])("should show the text of an error page from %s", (_from, page, expected) => {
+    let result: WebReaction | undefined;
+    service.sendRequest("/server/proxied").subscribe((r) => (result = r));
+
+    httpTesting.expectOne("/server/proxied").flush(page, { status: 502, statusText: "Bad Gateway" });
+
+    expect(result!.errorMessage).toBe(expected);
+  });
+
   it("should handle network error (Event-based error)", () => {
     let result: WebReaction | undefined;
     service.sendRequest("/server/network-fail").subscribe((r) => (result = r));

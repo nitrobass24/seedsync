@@ -13,10 +13,11 @@ export interface WebReaction {
   readonly errorParams?: Record<string, unknown>;
 }
 
-/** The web server's own errors (rate limit, crash) come as an HTML page with the message in a <pre>. */
-function withoutErrorPage(error: string | null): string | null {
-  if (!error?.trimStart().startsWith('<!DOCTYPE')) return error;
-  return new DOMParser().parseFromString(error, 'text/html').querySelector('pre')?.textContent ?? null;
+/** The text of an HTML error page, from a proxy or the web server itself (which has its message in a <pre>). */
+function errorText({ error, message }: HttpErrorResponse): string | null {
+  if (!/^\s*<(!doctype|html)/i.test(error ?? '')) return error;
+  const page = new DOMParser().parseFromString(error, 'text/html');
+  return (page.querySelector('pre') ?? page.body).textContent?.trim() || message;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -33,7 +34,7 @@ export class RestService {
       catchError((err: HttpErrorResponse) => {
         this.logger.debug('%s error: %O', url, err);
         const errorMessage =
-          err.error instanceof Event ? err.error.type : withoutErrorPage(err.error);
+          err.error instanceof Event ? err.error.type : errorText(err);
         return of({ success: false, data: null, errorMessage } as WebReaction);
       }),
       shareReplay(1),
