@@ -1,6 +1,7 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import os
+import re
 import subprocess
 import tarfile
 
@@ -25,8 +26,38 @@ _ARCHIVE_SIGNATURES = [
     (b"\xfd\x37\x7a\x58\x5a\x00", "XZ"),  # XZ (6 bytes)
     (b"\x42\x5a\x68", "BZIP2"),  # BZIP2 (3 bytes)
     (b"\x1f\x8b", "GZIP"),  # GZIP (2 bytes)
-    (b"\x4c\x5a\x49\x50\x01", "LZIP"),  # LZIP (5 bytes: "LZIP" + version 1)
 ]
+
+
+def is_later_rar_part(archive_path: str) -> bool:
+    """
+    True for the second or a later file of a RAR set. 7z reads these itself when it extracts
+    the first one; on their own they give a damaged copy of the same output.
+    The header decides, as a complete archive can be named "Dune.Part2.rar" too.
+    """
+    if not re.search(r"\.(part\d+\.rar|r\d{2,})$", archive_path, re.IGNORECASE):
+        return False
+    with open(archive_path, "rb") as f:
+        header = f.read(64)
+    if header.startswith(b"Rar!\x1a\x07\x00"):  # RAR4
+        flags = int.from_bytes(header[10:12], "little")
+        return flags & 0x0101 == 0x0001  # part of a set, and not its first
+    if not header.startswith(b"Rar!\x1a\x07\x01\x00"):
+        return False
+    # RAR5: numbers of 7 bits per byte, lowest first, with the high bit set on all but the last byte
+    numbers: list[int] = []
+    value = shift = 0
+    for byte in header[12:]:
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if not byte & 0x80:
+            numbers.append(value)
+            value = shift = 0
+    # Header size, header type, header flags, size of the extra area if flag 1 is set, archive flags
+    if len(numbers) < 5 or numbers[1] != 1:  # cut off or encrypted
+        return False
+    archive_flags = numbers[3 + (numbers[2] & 1)]
+    return bool(archive_flags & 2)  # has a part number, which the first one doesn't
 
 
 class Extract:
@@ -59,6 +90,9 @@ class Extract:
             for signature, name in _ARCHIVE_SIGNATURES:
                 if header[: len(signature)] == signature:
                     return name
+            # tarfile takes zeros, as at the start of an ISO image, for an empty tar. A real one starts with a file name
+            if not any(header):
+                return None
         except OSError:
             return None
         # Also check if it's a plain tar (no magic bytes in _ARCHIVE_SIGNATURES)
@@ -85,7 +119,7 @@ class Extract:
         if file_ext:
             file_ext = file_ext[1:]  # remove the dot
             # noinspection SpellCheckingInspection
-            return file_ext in ["7z", "bz2", "gz", "lz", "xz", "rar", "tar", "tgz", "tbz2", "zip", "zipx"]
+            return file_ext in ["7z", "bz2", "gz", "xz", "rar", "tar", "tgz", "tbz2", "zip", "zipx"]
         return False
 
     @staticmethod
@@ -108,7 +142,7 @@ class Extract:
             # For .tar.gz, .tar.bz2, .tar.xz — 7z extracts the outer compression
             # to get the .tar, then we need a second pass to extract the tar contents.
             # Detect this by checking if the inner content is a tar.
-            if fmt in ("GZIP", "BZIP2", "XZ", "LZIP"):
+            if fmt in ("GZIP", "BZIP2", "XZ"):
                 # Two-pass extraction: decompress → extract tar (if applicable)
                 Extract._extract_compressed_archive(archive_path, out_dir_path)
             else:
@@ -157,7 +191,7 @@ class Extract:
     @staticmethod
     def _extract_compressed_archive(archive_path: str, out_dir_path: str):
         """
-        Handle .tar.gz, .tar.bz2, .tar.xz, .tar.lz and plain .gz, .bz2, .xz, .lz files.
+        Handle .tar.gz, .tar.bz2, .tar.xz and plain .gz, .bz2, .xz files.
         First pass decompresses to a temp location; if the result is a tar,
         second pass extracts the tar. Otherwise moves the decompressed file.
         """
