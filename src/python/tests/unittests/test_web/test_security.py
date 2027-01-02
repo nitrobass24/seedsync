@@ -504,6 +504,13 @@ class TestApiKeyAuthEnabled(unittest.TestCase):
                 )
                 self.assertEqual(status, resp.status_int)
 
+    def test_stream_key_in_a_form_field_returns_401(self):
+        """Only the query parameter counts, and a form field can hold any character"""
+        resp = self.test_app.post(
+            "/server/stream", {"api_key": "☃"}, upload_files=[("f", "f", b"")], expect_errors=True
+        )
+        self.assertEqual(401, resp.status_int)
+
     def test_sse_accepts_non_ascii_query_param(self):
         self.api_key = "clé"
         resp = self.test_app.get("/server/stream?api_key=cl%C3%A9", expect_errors=True)

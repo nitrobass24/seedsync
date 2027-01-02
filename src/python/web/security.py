@@ -235,7 +235,7 @@ def install_api_key_auth(app: bottle.Bottle, get_api_key: Callable[[], str]) -> 
 
         # SSE stream also accepts query parameter
         if not provided and path == _SSE_STREAM_PATH:
-            provided = bottle.request.params.get("api_key")  # type: ignore[attr-defined]
+            provided = bottle.request.query.get("api_key")  # type: ignore[attr-defined]
 
         if not provided:
             raise bottle.HTTPError(401, "API key required")

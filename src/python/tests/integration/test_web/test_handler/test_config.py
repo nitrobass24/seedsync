@@ -91,7 +91,7 @@ class TestConfigHandler(BaseTestWebApp):
     def test_set_refuses_text_that_settings_cfg_would_change(self):
         """settings.cfg drops outer whitespace and, after a line break, '#' lines (#1032)"""
         self.context.config.lftp.remote_password = "before"
-        for value in ("  a b", "a b ", " ", "a\n#b\nc", "a\rb", "a\x00b"):
+        for value in ("  a b", "a b ", " ", "a\n#b\nc", "a\rb", "a\x00b", "\ta", "a\t"):
             with self.subTest(value=value):
                 resp = self._set("lftp", "remote_password", value)
                 self.assertEqual(400, resp.status_int)
@@ -104,7 +104,21 @@ class TestConfigHandler(BaseTestWebApp):
                 self.assertFalse(os.path.exists(self.context.config_path))
 
     def test_accepted_text_reads_back_identical(self):
-        for value in ("a  b", "#a", "; a", "a # b", "= a", ": a", "[a]", "a\u2028b", "clé☃", '"a"', "%(a)s", "\\n"):
+        for value in (
+            "a  b",
+            "a\tb",
+            "#a",
+            "; a",
+            "a # b",
+            "= a",
+            ": a",
+            "[a]",
+            "a\u2028b",
+            "clé☃",
+            '"a"',
+            "%(a)s",
+            "\\n",
+        ):
             with self.subTest(value=value):
                 self.assertEqual(200, self._set("lftp", "remote_password", value).status_int)
                 self.assertEqual(value, self.context.config.lftp.remote_password)

@@ -98,7 +98,9 @@ class ConfigHandler(IHandler):
             return HTTPResponse(body=str(e), status=400)
         stored = getattr(trial, key)
         # settings.cfg loses outer whitespace, and '#' lines after a line break (#1032)
-        if isinstance(stored, str) and (stored != stored.strip() or any(category(c) == "Cc" for c in stored)):
+        if isinstance(stored, str) and (
+            stored != stored.strip() or any(category(c) == "Cc" and c != "\t" for c in stored)
+        ):
             return HTTPResponse(
                 body=f"Bad config: {section_cls.__name__}.{key} must not start or end with a space"
                 " or contain line breaks or other control characters",
