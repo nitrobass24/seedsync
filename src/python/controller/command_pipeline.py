@@ -40,6 +40,8 @@ from .worker_supervisor import WorkerSupervisor
 _PGET_STATUS_SUFFIX = Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status"
 # Longest wait before an automatic delete whose process could not be started is tried again
 _MAX_START_RETRY_DELAY_IN_SECS = 60
+# Every status event repeats the latest failure, and one can list hundreds of paths. The log has it in full
+_MAX_FAILURE_LENGTH = 300
 
 
 def _find_local_only_paths(file: ModelFile) -> list[str]:
@@ -1103,11 +1105,12 @@ class CommandPipeline:
                         command_process.process.name,
                         exc_info=True,
                     )
+                    error = str(exc) or type(exc).__name__
                     self._context.status.controller.latest_command_failure = CommandFailure(
                         time=datetime.now(),
                         pair_id=command_process.pair_id,
                         name=command_process.filename,
-                        error=str(exc) or type(exc).__name__,
+                        error=error if len(error) <= _MAX_FAILURE_LENGTH else error[: _MAX_FAILURE_LENGTH - 1] + "…",
                     )
         self.active_command_processes = still_active_processes
 

@@ -984,6 +984,17 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
                 )
                 self.assertGreaterEqual(failure.time, before)
 
+    def test_long_error_is_shortened_in_the_status_only(self):
+        """Every status event repeats it"""
+        folder = [_folder(ep1=10)]
+        for length, expected in ((300, "x" * 300), (301, "x" * 299 + "…")):
+            self._cycle(remote=folder, local=folder)
+            error = RuntimeError("x" * length)
+            failure = self._end_command(Action.DELETE_REMOTE, "Show", None, error)
+            assert failure is not None
+            self.assertEqual(expected, failure.error)
+        self.assertTrue(self.logger.error.call_args.kwargs["exc_info"])
+
     def test_successful_command_reports_nothing(self):
         folder = [_folder(ep1=10)]
         self._cycle(remote=folder, local=folder)
