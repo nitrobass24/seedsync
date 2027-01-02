@@ -88,11 +88,11 @@ class Extract:
         """
         try:
             with open(archive_path, "rb") as f:
-                header = f.read(8)
+                header = f.read(512)  # one tar block
             for signature, name in _ARCHIVE_SIGNATURES:
                 if header[: len(signature)] == signature:
                     return name
-            # tarfile takes zeros, as at the start of an ISO image, for an empty tar. A real one starts with a file name
+            # tarfile takes a block of zeros, as at the start of an ISO image, for an empty tar
             if not any(header):
                 return None
         except OSError:

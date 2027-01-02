@@ -49,10 +49,37 @@ class TestArchiveDetection(unittest.TestCase):
         # An ISO image starts with 32 KB of zeros, which tarfile takes for an empty tar (#1011)
         for name, content in (
             ("zeros.bin", bytes(100_000)),
+            ("no_members.tar", self._empty_tar()),
             ("disc.iso", bytes(32_768) + b"\x01CD001\x01" + bytes(2_041)),
         ):
             with self.subTest(name):
                 self.assertFalse(Extract.is_archive(self._write(name, content)))
+
+    def test_tar_that_starts_with_an_empty_name_is_extracted(self):
+        # A 100 character folder name goes in the prefix field, and leaves the name field at the start empty
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+            folder = tarfile.TarInfo("a" * 100 + "/")
+            folder.type = tarfile.DIRTYPE
+            tar.addfile(folder)
+            payload = tarfile.TarInfo("payload.txt")
+            payload.size = 7
+            tar.addfile(payload, io.BytesIO(b"payload"))
+        content = buffer.getvalue()
+        self.assertEqual(bytes(100), content[:100])
+        self.assertTrue(Extract.is_archive(self._write("a.tar", content)))
+
+        archive = self._write("b.tar.gz", gzip.compress(content))
+        out_dir = os.path.join(self.dir, "out")
+
+        def fake_7z(archive_path: str, out_dir_path: str):
+            name, data = ("b.tar", content) if archive_path == archive else ("payload.txt", b"payload")
+            with open(os.path.join(out_dir_path, name), "wb") as f:
+                f.write(data)
+
+        with patch.object(Extract, "_run_7z", side_effect=fake_7z):
+            Extract.extract_archive(archive, out_dir)
+        self.assertEqual(["payload.txt"], os.listdir(out_dir))
 
     def test_compressed_iso_gives_the_iso(self):
         iso = bytes(32_768) + b"\x01CD001\x01" + bytes(2_041)
@@ -222,6 +249,12 @@ class TestArchiveDetection(unittest.TestCase):
             "q.xz": lzma.compress(b"data"),
         }
         self.assertEqual((list(files), []), self._results(files))
+
+    @staticmethod
+    def _empty_tar() -> bytes:
+        buffer = io.BytesIO()
+        tarfile.open(fileobj=buffer, mode="w").close()
+        return buffer.getvalue()
 
     @staticmethod
     def _tar(mode: str) -> bytes:
