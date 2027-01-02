@@ -67,6 +67,11 @@ def _overlaps(name: str, other: str) -> bool:
     return name == other or name.startswith(other + "/") or other.startswith(name + "/")
 
 
+def _is_outside(name: str, *roots: str | None) -> bool:
+    """True if `name` resolves outside one of the `roots`, as through a symlink."""
+    return any(root is not None and not is_contained(root, os.path.join(root, name)) for root in roots)
+
+
 def _is_empty_leftover(staging_path: str, local_path: str) -> bool:
     """True if staging_path is a dir with no file anywhere under it, such as one a
     nested download left behind, and local_path has the actual copy. False if part
@@ -649,6 +654,10 @@ class CommandPipeline:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
         delete_path, staged_nested_path = self._local_copy_dirs(command.filename, pc)
+        # DeleteLocalProcess refuses this too, but only once the user was told it started
+        if _is_outside(command.filename, delete_path, staged_nested_path):
+            _notify_failure(command, f"Cannot delete '{command.filename}': it is outside the download folder")
+            return False
         touched_staging = delete_path != pc.local_path or staged_nested_path is not None
         checked_pairs = self._pairs_with_checked_copy(command.filename, delete_path, pc)
 
@@ -840,10 +849,9 @@ class CommandPipeline:
             return False
         cleanup_path, staged_nested_path = self._local_copy_dirs(command.filename, pc)
         # CleanupLocalProcess refuses this too, but only once the user was told it started
-        for root in (cleanup_path, staged_nested_path):
-            if root is not None and not is_contained(root, os.path.join(root, command.filename)):
-                _notify_failure(command, f"Cannot clean up '{command.filename}': it is outside the download folder")
-                return False
+        if _is_outside(command.filename, cleanup_path, staged_nested_path):
+            _notify_failure(command, f"Cannot clean up '{command.filename}': it is outside the download folder")
+            return False
         touched_staging = cleanup_path != pc.local_path or staged_nested_path is not None
 
         def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:

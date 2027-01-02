@@ -920,6 +920,27 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         ("multiprocessing.process.BaseProcess.start", errno.ENOMEM, "Out of memory"),
     )
 
+    def test_delete_local_of_a_folder_symlinked_outside_is_refused_before_it_starts(self):
+        """Nothing is deleted, so the pass must stay (#907)"""
+        with tempfile.TemporaryDirectory() as root:
+            outside, local = os.path.join(root, "outside"), os.path.join(root, "local")
+            os.makedirs(outside)
+            os.makedirs(local)
+            os.symlink(outside, os.path.join(local, "Show"))
+            self.pc.local_path = self.pc.effective_local_path = local
+            folder = [_folder(ep1=10)]
+            self._cycle(remote=folder, local=folder)
+            self._cycle(passed=True)
+
+            with patch("controller.command_pipeline.DeleteLocalProcess") as delete_process:
+                callback = self._command(Action.DELETE_LOCAL, "Show")
+
+            callback.on_failure.assert_called_once_with("Cannot delete 'Show': it is outside the download folder")
+            callback.on_success.assert_not_called()
+            delete_process.assert_not_called()
+            self.assertEqual({}, self.pc.deleted_since_scan)
+            self.assertEqual(S.VALIDATED, self._cycle(local=folder)[0])
+
     def _build_for_start_failure(self):
         self._build(auto_validate=False)
         self.config.lftp.remote_address = "host"

@@ -54,7 +54,9 @@ def _lftp_partial_files(file_path: str) -> list[str]:
 
 class DeleteLocalProcess(AppOneShotProcess):
     """Deletes ``file_name`` under ``local_path``, and under ``second_local_path``
-    when given: a download can be split between staging and the final dir."""
+    when given: a download can be split between staging and the final dir.
+    Raises, with nothing deleted, if either copy resolves outside its root. One
+    that is already gone is no failure."""
 
     def __init__(self, local_path: str, file_name: str, second_local_path: str | None = None):
         super().__init__(name=self.__class__.__name__)
@@ -62,6 +64,11 @@ class DeleteLocalProcess(AppOneShotProcess):
         self.__file_name = file_name
 
     def run_once(self):
+        for local_path in self.__local_paths:
+            file_path = os.path.join(local_path, self.__file_name)
+            if not is_contained(local_path, file_path):
+                self.logger.error(f"Path traversal blocked: {file_path} escapes {local_path}")
+                raise RuntimeError(f"Failed to delete {self.__file_name}: escapes {local_path}")
         errors: list[OSError] = []
         for local_path in self.__local_paths:
             try:
@@ -74,9 +81,6 @@ class DeleteLocalProcess(AppOneShotProcess):
 
     def __delete_under(self, local_path: str) -> None:
         file_path = os.path.join(local_path, self.__file_name)
-        if not is_contained(local_path, file_path):
-            self.logger.error(f"Path traversal blocked: {file_path} escapes {local_path}")
-            return
         self.logger.debug(f"Deleting local file {self.__file_name}")
         deleted = False
         if os.path.isfile(file_path):
@@ -191,7 +195,7 @@ class DeleteRemoteProcess(AppOneShotProcess):
             or os.path.isabs(normalized)
         ):
             self.logger.error(f"Path traversal blocked in remote delete: {self.__file_name}")
-            return
+            raise RuntimeError(f"Failed to delete {self.__file_name}: invalid remote path")
         file_path = os.path.join(self.__remote_path, self.__file_name)
         self.logger.info(f"Deleting remote file: {self.__file_name}")
         if file_path.startswith("~"):
