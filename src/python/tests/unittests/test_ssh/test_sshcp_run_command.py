@@ -334,11 +334,10 @@ class TestSshcpOutputMatching(unittest.TestCase):
                 self._assert_fails(output, self._sshcp(None, (), output, status=255))
                 self._assert_fails(f"Unknown error - {output}", self._sshcp("S3CRET", (), output, status=255))
 
-    @timeout_decorator.timeout(20)
-    def test_missing_login_shell_error_lists_the_shells_found_over_sftp(self):
+    def _assert_detect_shell_lists_the_shells_found_over_sftp(self, output: str):
         for password, prompts in ((None, ()), ("S3CRET", (self.PROMPT,)), ("S3CRET", (self.PROMPT_PAM,))):
             with self.subTest(prompts=prompts):
-                sshcp = self._sshcp(password, prompts, "/bin/zsh: No such file or directory", status=1)
+                sshcp = self._sshcp(password, prompts, output, status=1)
                 # sftp on a server that only has /bin/sh. Batch mode never asks for a password,
                 # and without a remote path sftp waits for commands.
                 lines = ["#!/bin/sh", 'case "$*" in *BatchMode=yes*) test -z "$PROMPT" || exit 255;; esac']
@@ -361,3 +360,27 @@ class TestSshcpOutputMatching(unittest.TestCase):
                     str(ctx.exception),
                 )
                 self.assertNotIn("S3CRET", "".join(logs.output))
+
+    @timeout_decorator.timeout(20)
+    def test_missing_login_shell_error_lists_the_shells_found_over_sftp(self):
+        self._assert_detect_shell_lists_the_shells_found_over_sftp("/bin/zsh: No such file or directory")
+
+    @timeout_decorator.timeout(20)
+    def test_missing_candidate_login_shell_error_lists_the_shells_found_over_sftp(self):
+        # /bin/bash is one of SHELL_CANDIDATES, so _check_shell_not_found rewrites the error.
+        # detect_shell must still check which shells exist over SFTP (#1008).
+        for shell in ("/bin/bash", "/bin/sh"):
+            with self.subTest(shell=shell):
+                self._assert_detect_shell_lists_the_shells_found_over_sftp(f"{shell}: No such file or directory")
+
+    @timeout_decorator.timeout(10)
+    def test_missing_login_shell_error_message_for_shell_and_copy(self):
+        # shell() and copy() cannot run detect_shell(), so the message must not tell the user to.
+        for shell in ("/bin/bash", "/bin/sh"):
+            with self.subTest(shell=shell):
+                sshcp = self._sshcp(None, (), f"{shell}: No such file or directory", status=1)
+                self._assert_fails(
+                    f"Remote user's login shell not found: {shell}. "
+                    "Fix by running on the remote server: sudo chsh -s /bin/sh user",
+                    sshcp,
+                )
