@@ -29,8 +29,9 @@ export class ServerStatusService implements StreamEventHandler {
 
   readonly status$: Observable<ServerStatus> = this.statusSubject.asObservable();
 
-  // Each status repeats the latest failure. Undefined until the first one, which can be from before the page load
-  private lastFailureTime: string | null | undefined;
+  // Each status repeats the latest failure, and a reconnect can replay older ones. Undefined
+  // until the first status, whose failure can be from before the page load
+  private lastFailureTime: number | undefined;
   private readonly commandFailedSubject = new Subject<CommandFailure>();
 
   /** Each delete or cleanup that failed after its request was answered, once. */
@@ -53,8 +54,9 @@ export class ServerStatusService implements StreamEventHandler {
       this.statusSubject.next(serverStatusFromJson(statusJson));
 
       const failure = statusJson.controller.latest_command_failure;
-      const isNew = this.lastFailureTime !== undefined && failure?.time !== this.lastFailureTime;
-      this.lastFailureTime = failure?.time ?? null;
+      const time = Number(failure?.time ?? 0);
+      const isNew = this.lastFailureTime !== undefined && time > this.lastFailureTime;
+      this.lastFailureTime = Math.max(this.lastFailureTime ?? 0, time);
       if (failure && isNew) {
         this.commandFailedSubject.next(failure);
       }

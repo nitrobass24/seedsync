@@ -185,6 +185,15 @@ describe("ServerStatusService", () => {
       expect(failures.length).toBe(2);
     });
 
+    it("should not emit an older failure that is replayed after a reconnect", () => {
+      sendStatus("99.5");
+      service.onDisconnected();
+      for (const time of ["101.5", "100.5", "101.5", null, "101.5"]) {
+        sendStatus(time);
+      }
+      expect(failures.map((f) => f.time)).toEqual(["101.5"]);
+    });
+
     it("should emit after a reconnect only what failed during the disconnect", () => {
       sendStatus("100.5");
       service.onDisconnected();
