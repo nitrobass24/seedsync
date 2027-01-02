@@ -91,4 +91,26 @@ describe('AutoQueuePageComponent adding a pattern (#964)', () => {
 
     expect(input().value).toBe('second');
   });
+
+  it.each([
+    {
+      reply: '<!DOCTYPE HTML><html><body><pre>bad &lt;img src=http://h/x&gt;&lt;b&gt;bold&lt;/b&gt;</pre></body></html>',
+      expected: 'bad <img src=http://h/x><b>bold</b>',
+    },
+    { reply: 'Bad value a & b < c &amp; d', expected: 'Bad value a & b < c &amp; d' },
+  ])('shows the error $expected as text when an add or a remove fails', async ({ reply, expected }) => {
+    await submit('first');
+    addRequest('first').flush('Added');
+    await submit('second');
+    addRequest('second').flush(reply, { status: 500, statusText: 'Error' });
+    fixture.componentInstance.onRemovePattern({ pattern: 'first' });
+    http.expectOne('/server/autoqueue/remove/first').flush(reply, { status: 500, statusText: 'Error' });
+
+    expect(show).toHaveBeenCalledTimes(2);
+    for (const [notification] of show.mock.calls) {
+      const banner = document.createElement('span');
+      banner.innerHTML = notification.text;
+      expect(banner.textContent).toBe(expected);
+    }
+  });
 });

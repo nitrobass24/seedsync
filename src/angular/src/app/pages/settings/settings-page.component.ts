@@ -14,7 +14,7 @@ import { ConnectionStatusService } from '../../services/settings/connection-stat
 import { ServerCommandService } from '../../services/server/server-command.service';
 import { ConnectedService } from '../../services/utils/connected.service';
 import { PathPairsService } from '../../services/settings/path-pairs.service';
-import { Notification, NotificationLevel, createNotification } from '../../models/notification';
+import { Notification, NotificationLevel, createNotification, escapeHtml } from '../../models/notification';
 import { Localization } from '../../models/localization';
 import { Config } from '../../models/config';
 import { ClickStopPropagationDirective } from '../../common/click-stop-propagation.directive';
@@ -264,7 +264,7 @@ export class SettingsPageComponent implements OnInit {
         } else {
           const notif = createNotification(
             NotificationLevel.DANGER,
-            reaction.errorMessage!,
+            escapeHtml(reaction.errorMessage ?? 'action.failed'),
             true,
           );
           if (this.badValueNotifs.has(notifKey)) {

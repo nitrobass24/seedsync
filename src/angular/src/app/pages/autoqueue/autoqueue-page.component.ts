@@ -11,7 +11,7 @@ import { NotificationService } from '../../services/utils/notification.service';
 import { ConnectedService } from '../../services/utils/connected.service';
 import { ConfigService } from '../../services/settings/config.service';
 import { PathPairsService } from '../../services/settings/path-pairs.service';
-import { createNotification, NotificationLevel } from '../../models/notification';
+import { createNotification, escapeHtml, NotificationLevel } from '../../models/notification';
 import { ClickStopPropagationDirective } from '../../common/click-stop-propagation.directive';
 
 @Component({
@@ -89,7 +89,7 @@ export class AutoQueuePageComponent implements OnInit {
           this.changeDetector.markForCheck();
           const notif = createNotification(
             NotificationLevel.DANGER,
-            reaction.errorMessage!,
+            escapeHtml(reaction.errorMessage ?? 'action.failed'),
             true,
             reaction.errorParams,
           );
@@ -105,7 +105,7 @@ export class AutoQueuePageComponent implements OnInit {
         if (!reaction.success) {
           const notif = createNotification(
             NotificationLevel.DANGER,
-            reaction.errorMessage!,
+            escapeHtml(reaction.errorMessage ?? 'action.failed'),
             true,
             reaction.errorParams,
           );

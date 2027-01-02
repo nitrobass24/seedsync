@@ -193,6 +193,15 @@ describe('SettingsPageComponent connection-field changes invalidate a verified c
     }
   });
 
+  it.each(['bad <img src=http://h/x><b>bold</b>', 'Bad value a & b < c &amp; d'])('shows the error "%s" as text', (error) => {
+    component.onSetConfig('lftp', 'remote_address', 'x');
+    setSubject.next({ success: false, data: null, errorMessage: error });
+
+    const banner = document.createElement('span');
+    banner.innerHTML = vi.mocked(TestBed.inject(NotificationService).show).mock.calls[0][0].text;
+    expect(banner.textContent).toBe(error);
+  });
+
   it('does not reset connectionVerified for unrelated fields', () => {
     component.onSetConfig('lftp', 'remote_path', '/some/path');
     setSubject.next({ success: true, data: 'lftp.remote_path set to /some/path', errorMessage: null });
