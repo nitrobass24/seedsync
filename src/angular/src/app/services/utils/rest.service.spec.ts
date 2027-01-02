@@ -94,6 +94,20 @@ describe("RestService", () => {
     expect(result!.errorMessage).toBe("Internal Server Error");
   });
 
+  it("should take the message out of the web server's own error page", () => {
+    let result: WebReaction | undefined;
+    service.sendRequest("/server/limited").subscribe((r) => (result = r));
+
+    httpTesting
+      .expectOne("/server/limited")
+      .flush("\n    <!DOCTYPE HTML><html><body><h1>Error: 429</h1><pre>Rate limit exceeded</pre></body></html>\n", {
+        status: 429,
+        statusText: "Too Many Requests",
+      });
+
+    expect(result!.errorMessage).toBe("Rate limit exceeded");
+  });
+
   it("should handle network error (Event-based error)", () => {
     let result: WebReaction | undefined;
     service.sendRequest("/server/network-fail").subscribe((r) => (result = r));

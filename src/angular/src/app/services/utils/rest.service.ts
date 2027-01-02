@@ -13,6 +13,12 @@ export interface WebReaction {
   readonly errorParams?: Record<string, unknown>;
 }
 
+/** The web server's own errors (rate limit, crash) come as an HTML page with the message in a <pre>. */
+function withoutErrorPage(error: string | null): string | null {
+  if (!error?.trimStart().startsWith('<!DOCTYPE')) return error;
+  return new DOMParser().parseFromString(error, 'text/html').querySelector('pre')?.textContent ?? null;
+}
+
 @Injectable({ providedIn: 'root' })
 export class RestService {
   private readonly logger = inject(LoggerService);
@@ -27,7 +33,7 @@ export class RestService {
       catchError((err: HttpErrorResponse) => {
         this.logger.debug('%s error: %O', url, err);
         const errorMessage =
-          err.error instanceof Event ? err.error.type : err.error;
+          err.error instanceof Event ? err.error.type : withoutErrorPage(err.error);
         return of({ success: false, data: null, errorMessage } as WebReaction);
       }),
       shareReplay(1),
