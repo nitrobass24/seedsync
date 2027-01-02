@@ -158,6 +158,19 @@ class TestArchiveDetection(unittest.TestCase):
         self.assertEqual(([], list(files)), self._results(files))
 
     @timeout_decorator.timeout(10)
+    def test_later_part_does_not_refuse_its_folder(self):
+        later_part = self._write("folder/a.part2.rar", RAR5_PART_2)
+        archive = self._write("folder/b.zip", b"PK\x03\x04")
+        with patch.object(Extract, "extract_archive") as extract_archive:
+            dispatch, listener, results = self._start_dispatch()
+            dispatch.extract(self._request("folder", ("a.part2.rar", "b.zip")))
+            self.assertTrue(results.acquire(timeout=5))
+        listener.extract_completed.assert_called_once_with("folder", True, None)
+        self.assertEqual(
+            [later_part, archive], [call.kwargs["archive_path"] for call in extract_archive.call_args_list]
+        )
+
+    @timeout_decorator.timeout(10)
     def test_part_that_disappears_is_a_failed_extraction(self):
         dispatch, listener, results = self._start_dispatch()
         with patch.object(Extract, "is_archive", return_value=True):  # it was there a moment ago
