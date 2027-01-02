@@ -110,13 +110,14 @@ describe("RestService", () => {
 
   it.each([
     ["nginx", "<html>\r\n<head><title>502</title></head>\r\n<body>\r\n<h1>502 Bad Gateway</h1>\r\n</body>\r\n</html>", "502 Bad Gateway"],
-    ["a page without <pre>", "<!doctype html><html><body><p>Proxy error</p></body></html>", "Proxy error"],
-    ["an empty page", "<!DOCTYPE html><html></html>", "Http failure response for /server/proxied: 502 Bad Gateway"],
-  ])("should show the text of an error page from %s", (_from, page, expected) => {
+    ["a page without <pre>", "<!doctype html><html><body><style>p{}</style><p>Proxy &lt;b&gt;error</p></body></html>", "502 Bad Gateway"],
+    ["an empty page", "<!DOCTYPE html><html></html>", "502 Bad Gateway"],
+  ])("should show only the status for an error page from %s, never the URL: it can hold a password", (_from, page, expected) => {
     let result: WebReaction | undefined;
-    service.sendRequest("/server/proxied").subscribe((r) => (result = r));
+    const url = "/server/config/set/lftp/remote_password/hunter2";
+    service.sendRequest(url).subscribe((r) => (result = r));
 
-    httpTesting.expectOne("/server/proxied").flush(page, { status: 502, statusText: "Bad Gateway" });
+    httpTesting.expectOne(url).flush(page, { status: 502, statusText: "Bad Gateway" });
 
     expect(result!.errorMessage).toBe(expected);
   });

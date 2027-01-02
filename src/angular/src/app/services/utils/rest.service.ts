@@ -13,11 +13,14 @@ export interface WebReaction {
   readonly errorParams?: Record<string, unknown>;
 }
 
-/** The text of an HTML error page, from a proxy or the web server itself (which has its message in a <pre>). */
-function errorText({ error, message }: HttpErrorResponse): string | null {
+/**
+ * The web server's own error pages have the message in a <pre>. Of any other HTML page, such as a
+ * proxy's, only the status is shown. Not HttpErrorResponse.message: its URL can hold a password.
+ */
+function errorText({ error, status, statusText }: HttpErrorResponse): string | null {
   if (!/^\s*<(!doctype|html)/i.test(error ?? '')) return error;
-  const page = new DOMParser().parseFromString(error, 'text/html');
-  return (page.querySelector('pre') ?? page.body).textContent?.trim() || message;
+  const message = new DOMParser().parseFromString(error, 'text/html').querySelector('pre')?.textContent?.trim();
+  return message || `${status} ${statusText}`;
 }
 
 @Injectable({ providedIn: 'root' })
