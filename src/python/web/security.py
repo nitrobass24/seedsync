@@ -230,8 +230,8 @@ def install_api_key_auth(app: bottle.Bottle, get_api_key: Callable[[], str]) -> 
         if path in _API_KEY_EXEMPT_PATHS:
             return  # exempt for frontend bootstrapping
 
-        # Check header first
-        provided = bottle.request.get_header("X-Api-Key")
+        # Check header first. Read it raw: get_header() raises when it isn't UTF-8.
+        provided = bottle.request.environ.get("HTTP_X_API_KEY")
 
         # SSE stream also accepts query parameter
         if not provided and path == _SSE_STREAM_PATH:
@@ -239,7 +239,9 @@ def install_api_key_auth(app: bottle.Bottle, get_api_key: Callable[[], str]) -> 
 
         if not provided:
             raise bottle.HTTPError(401, "API key required")
-        if not secrets.compare_digest(provided, configured_key):
+        # Compare bytes: compare_digest() raises on a non-ASCII str (#1031). The server
+        # and bottle decode what the client sent as latin1, so this gets its bytes back.
+        if not secrets.compare_digest(provided.encode("latin1"), configured_key.encode()):
             raise bottle.HTTPError(401, "Invalid API key")
 
 

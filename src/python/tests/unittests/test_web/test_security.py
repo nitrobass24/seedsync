@@ -487,6 +487,28 @@ class TestApiKeyAuthEnabled(unittest.TestCase):
         self.assertEqual(resp.status_int, 401)
         self.assertIn("Invalid API key", resp.text)
 
+    def test_non_ascii_key_never_returns_500(self):
+        """settings.cfg can hold such a key, and a client can send any bytes (#1031)"""
+        utf8, latin1 = "clé".encode().decode("latin1"), "clé"  # WSGI hands header bytes over as latin1
+        for configured, sent, status in (
+            ("clé", utf8, 200),
+            ("clé", latin1, 401),
+            ("clé", "wrong-key", 401),
+            ("cle", utf8, 401),
+            ("cle", latin1, 401),
+        ):
+            with self.subTest(configured=configured, sent=sent):
+                self.api_key = configured
+                resp = self.test_app.get(
+                    "/server/protected", extra_environ={"HTTP_X_API_KEY": sent}, expect_errors=True
+                )
+                self.assertEqual(status, resp.status_int)
+
+    def test_sse_accepts_non_ascii_query_param(self):
+        self.api_key = "clé"
+        resp = self.test_app.get("/server/stream?api_key=cl%C3%A9", expect_errors=True)
+        self.assertEqual(200, resp.status_int)
+
     def test_missing_key_returns_401(self):
         resp = self.test_app.get(
             "/server/protected",

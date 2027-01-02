@@ -17,7 +17,9 @@ from unittest.mock import patch
 import timeout_decorator
 
 import lftp.lftp as lftp_mod
+from controller.pair_context import configure_lftp
 from lftp import Lftp, LftpError
+from seedsync import Seedsync
 
 
 class FakeSpawn:
@@ -292,6 +294,40 @@ class TestLftpSpawn(unittest.TestCase):
         self.assertEqual(2, len(created), "a restart should have occurred")
         self.assertIn("restart failed", str(ctx.exception))
         self.assertIn("ssl-force", str(ctx.exception))
+
+
+class TestConfigureLftpCommands(unittest.TestCase):
+    """The ``set`` commands that the saved settings produce."""
+
+    def test_default_settings(self):
+        """Golden: a cleared bandwidth limit is sent as 0, or lftp keeps the old one (#1033)"""
+        lftp, fake = make_lftp(address="host", port=22, user="u", password=None)
+        fake.sendlines.clear()
+        configure_lftp(lftp, Seedsync._create_default_config())
+        self.assertEqual(
+            [
+                "set cmd:queue-parallel 2",
+                "set mirror:parallel-transfer-count 3",
+                "set pget:default-n 20",
+                "set mirror:use-pget-n 20",
+                "set net:connection-limit 0",
+                "set xfer:use-temp-file 0",
+                "set xfer:temp-file-name *.lftp",
+                "set net:limit-rate 0",
+                "set net:socket-buffer 8M",
+                "set sftp:max-packets-in-flight 128",
+                "set sftp:size-read 131072",
+                "set pget:min-chunk-size 100M",
+                "set mirror:parallel-directories 1",
+                "set net:timeout 20",
+                "set net:max-retries 2",
+                "set net:reconnect-interval-base 3",
+                "set net:reconnect-interval-multiplier 1",
+                "set xfer:verify 1",
+                "set xfer:verify-command md5sum",
+            ],
+            fake.sendlines,
+        )
 
 
 class TestLftpFtpsErrorDetection(unittest.TestCase):

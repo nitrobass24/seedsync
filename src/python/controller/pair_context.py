@@ -186,8 +186,8 @@ def configure_lftp(lftp: Lftp, config: Config) -> None:
     lftp.num_max_total_connections = cfg.num_max_total_connections  # type: ignore[assignment]
     lftp.use_temp_file = cfg.use_temp_file  # type: ignore[assignment]
     lftp.temp_file_name = "*" + Constants.LFTP_TEMP_FILE_SUFFIX
-    if cfg.net_limit_rate:
-        lftp.rate_limit = cfg.net_limit_rate
+    # Empty means unlimited: send it, or a running lftp keeps the old limit (#1033)
+    lftp.rate_limit = cfg.net_limit_rate or "0"
     if cfg.net_socket_buffer:
         lftp.net_socket_buffer = cfg.net_socket_buffer
     if cfg.sftp_max_packets_in_flight is not None:

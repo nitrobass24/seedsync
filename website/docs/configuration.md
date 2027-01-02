@@ -215,8 +215,8 @@ Then set **Staging Path** to `/staging` in Settings.
 
 These settings are collapsed by default under **Advanced LFTP** in the Settings page. They map directly to LFTP configuration options and are useful for tuning performance on fast or unreliable links.
 
-- **Socket Buffer Size**: Socket buffer size. Supports suffixes like `8M`, `16M`. Larger values improve throughput on fast links. (`net:socket-buffer`)
-- **Min Chunk Size**: Minimum chunk size for parallel file downloads. Supports suffixes like `100M`. (`pget:min-chunk-size`)
+- **Socket Buffer Size**: Socket buffer size. Supports suffixes like `8M`, `16M`. Larger values improve throughput on fast links. Cannot be empty. (`net:socket-buffer`)
+- **Min Chunk Size**: Minimum chunk size for parallel file downloads. Supports suffixes like `100M`. Cannot be empty. (`pget:min-chunk-size`)
 - **SFTP Packets In Flight**: Number of SFTP read requests kept in flight per connection, defaults to `128` (LFTP's own default is `16`). Higher values greatly improve throughput on high-latency links. Only applies to SFTP transfers. (`sftp:max-packets-in-flight`)
 - **SFTP Read Size**: Size of each SFTP read request in bytes, defaults to `131072` (LFTP's own default is 32K). Per-connection throughput is capped near (packets in flight × read size) ÷ round-trip time, so on a slow-feeling high-latency link raise these two before adding connections. Only applies to SFTP transfers. (`sftp:size-read`)
 - **Parallel Directories**: Download directory contents in parallel rather than sequentially. (`mirror:parallel-directories`)

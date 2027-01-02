@@ -5,11 +5,13 @@ import logging
 import threading
 from collections.abc import Callable
 from typing import override
+from unicodedata import category
 from urllib.parse import unquote
 
 from bottle import HTTPResponse
 
 from common import Config, ConfigError
+from common.config import InnerConfig
 from ssh import SshcpError, lftp_ssh
 
 from ..serialize import SerializeConfig
@@ -80,23 +82,37 @@ class ConfigHandler(IHandler):
 
         if not self.__config.has_section(section):
             return HTTPResponse(body=f"There is no section '{section}' in config", status=400)
-        inner_config = getattr(self.__config, section)
+        inner_config: InnerConfig = getattr(self.__config, section)
         if not inner_config.has_property(key):
             return HTTPResponse(body=f"Section '{section}' in config has no option '{key}'", status=400)
         # Reject the redacted sentinel to prevent accidentally overwriting
         # real credentials with "********"
         if Config.is_sensitive(section, key) and value == Config.REDACTED_SENTINEL:
             return HTTPResponse(body="Cannot set sensitive field to redacted value", status=400)
+        # Try the value on an empty section first, so a refused one changes nothing
+        section_cls = type(inner_config)
+        trial = section_cls()
+        try:
+            trial.set_property(key, value)
+        except ConfigError as e:
+            return HTTPResponse(body=str(e), status=400)
+        stored = getattr(trial, key)
+        # settings.cfg loses outer whitespace, and '#' lines after a line break (#1032)
+        if isinstance(stored, str) and (stored != stored.strip() or any(category(c) == "Cc" for c in stored)):
+            return HTTPResponse(
+                body=f"Bad config: {section_cls.__name__}.{key} must not start or end with a space"
+                " or contain line breaks or other control characters",
+                status=400,
+            )
+        if (section, key) == ("web", "api_key") and not value.isascii():
+            return HTTPResponse(body="Bad config: Web.api_key must contain only ASCII characters", status=400)
         # Hold __write_lock across the mutate → persist → rollback sequence so
         # writers can't interleave. With the lock, the rollback is unconditional:
         # no other writer can have changed the value between set_property and
         # the persist handler.
         with self.__write_lock:
             old_value = getattr(inner_config, key)
-            try:
-                inner_config.set_property(key, value)
-            except ConfigError as e:
-                return HTTPResponse(body=str(e), status=400)
+            inner_config.set_property(key, value)
             try:
                 self.__config.to_file(self.__config_path)
             except Exception:

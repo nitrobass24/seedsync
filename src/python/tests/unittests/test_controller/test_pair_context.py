@@ -257,12 +257,10 @@ class TestConfigureLftp(unittest.TestCase):
         config.lftp.num_max_connections_per_dir_file = 1
         config.lftp.num_max_total_connections = 1
         config.lftp.use_temp_file = True
-        config.lftp.net_limit_rate = ""
         # net_socket_buffer and pget_min_chunk_size are None by default
 
         configure_lftp(lftp, config)
 
-        self.assertNotIn("rate_limit", lftp._set_attrs)
         self.assertNotIn("net_socket_buffer", lftp._set_attrs)
         self.assertNotIn("sftp_max_packets_in_flight", lftp._set_attrs)
         self.assertNotIn("sftp_size_read", lftp._set_attrs)

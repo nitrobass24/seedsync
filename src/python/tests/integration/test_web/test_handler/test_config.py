@@ -1,6 +1,7 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import json
+import os
 from unittest.mock import patch
 from urllib.parse import quote
 
@@ -74,6 +75,61 @@ class TestConfigHandler(BaseTestWebApp):
         with open(self.context.config_path) as f:
             reloaded = Config.from_str(f.read())
         self.assertEqual(value, reloaded.lftp.remote_password)
+
+    def _set(self, section, key, value):
+        uri = quote(quote(value, safe=""), safe="")
+        return self.test_app.get(f"/server/config/set/{section}/{key}/{uri}", expect_errors=True)
+
+    def test_set_api_key_rejects_non_ascii(self):
+        """Such a key can't be sent in the X-Api-Key header by every client (#1031)"""
+        self.context.config.web.api_key = ""
+        resp = self._set("web", "api_key", "clé")
+        self.assertEqual(400, resp.status_int)
+        self.assertEqual("Bad config: Web.api_key must contain only ASCII characters", resp.text)
+        self.assertEqual("", self.context.config.web.api_key)
+
+    def test_set_refuses_text_that_settings_cfg_would_change(self):
+        """settings.cfg drops outer whitespace and, after a line break, '#' lines (#1032)"""
+        self.context.config.lftp.remote_password = "before"
+        for value in ("  a b", "a b ", " ", "a\n#b\nc", "a\rb", "a\x00b"):
+            with self.subTest(value=value):
+                resp = self._set("lftp", "remote_password", value)
+                self.assertEqual(400, resp.status_int)
+                self.assertEqual(
+                    "Bad config: Lftp.remote_password must not start or end with a space"
+                    " or contain line breaks or other control characters",
+                    resp.text,
+                )
+                self.assertEqual("before", self.context.config.lftp.remote_password)
+                self.assertFalse(os.path.exists(self.context.config_path))
+
+    def test_accepted_text_reads_back_identical(self):
+        for value in ("a  b", "#a", "; a", "a # b", "= a", ": a", "[a]", "a\u2028b", "clé☃", '"a"', "%(a)s", "\\n"):
+            with self.subTest(value=value):
+                self.assertEqual(200, self._set("lftp", "remote_password", value).status_int)
+                self.assertEqual(value, self.context.config.lftp.remote_password)
+                self.assertEqual(value, Config.from_file(self.context.config_path).lftp.remote_password)
+
+    def test_sizes_cannot_be_cleared(self):
+        """An empty size would come back as the default after a restart (#1033)"""
+        for key in ("net_socket_buffer", "pget_min_chunk_size"):
+            with self.subTest(key=key):
+                self.context.config.lftp.set_property(key, "16M")
+                resp = self.test_app.get(f"/server/config/set/lftp/{key}/__empty__", expect_errors=True)
+                self.assertEqual(400, resp.status_int)
+                self.assertEqual(f"Bad config: Lftp.{key} is empty", resp.text)
+                self.assertEqual("16M", getattr(self.context.config.lftp, key))
+                self.controller.request_lftp_reconfigure.assert_not_called()
+
+    def test_set_still_trims_values_that_are_not_free_text(self):
+        for section, key, value, stored in (
+            ("lftp", "remote_port", " 22 ", 22),
+            ("lftp", "protocol", " FTPS ", "ftps"),
+            ("lftp", "use_ssh_key", " true ", True),
+        ):
+            with self.subTest(key=key):
+                self.assertEqual(200, self._set(section, key, value).status_int)
+                self.assertEqual(stored, getattr(getattr(self.context.config, section), key))
 
     def test_set_missing_section(self):
         self.assertFalse(self.context.config.has_section("bad_section"))
