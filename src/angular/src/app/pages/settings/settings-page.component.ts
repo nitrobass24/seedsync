@@ -232,11 +232,17 @@ export class SettingsPageComponent implements OnInit {
     // The port is stored as a number and typed as text ("022" is still 22).
     const sameValue =
       String(value) === String(previous) || (option === 'remote_port' && Number(value) === Number(previous));
+    const notifKey = section + '.' + option;
+    // Back at the saved value after a refused one: only the error has to go.
+    if (sameValue && this.badValueNotifs.has(notifKey)) {
+      this.notifService.hide(this.badValueNotifs.get(notifKey)!);
+      this.badValueNotifs.delete(notifKey);
+      return;
+    }
     const connectionChanged =
       section === 'lftp' && CONNECTION_FIELDS.has(option) && (option === 'remote_password' || !sameValue);
     this.configService.set(section, option, value).subscribe({
       next: (reaction) => {
-        const notifKey = section + '.' + option;
         if (reaction.success) {
           this.logger.info(reaction.data);
 

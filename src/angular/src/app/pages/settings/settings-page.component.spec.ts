@@ -1,7 +1,9 @@
 import '@angular/compiler';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { BehaviorSubject, of, Subject } from 'rxjs';
+import { By } from '@angular/platform-browser';
+import { OptionComponent, DEBOUNCE_TIME_MS } from './option.component';
 import { SettingsPageComponent } from './settings-page.component';
 import { IOptionsContext, OPTIONS_CONTEXT_SERVER, applyDisableRules } from './options-list';
 import { ConfigService } from '../../services/settings/config.service';
@@ -608,4 +610,51 @@ describe('SettingsPageComponent connection lockout banner renders end-to-end', (
 
     expect(fixture.nativeElement.querySelector('.connection-lockout-banner')).toBeNull();
   });
+});
+
+describe('SettingsPageComponent hides a refused value\'s error once the field is back at the saved value', () => {
+  afterEach(() => vi.useRealTimers());
+
+  for (const [option, saved, refused] of [
+    ['remote_path', '/data', '/data '],
+    ['remote_address', 'my.host', ''],
+  ]) {
+    it(`${option}: "${refused}" then "${saved}"`, async () => {
+      const config = { lftp: { [option]: saved } };
+      const set = vi.fn().mockReturnValue(of({ success: false, data: null, errorMessage: 'Bad config' }));
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: ConfigService, useValue: { config$: of(config), configSnapshot: config, set } },
+          { provide: NotificationsService, useValue: { test: vi.fn() } },
+          { provide: ConnectionTestService, useValue: { testConnection: vi.fn().mockReturnValue(of(null)) } },
+          { provide: ServerCommandService, useValue: { restart: vi.fn() } },
+          { provide: ConnectedService, useValue: { connected$: of(false) } },
+          { provide: PathPairsService, useValue: { pairs$: of([]) } },
+        ],
+      });
+      let errors: string[] = [];
+      TestBed.inject(NotificationService).notifications$.subscribe((n) => (errors = n.map((x) => x.text)));
+      const fixture = TestBed.createComponent(SettingsPageComponent);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const field = fixture.debugElement
+        .queryAll(By.directive(OptionComponent))
+        .find((d) => d.componentInstance.value() === saved)!;
+      const input = field.nativeElement.querySelector('input') as HTMLInputElement;
+      vi.useFakeTimers();
+      const type = (text: string) => {
+        input.value = text;
+        input.dispatchEvent(new Event('input'));
+        vi.advanceTimersByTime(DEBOUNCE_TIME_MS);
+        fixture.detectChanges();
+      };
+
+      type(refused);
+      expect(errors).toEqual(['Bad config']);
+      type(saved);
+      expect(errors).toEqual([]);
+      // Nothing changed, so nothing is saved and no restart notice appears
+      expect(set).toHaveBeenCalledTimes(1);
+    });
+  }
 });

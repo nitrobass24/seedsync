@@ -67,9 +67,20 @@ export class OptionComponent implements OnInit, OnDestroy {
     // Compare against the bound value, not the last emission: the value can
     // also change from outside (e.g. the directory picker), after which
     // re-typing the previously emitted value is a real change again.
+    // Going back to the bound value is emitted too when the last emission was
+    // not taken over (refused), so that the parent can drop its error.
+    let lastEmitted: OptionValue | undefined;
     this.subscription = this.newValue
-      .pipe(debounceTime(DEBOUNCE_TIME_MS), filter((val) => val !== this.value()))
-      .subscribe({ next: (val) => this.changeEvent.emit(val) });
+      .pipe(
+        debounceTime(DEBOUNCE_TIME_MS),
+        filter((val) => val !== this.value() || (lastEmitted !== undefined && val !== lastEmitted)),
+      )
+      .subscribe({
+        next: (val) => {
+          lastEmitted = val;
+          this.changeEvent.emit(val);
+        },
+      });
   }
 
   ngOnDestroy(): void {
