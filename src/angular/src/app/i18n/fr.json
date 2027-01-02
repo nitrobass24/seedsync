@@ -41,6 +41,7 @@
     "clear": "Désélectionner",
     "failed": "L'action a échoué",
     "bulkFailed": "Échec pour {{failures}} élément(s) sur {{total}}",
+    "lateFailure": "L'action sur « {{name}} » a échoué : {{error}}",
     "fileNotFound": "Fichier « {{name}} » introuvable"
   },
   "files": {

@@ -7,7 +7,7 @@ import { Observable } from 'rxjs';
 import { LoggerService } from '../../services/utils/logger.service';
 import { ServerStatusService } from '../../services/server/server-status.service';
 import { ServerStatus } from '../../models/server-status';
-import { Notification, NotificationLevel, createNotification } from '../../models/notification';
+import { Notification, NotificationLevel, createNotification, escapeHtml } from '../../models/notification';
 import { NotificationService } from '../../services/utils/notification.service';
 import { Localization } from '../../models/localization';
 
@@ -49,7 +49,7 @@ export class HeaderComponent implements OnInit {
         ? Localization.Notification.STATUS_DAMAGED_FILES
         : status.server.errorMessage ?? '',
       params: status => status.server.damagedFiles.length
-        ? { files: status.server.damagedFiles.map(file => `${file.name}: ${file.problem}`).join('<br />') }
+        ? { files: status.server.damagedFiles.map(file => `${file.name}: ${file.problem}`).join('\n') }
         : undefined,
     },
     {
@@ -85,6 +85,12 @@ export class HeaderComponent implements OnInit {
 
   public dismiss(notif: Notification) {
     this._notificationService.hide(notif);
+  }
+
+  htmlParams(params: Notification['params']): Notification['params'] {
+    return params && Object.fromEntries(Object.entries(params).map(
+      ([key, value]) => [key, typeof value === 'string' ? escapeHtml(value).replace(/\n/g, '<br />') : value],
+    ));
   }
 
   ngOnInit() {

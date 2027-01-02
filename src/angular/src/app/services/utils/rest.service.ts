@@ -13,6 +13,18 @@ export interface WebReaction {
   readonly errorParams?: Record<string, unknown>;
 }
 
+/**
+ * The web server's own error pages are titled "Error: <status>" and have the message in a <pre>.
+ * Of any other HTML page, such as a proxy's, only the status is shown. The rest of it can quote the
+ * request URL, as HttpErrorResponse.message does, and that can hold a password.
+ */
+function errorText({ error, status }: HttpErrorResponse): string | null {
+  if (!/^\s*<(!doctype|html)/i.test(error ?? '')) return error;
+  const page = new DOMParser().parseFromString(error, 'text/html');
+  const message = page.title.startsWith('Error: ') && page.querySelector('pre')?.textContent?.trim();
+  return message || `HTTP error ${status}`;
+}
+
 @Injectable({ providedIn: 'root' })
 export class RestService {
   private readonly logger = inject(LoggerService);
@@ -27,7 +39,7 @@ export class RestService {
       catchError((err: HttpErrorResponse) => {
         this.logger.debug('%s error: %O', url, err);
         const errorMessage =
-          err.error instanceof Event ? err.error.type : err.error;
+          err.error instanceof Event ? err.error.type : errorText(err);
         return of({ success: false, data: null, errorMessage } as WebReaction);
       }),
       shareReplay(1),

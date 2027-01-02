@@ -62,6 +62,38 @@ class TestDeleteLocalProcess(unittest.TestCase):
 
             self.assertEqual([], os.listdir(os.path.join(root, "staging")))
 
+    def test_overlapping_delete_that_ends_first_is_no_failure(self):
+        """A second click, or one on the item above or below (#907)"""
+        real_rmtree = shutil.rmtree
+        for name, other in (("Show", "Show"), ("Show", "Show/Sub"), ("Show/Sub", "Show"), ("Show/Sub/ep1", "Show")):
+            with self.subTest(name=name, other=other), tempfile.TemporaryDirectory() as root:
+                os.makedirs(os.path.join(root, "Show", "Sub"))
+                open(os.path.join(root, "Show", "Sub", "ep1"), "w").close()
+
+                def after_the_other(real, root=root, other=other):
+                    def remove(path):
+                        real_rmtree(os.path.join(root, other))
+                        real(path)
+
+                    return remove
+
+                with (
+                    patch("controller.delete.delete_process.shutil.rmtree", side_effect=after_the_other(real_rmtree)),
+                    patch("controller.delete.delete_process.os.remove", side_effect=after_the_other(os.remove)),
+                ):
+                    DeleteLocalProcess(root, name).run_once()
+
+                self.assertFalse(os.path.exists(os.path.join(root, name)))
+
+    def test_missing_part_of_a_folder_that_is_still_there_is_raised(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "Show"))
+            with (
+                patch("controller.delete.delete_process.shutil.rmtree", side_effect=FileNotFoundError("ep1")),
+                self.assertRaises(FileNotFoundError),
+            ):
+                DeleteLocalProcess(root, "Show").run_once()
+
     def test_unfinished_download_goes_with_its_temp_and_pget_status_files(self):
         """A stopped download can exist only as <name>.lftp."""
         with tempfile.TemporaryDirectory() as root:
@@ -94,11 +126,11 @@ class TestDeleteLocalProcess(unittest.TestCase):
 
     @patch("controller.delete.delete_process.os.path.realpath")
     def test_symlink_escaping_base_blocked(self, mock_realpath):
-        """Symlink escaping base directory is blocked and logged."""
+        """Symlink escaping base directory is blocked, logged and raised."""
         mock_realpath.side_effect = lambda p: "/etc/passwd" if "evil" in p else p
         proc = DeleteLocalProcess("/base", "evil_symlink")
 
-        with self.assertLogs(level="ERROR") as log_ctx:
+        with self.assertLogs(level="ERROR") as log_ctx, self.assertRaises(RuntimeError):
             proc.run_once()
 
         self.assertTrue(any("Path traversal blocked" in msg for msg in log_ctx.output))
@@ -109,10 +141,37 @@ class TestDeleteLocalProcess(unittest.TestCase):
         mock_realpath.side_effect = lambda p: "/etc/passwd" if "etc" in p else "/base"
         proc = DeleteLocalProcess("/base", "../../etc/passwd")
 
-        with self.assertLogs(level="ERROR") as log_ctx:
+        with self.assertLogs(level="ERROR") as log_ctx, self.assertRaises(RuntimeError):
             proc.run_once()
 
         self.assertTrue(any("Path traversal blocked" in msg for msg in log_ctx.output))
+
+    def test_split_folder_with_one_escaping_copy_deletes_neither(self):
+        for escaping in ("local", "staging"):
+            with self.subTest(escaping=escaping), tempfile.TemporaryDirectory() as root:
+                outside = os.path.join(root, "outside")
+                local, staging = os.path.join(root, "local"), os.path.join(root, "staging")
+                for path in (outside, local, staging):
+                    os.makedirs(path)
+                inside = staging if escaping == "local" else local
+                os.symlink(outside, os.path.join(root, escaping, "Show"))
+                os.makedirs(os.path.join(inside, "Show", "Sub"))
+                os.makedirs(os.path.join(outside, "Sub"))
+
+                with self.assertRaises(RuntimeError):
+                    DeleteLocalProcess(local, "Show", staging).run_once()
+
+                self.assertEqual(["Sub"], os.listdir(os.path.join(inside, "Show")))
+                self.assertEqual(["Sub"], os.listdir(outside))
+
+    def test_second_delete_of_a_deleted_item_does_not_raise(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "Show"))
+
+            DeleteLocalProcess(root, "Show").run_once()
+            DeleteLocalProcess(root, "Show").run_once()
+
+            self.assertEqual([], os.listdir(root))
 
     @patch("controller.delete.delete_process.os.path.exists", return_value=False)
     @patch("controller.delete.delete_process.os.path.realpath")
@@ -460,7 +519,7 @@ class TestDeleteRemoteProcess(unittest.TestCase):
             file_name="../etc/passwd",
         )
 
-        with self.assertLogs(level="ERROR") as log_ctx:
+        with self.assertLogs(level="ERROR") as log_ctx, self.assertRaises(RuntimeError):
             proc.run_once()
 
         self.assertTrue(any("Path traversal blocked" in msg for msg in log_ctx.output))
@@ -480,7 +539,7 @@ class TestDeleteRemoteProcess(unittest.TestCase):
             file_name="/etc/passwd",
         )
 
-        with self.assertLogs(level="ERROR") as log_ctx:
+        with self.assertLogs(level="ERROR") as log_ctx, self.assertRaises(RuntimeError):
             proc.run_once()
 
         self.assertTrue(any("Path traversal blocked" in msg for msg in log_ctx.output))

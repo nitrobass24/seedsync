@@ -11,6 +11,7 @@ describe('serverStatusFromJson', () => {
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,
         no_enabled_pairs: false,
+        latest_command_failure: null,
       },
       ...overrides,
     };
@@ -25,6 +26,7 @@ describe('serverStatusFromJson', () => {
         latest_remote_scan_failed: true,
         latest_remote_scan_error: 'Timeout',
         no_enabled_pairs: false,
+        latest_command_failure: null,
       },
     });
 
@@ -46,6 +48,7 @@ describe('serverStatusFromJson', () => {
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,
         no_enabled_pairs: false,
+        latest_command_failure: null,
       },
     });
 
@@ -62,6 +65,7 @@ describe('serverStatusFromJson', () => {
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,
         no_enabled_pairs: true,
+        latest_command_failure: null,
       },
     });
 

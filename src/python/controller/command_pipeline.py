@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from datetime import datetime
 from queue import Queue
 
-from common import AppOneShotProcess, Constants, Context, MultiprocessingLogger, UnrecoverableError
+from common import AppOneShotProcess, CommandFailure, Constants, Context, MultiprocessingLogger, UnrecoverableError
 from lftp import LftpError
 from model import ModelError, ModelFile, is_nested_name
 from system import SystemScanner, SystemScannerError
@@ -40,6 +40,8 @@ from .worker_supervisor import WorkerSupervisor
 _PGET_STATUS_SUFFIX = Constants.LFTP_TEMP_FILE_SUFFIX + "-pget-status"
 # Longest wait before an automatic delete whose process could not be started is tried again
 _MAX_START_RETRY_DELAY_IN_SECS = 60
+# Every status event repeats the latest failure, and one can list hundreds of paths. The log has it in full
+_MAX_FAILURE_LENGTH = 300
 
 
 def _find_local_only_paths(file: ModelFile) -> list[str]:
@@ -65,6 +67,11 @@ def _find_local_only_paths(file: ModelFile) -> list[str]:
 def _overlaps(name: str, other: str) -> bool:
     """True if one path is the other, or lies inside it."""
     return name == other or name.startswith(other + "/") or other.startswith(name + "/")
+
+
+def _is_outside(name: str, *roots: str | None) -> bool:
+    """True if `name` resolves outside one of the `roots`, as through a symlink."""
+    return any(root is not None and not is_contained(root, os.path.join(root, name)) for root in roots)
 
 
 def _is_empty_leftover(staging_path: str, local_path: str) -> bool:
@@ -649,6 +656,10 @@ class CommandPipeline:
             _notify_failure(command, f"File '{command.filename}' does not exist locally")
             return False
         delete_path, staged_nested_path = self._local_copy_dirs(command.filename, pc)
+        # DeleteLocalProcess refuses this too, but only once the user was told it started
+        if _is_outside(command.filename, delete_path, staged_nested_path):
+            _notify_failure(command, f"Cannot delete '{command.filename}': it is outside the download folder")
+            return False
         touched_staging = delete_path != pc.local_path or staged_nested_path is not None
         checked_pairs = self._pairs_with_checked_copy(command.filename, delete_path, pc)
 
@@ -679,6 +690,7 @@ class CommandPipeline:
             filename=command.filename,
             deletes_local_of=pc,
             deletes_all=True,
+            pair_id=pc.pair_id,
         )
         self.active_command_processes.append(command_wrapper)
         for checked in checked_pairs:
@@ -782,7 +794,10 @@ class CommandPipeline:
         if process is None:
             return False
         command_wrapper = CommandProcessWrapper(
-            process=process, post_callback=pc.remote_scan_process.force_scan, filename=command.filename
+            process=process,
+            post_callback=pc.remote_scan_process.force_scan,
+            filename=command.filename,
+            pair_id=pc.pair_id,
         )
         self.active_command_processes.append(command_wrapper)
         return True
@@ -840,10 +855,9 @@ class CommandPipeline:
             return False
         cleanup_path, staged_nested_path = self._local_copy_dirs(command.filename, pc)
         # CleanupLocalProcess refuses this too, but only once the user was told it started
-        for root in (cleanup_path, staged_nested_path):
-            if root is not None and not is_contained(root, os.path.join(root, command.filename)):
-                _notify_failure(command, f"Cannot clean up '{command.filename}': it is outside the download folder")
-                return False
+        if _is_outside(command.filename, cleanup_path, staged_nested_path):
+            _notify_failure(command, f"Cannot clean up '{command.filename}': it is outside the download folder")
+            return False
         touched_staging = cleanup_path != pc.local_path or staged_nested_path is not None
 
         def post_callback(touched_staging: bool = touched_staging, _pc: PairContext = pc) -> None:
@@ -867,7 +881,11 @@ class CommandPipeline:
         if process is None:
             return False
         command_wrapper = CommandProcessWrapper(
-            process=process, post_callback=post_callback, filename=command.filename, deletes_local_of=pc
+            process=process,
+            post_callback=post_callback,
+            filename=command.filename,
+            deletes_local_of=pc,
+            pair_id=pc.pair_id,
         )
         self.active_command_processes.append(command_wrapper)
         return True
@@ -1063,8 +1081,8 @@ class CommandPipeline:
         return f"The staging copy of '{name}' has not been scanned yet, try again in a moment"
 
     def has_active_command(self, root: str) -> bool:
-        """True while a delete or cleanup of `root`, or of something in it, runs. They don't
-        record their pair: another pair's root of the same name counts too."""
+        """True while a delete or cleanup of `root`, or of something in it, runs. Another
+        pair's root of the same name counts too."""
         return any(cp.filename.split("/", 1)[0] == root for cp in self.active_command_processes)
 
     def cleanup(self):
@@ -1080,12 +1098,19 @@ class CommandPipeline:
                 command_process.post_callback()
                 try:
                     command_process.process.propagate_exception()
-                except Exception:
+                except Exception as exc:
                     self._logger.error(
                         "Command process failed for '%s': %s",
                         command_process.filename,
                         command_process.process.name,
                         exc_info=True,
+                    )
+                    error = str(exc) or type(exc).__name__
+                    self._context.status.controller.latest_command_failure = CommandFailure(
+                        time=datetime.now(),
+                        pair_id=command_process.pair_id,
+                        name=command_process.filename,
+                        error=error if len(error) <= _MAX_FAILURE_LENGTH else error[: _MAX_FAILURE_LENGTH - 1] + "…",
                     )
         self.active_command_processes = still_active_processes
 

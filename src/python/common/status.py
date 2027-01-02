@@ -19,6 +19,16 @@ class DamagedFile:
     problem: str
 
 
+@dataclass(frozen=True)
+class CommandFailure:
+    """A delete or cleanup that failed after the user was told it had started."""
+
+    time: datetime
+    pair_id: str | None
+    name: str
+    error: str
+
+
 @dataclass(eq=False)
 class StatusComponent:
     """
@@ -78,6 +88,7 @@ class Status:
         latest_remote_scan_failed: bool | None = None
         latest_remote_scan_error: str | None = None
         no_enabled_pairs: bool = False
+        latest_command_failure: CommandFailure | None = None
 
     # ----- End of component definition -----
 

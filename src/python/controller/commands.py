@@ -92,12 +92,14 @@ class CommandProcessWrapper:
         filename: str,
         deletes_local_of: PairContext | None = None,
         deletes_all: bool = False,
+        pair_id: str | None = None,
     ):
         self.process = process
         self.post_callback = post_callback
         self.filename = filename
         self.deletes_local_of = deletes_local_of
         self.deletes_all = deletes_all
+        self.pair_id = pair_id
 
 
 MAX_CONCURRENT_COMMAND_PROCESSES = 8

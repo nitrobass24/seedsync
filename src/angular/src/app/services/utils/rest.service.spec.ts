@@ -94,6 +94,49 @@ describe("RestService", () => {
     expect(result!.errorMessage).toBe("Internal Server Error");
   });
 
+  it("should take the message out of the web server's own error page", () => {
+    let result: WebReaction | undefined;
+    service.sendRequest("/server/limited").subscribe((r) => (result = r));
+
+    httpTesting
+      .expectOne("/server/limited")
+      .flush("\n    <!DOCTYPE HTML><html><head><title>Error: 429 Too Many Requests</title></head><body><pre>Rate limit exceeded</pre></body></html>\n", {
+        status: 429,
+        statusText: "Too Many Requests",
+      });
+
+    expect(result!.errorMessage).toBe("Rate limit exceeded");
+  });
+
+  it.each([
+    ["nginx", "<html>\r\n<head><title>502</title></head>\r\n<body>\r\n<h1>502 Bad Gateway</h1>\r\n</body>\r\n</html>", "HTTP error 502"],
+    ["a page without <pre>", "<!doctype html><html><body><style>p{}</style><p>Proxy &lt;b&gt;error</p></body></html>", "HTTP error 502"],
+    ["an empty page", "<!DOCTYPE html><html></html>", "HTTP error 502"],
+  ])("should show only the status for an error page from %s, never the URL: it can hold a password", (_from, page, expected) => {
+    let result: WebReaction | undefined;
+    const url = "/server/config/set/lftp/remote_password/hunter2";
+    service.sendRequest(url).subscribe((r) => (result = r));
+
+    httpTesting.expectOne(url).flush(page, { status: 502, statusText: "OK" });
+
+    expect(result!.errorMessage).toBe(expected);
+  });
+
+  it("should not show the <pre> of a page that isn't SeedSync's own: it can hold the URL", () => {
+    let result: WebReaction | undefined;
+    const url = "/server/config/set/lftp/remote_password/hunter2";
+    service.sendRequest(url).subscribe((r) => (result = r));
+
+    httpTesting
+      .expectOne(url)
+      .flush(`<!DOCTYPE html><html><head><title>Error</title></head><body><pre>Cannot GET ${url}</pre></body></html>`, {
+        status: 404,
+        statusText: "Not Found",
+      });
+
+    expect(result!.errorMessage).toBe("HTTP error 404");
+  });
+
   it("should handle network error (Event-based error)", () => {
     let result: WebReaction | undefined;
     service.sendRequest("/server/network-fail").subscribe((r) => (result = r));

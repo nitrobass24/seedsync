@@ -21,6 +21,14 @@ export interface ServerStatus {
   };
 }
 
+/** A delete or cleanup that failed after its request was answered, as serialized by the backend. */
+export interface CommandFailure {
+  time: string;
+  pair_id: string | null;
+  name: string;
+  error: string;
+}
+
 /**
  * ServerStatus as serialized by the backend.
  * Note: naming convention matches that used in JSON.
@@ -37,6 +45,7 @@ export interface ServerStatusJson {
     latest_remote_scan_failed: boolean;
     latest_remote_scan_error: string | null;
     no_enabled_pairs: boolean;
+    latest_command_failure: CommandFailure | null;
   };
 }
 

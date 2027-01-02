@@ -41,6 +41,7 @@
     "clear": "Clear",
     "failed": "Action failed",
     "bulkFailed": "{{failures}} of {{total}} items failed",
+    "lateFailure": "Action on '{{name}}' failed: {{error}}",
     "fileNotFound": "File '{{name}}' not found"
   },
   "files": {
