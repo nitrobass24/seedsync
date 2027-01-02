@@ -114,7 +114,7 @@ class Sshcp:
 
         except SshcpError as e:
             error_str = str(e)
-            if "No such file or directory" not in error_str:
+            if "No such file or directory" not in error_str and "login shell not found" not in error_str:
                 # Not a shell-not-found error - re-raise as-is
                 raise
 
@@ -347,7 +347,7 @@ class Sshcp:
             if shell in output:
                 raise SshcpError(
                     f"Remote user's login shell not found: {shell}. "
-                    "Run detect_shell() or fix by running on the remote server: "
+                    "Fix by running on the remote server: "
                     f"sudo chsh -s /bin/sh {self.__user}"
                 )
 
