@@ -12,7 +12,7 @@ from enum import Enum
 
 from common import AppError
 
-from .extract import Extract
+from .extract import Extract, is_later_rar_part
 from .extract_request import ExtractRequest
 
 
@@ -180,6 +180,10 @@ class ExtractDispatch:
                 completed = True
 
                 try:
+                    # Only now: while it waits it is pending, and so kept in staging, where the first part needs it
+                    if not task.root_is_dir and is_later_rar_part(task.archive_paths[0][0]):
+                        raise ExtractDispatchError(f"Not the first part of a RAR set: {task.root_name}")
+
                     for archive_path, out_dir_path in task.archive_paths:
                         if self.__worker_shutdown.is_set():
                             # exit early
