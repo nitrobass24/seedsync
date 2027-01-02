@@ -214,10 +214,15 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
 
   // The request was answered when the delete or cleanup started. Look the row up now: it may
   // have been recycled for another file since, and the failure can arrive before the answer.
+  // The virtual scroller keeps detached rows, so there can be more than one for the file.
   private onCommandFailed({ pair_id, name, error }: CommandFailure): void {
     const key = fileKey(pair_id, name);
-    const row = this.rows().find((r) => viewFileKey(r.file()) === key);
-    this.failAction('action.lateFailure', { clearActiveAction: () => row?.clearActiveAction() }, { name, error });
+    const rows = this.rows().filter((r) => viewFileKey(r.file()) === key);
+    // Only the newest: a bulk delete can fail for every item. hide() ignores the params
+    this.notifService.hide(createNotification(NotificationLevel.DANGER, 'action.lateFailure'));
+    this.failAction(
+      'action.lateFailure', { clearActiveAction: () => rows.forEach((r) => r.clearActiveAction()) }, { name, error },
+    );
   }
 
   private handleActionResponse(reaction: WebReaction, event: Pick<FileActionEvent, 'clearActiveAction'>): void {

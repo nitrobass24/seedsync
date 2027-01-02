@@ -11,7 +11,7 @@ import { ServerStatusService } from '../../services/server/server-status.service
 import { CommandFailure } from '../../models/server-status';
 import { LoggerService } from '../../services/utils/logger.service';
 import { NotificationService } from '../../services/utils/notification.service';
-import { NotificationLevel } from '../../models/notification';
+import { Notification, NotificationLevel, createNotification } from '../../models/notification';
 import { ViewFile, ViewFileStatus } from '../../models/view-file';
 import { ViewFileOptions, SortMethod } from '../../models/view-file-options';
 import { fileKey } from '../../services/files/file-key';
@@ -491,6 +491,42 @@ describe('FileListComponent', () => {
       expect(notif.params).toEqual({ name: 'Show/b', error: 'denied' });
     });
   }
+
+  it('re-enables the row on screen when the scroller also keeps a detached one of the same file', () => {
+    mockViewFileService.command.mockReturnValue(of({ success: true, data: 'ok', errorMessage: null }));
+    component.useNativeScrolling.set(false);
+    for (const names of [['a', 'b', 'c'], ['c'], ['a']]) {
+      filteredFilesSubject.next(names.map(name => makeViewFile({ name, fullPath: name })));
+      fixture.detectChanges();
+    }
+    const host = fixture.nativeElement as HTMLElement;
+    const row: FileComponent = fixture.debugElement.queryAll(By.directive(FileComponent))
+      .find(r => host.contains(r.nativeElement))!.componentInstance;
+    row.onAction(FileAction.DELETE_REMOTE, row.file());
+    row.onAction(FileAction.DELETE_REMOTE, row.file());
+    fixture.detectChanges();
+    expect(host.querySelectorAll('.loading')).toHaveLength(1);
+
+    commandFailed.next({ time: '1', pair_id: null, name: 'a', error: 'denied' });
+    fixture.detectChanges();
+
+    expect(host.querySelectorAll('.loading')).toHaveLength(0);
+  });
+
+  it('keeps only the newest late failure, and other banners', () => {
+    const service = new NotificationService();
+    mockNotifService.show.mockImplementation(n => service.show(n));
+    mockNotifService.hide.mockImplementation(n => service.hide(n));
+    service.show(createNotification(NotificationLevel.DANGER, 'action.failed', true));
+
+    for (const name of ['a', 'b', 'c']) {
+      commandFailed.next({ time: '1', pair_id: null, name, error: 'denied' });
+    }
+
+    let shown: Notification[] = [];
+    service.notifications$.subscribe(n => shown = n);
+    expect(shown.map(n => n.params?.['name'] ?? n.text).sort()).toEqual(['action.failed', 'c']);
+  });
 
   it('shows a banner for a late failure of an item without a row, such as a bulk or automatic delete', () => {
     commandFailed.next({ time: '1', pair_id: null, name: 'gone', error: 'denied' });

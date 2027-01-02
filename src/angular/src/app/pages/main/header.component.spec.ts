@@ -334,7 +334,7 @@ describe('HeaderComponent notification text', () => {
     const markup = '<img src=x onerror=alert(1)><b>x</b>.mkv';
     await firstValueFrom(TestBed.inject(TranslocoService).load('en'));
     const notifications = TestBed.inject(NotificationService);
-    notifications.show(createNotification(NotificationLevel.DANGER, 'action.lateFailure', true, { name: markup, error: 'a & b' }));
+    notifications.show(createNotification(NotificationLevel.DANGER, 'action.lateFailure', true, { name: markup, error: 'a &lt; b' }));
     notifications.show(createNotification(
       NotificationLevel.WARNING, Localization.Notification.STATUS_REMOTE_SERVER_ERROR_DETAILS, false, { error: markup },
     ));
@@ -346,7 +346,7 @@ describe('HeaderComponent notification text', () => {
     fixture.detectChanges();
     const header: HTMLElement = fixture.nativeElement;
     expect(header.querySelectorAll('img, b')).toHaveLength(0);
-    expect(header.textContent).toContain(`Action on '${markup}' failed: a & b`);
+    expect(header.textContent).toContain(`Action on '${markup}' failed: a &lt; b`);
     expect(header.textContent).toContain(`Retrying automatically. ${markup}`);
     expect(header.textContent).toContain(`a.json: ${markup}b.json: bad`);
     expect(header.querySelectorAll('br')).toHaveLength(3);
