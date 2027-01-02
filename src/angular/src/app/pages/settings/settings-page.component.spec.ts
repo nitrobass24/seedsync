@@ -202,6 +202,13 @@ describe('SettingsPageComponent connection-field changes invalidate a verified c
     expect(banner.textContent).toBe(error);
   });
 
+  it('shows a generic error when a failed save has no text', () => {
+    component.onSetConfig('lftp', 'remote_address', 'x');
+    setSubject.next({ success: false, data: null, errorMessage: null });
+
+    expect(vi.mocked(TestBed.inject(NotificationService).show).mock.calls[0][0].text).toBe('action.failed');
+  });
+
   it('does not reset connectionVerified for unrelated fields', () => {
     component.onSetConfig('lftp', 'remote_path', '/some/path');
     setSubject.next({ success: true, data: 'lftp.remote_path set to /some/path', errorMessage: null });

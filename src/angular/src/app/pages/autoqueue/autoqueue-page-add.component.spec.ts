@@ -113,4 +113,15 @@ describe('AutoQueuePageComponent adding a pattern (#964)', () => {
       expect(banner.textContent).toBe(expected);
     }
   });
+
+  it('shows a generic error when a failed add or remove has no text', async () => {
+    await submit('first');
+    addRequest('first').flush('Added');
+    await submit('second');
+    addRequest('second').flush(null, { status: 500, statusText: 'Error' });
+    fixture.componentInstance.onRemovePattern({ pattern: 'first' });
+    http.expectOne('/server/autoqueue/remove/first').flush(null, { status: 500, statusText: 'Error' });
+
+    expect(show.mock.calls.map(([notification]) => notification.text)).toEqual(['action.failed', 'action.failed']);
+  });
 });

@@ -18,11 +18,11 @@ export interface WebReaction {
  * Of any other HTML page, such as a proxy's, only the status is shown. The rest of it can quote the
  * request URL, as HttpErrorResponse.message does, and that can hold a password.
  */
-function errorText({ error, status, statusText }: HttpErrorResponse): string | null {
+function errorText({ error, status }: HttpErrorResponse): string | null {
   if (!/^\s*<(!doctype|html)/i.test(error ?? '')) return error;
   const page = new DOMParser().parseFromString(error, 'text/html');
   const message = page.title.startsWith('Error: ') && page.querySelector('pre')?.textContent?.trim();
-  return message || `${status} ${statusText}`;
+  return message || `HTTP error ${status}`;
 }
 
 @Injectable({ providedIn: 'root' })
