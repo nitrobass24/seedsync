@@ -1,18 +1,21 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { TestBed, ComponentFixture } from '@angular/core/testing';
-import { BehaviorSubject, Observable, of, EMPTY, throwError } from 'rxjs';
+import { BehaviorSubject, Observable, Subject, of, EMPTY, throwError } from 'rxjs';
+import { By } from '@angular/platform-browser';
 import { ScrollingModule } from '@angular/cdk/scrolling';
 
 import { FileListComponent } from './file-list.component';
 import { ViewFileService } from '../../services/files/view-file.service';
 import { ViewFileOptionsService } from '../../services/files/view-file-options.service';
+import { ServerStatusService } from '../../services/server/server-status.service';
+import { CommandFailure } from '../../models/server-status';
 import { LoggerService } from '../../services/utils/logger.service';
 import { NotificationService } from '../../services/utils/notification.service';
 import { NotificationLevel } from '../../models/notification';
 import { ViewFile, ViewFileStatus } from '../../models/view-file';
 import { ViewFileOptions, SortMethod } from '../../models/view-file-options';
 import { fileKey } from '../../services/files/file-key';
-import { FileActionEvent } from './file.component';
+import { FileActionEvent, FileComponent } from './file.component';
 import { FileAction } from '../../models/file-action';
 
 interface MockViewFileService {
@@ -82,6 +85,7 @@ describe('FileListComponent', () => {
   let optionsSubject: BehaviorSubject<ViewFileOptions>;
   let mockViewFileService: MockViewFileService;
   let mockNotifService: MockNotificationService;
+  let commandFailed: Subject<CommandFailure>;
 
   beforeEach(async () => {
     filteredFilesSubject = new BehaviorSubject<ViewFile[]>([]);
@@ -109,6 +113,7 @@ describe('FileListComponent', () => {
     };
 
     mockNotifService = { show: vi.fn(), hide: vi.fn() };
+    commandFailed = new Subject<CommandFailure>();
 
     await TestBed.configureTestingModule({
       imports: [FileListComponent, ScrollingModule],
@@ -117,6 +122,7 @@ describe('FileListComponent', () => {
         { provide: ViewFileOptionsService, useValue: { options$: optionsSubject.asObservable() } },
         { provide: LoggerService, useValue: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
         { provide: NotificationService, useValue: mockNotifService },
+        { provide: ServerStatusService, useValue: { commandFailed$: commandFailed } },
       ],
     }).compileComponents();
 
@@ -444,6 +450,42 @@ describe('FileListComponent', () => {
     expect(mockNotifService.show).toHaveBeenCalledTimes(1);
     expect(mockNotifService.show.mock.calls[0][0].level).toBe(NotificationLevel.DANGER);
     expect(event.clearActiveAction).toHaveBeenCalledTimes(1);
+  });
+
+  // --- Failures after the action was accepted ---
+
+  for (const native of [false, true]) {
+    it(`re-enables the row of a delete that fails later, and no other (native scrolling: ${native})`, () => {
+      mockViewFileService.command.mockReturnValue(of({ success: true, data: 'ok', errorMessage: null }));
+      component.useNativeScrolling.set(native);
+      filteredFilesSubject.next(['a', 'b'].map(name => makeViewFile({ name, fullPath: `Show/${name}`, pairId: 'p1' })));
+      fixture.detectChanges();
+      const rows = fixture.debugElement.queryAll(By.directive(FileComponent));
+      for (const row of rows) {
+        const file: FileComponent = row.componentInstance;
+        file.onAction(FileAction.DELETE_REMOTE, file.file());
+        file.onAction(FileAction.DELETE_REMOTE, file.file());
+      }
+      fixture.detectChanges();
+      const spinning = () => rows.map(row => (row.nativeElement as HTMLElement).querySelector('.loading') !== null);
+      expect(spinning()).toEqual([true, true]);
+
+      commandFailed.next({ time: '1', pair_id: 'p1', name: 'Show/b', error: 'denied' });
+      fixture.detectChanges();
+
+      expect(spinning()).toEqual([true, false]);
+      expect(rows[1].componentInstance.canDo(FileAction.DELETE_REMOTE)).toBe(true);
+      const notif = mockNotifService.show.mock.calls[0][0];
+      expect(notif.level).toBe(NotificationLevel.DANGER);
+      expect(notif.text).toBe('action.lateFailure');
+      expect(notif.params).toEqual({ name: 'Show/b', error: 'denied' });
+    });
+  }
+
+  it('shows a banner for a late failure of an item without a row, such as a bulk or automatic delete', () => {
+    commandFailed.next({ time: '1', pair_id: null, name: 'gone', error: 'denied' });
+
+    expect(mockNotifService.show).toHaveBeenCalledTimes(1);
   });
 
   // --- Bulk actions ---

@@ -3,7 +3,7 @@ import { TestBed } from "@angular/core/testing";
 import { ServerStatusService } from "./server-status.service";
 import { StreamDispatchService } from "../base/stream-dispatch.service";
 import { LoggerService } from "../utils/logger.service";
-import { ServerStatus, ServerStatusJson } from "../../models/server-status";
+import { CommandFailure, ServerStatus, ServerStatusJson } from "../../models/server-status";
 import { Localization } from "../../models/localization";
 
 describe("ServerStatusService", () => {
@@ -60,6 +60,7 @@ describe("ServerStatusService", () => {
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,
         no_enabled_pairs: false,
+        latest_command_failure: null,
       },
     };
     service.onEvent("status", JSON.stringify(statusJson));
@@ -82,6 +83,7 @@ describe("ServerStatusService", () => {
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,
         no_enabled_pairs: false,
+        latest_command_failure: null,
       },
     };
     service.onEvent("status", JSON.stringify(statusJson));
@@ -110,6 +112,7 @@ describe("ServerStatusService", () => {
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,
         no_enabled_pairs: false,
+        latest_command_failure: null,
       },
     };
     service.onEvent("status", JSON.stringify(statusJson));
@@ -134,6 +137,7 @@ describe("ServerStatusService", () => {
         latest_remote_scan_failed: false,
         latest_remote_scan_error: null,
         no_enabled_pairs: false,
+        latest_command_failure: null,
       },
     };
     service.onEvent("status", JSON.stringify(statusJson));
@@ -141,5 +145,54 @@ describe("ServerStatusService", () => {
     let result: ServerStatus | undefined;
     service.status$.subscribe((s) => (result = s));
     expect(result!.server.up).toBe(true);
+  });
+
+  describe("commandFailed$", () => {
+    let failures: CommandFailure[];
+
+    beforeEach(() => {
+      failures = [];
+      service.commandFailed$.subscribe((f) => failures.push(f));
+    });
+
+    function sendStatus(time: string | null): void {
+      const statusJson: ServerStatusJson = {
+        server: { up: true, error_msg: "", damaged_files: [] },
+        controller: {
+          latest_local_scan_time: null,
+          latest_remote_scan_time: null,
+          latest_remote_scan_failed: false,
+          latest_remote_scan_error: null,
+          no_enabled_pairs: false,
+          latest_command_failure: time && { time, pair_id: "p1", name: "Show/ep1", error: "denied" } || null,
+        },
+      };
+      service.onEvent("status", JSON.stringify(statusJson));
+    }
+
+    it("should not emit a failure from before the page was loaded", () => {
+      sendStatus("100.5");
+      sendStatus("100.5");
+      expect(failures).toEqual([]);
+    });
+
+    it("should emit each new failure once", () => {
+      sendStatus(null);
+      sendStatus("100.5");
+      sendStatus("100.5");
+      expect(failures).toEqual([{ time: "100.5", pair_id: "p1", name: "Show/ep1", error: "denied" }]);
+      sendStatus("101.5");
+      expect(failures.length).toBe(2);
+    });
+
+    it("should emit after a reconnect only what failed during the disconnect", () => {
+      sendStatus("100.5");
+      service.onDisconnected();
+      sendStatus("100.5");
+      expect(failures).toEqual([]);
+      service.onDisconnected();
+      sendStatus("101.5");
+      expect(failures.length).toBe(1);
+    });
   });
 });

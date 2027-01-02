@@ -67,7 +67,9 @@ Cleanup Local decides what is "local-only" by comparing against the seedbox list
 
 In those cases the button is disabled. Deletions are double-click confirmed, like the delete buttons.
 
-Cleanup Local refuses a folder that is, or sits below, a symlink to somewhere outside the download folder: nothing is removed and an error message is shown.
+Delete Local and Cleanup Local refuse an item that is, or sits below, a symlink to somewhere outside the download folder: nothing is removed and an error message is shown.
+
+A delete or cleanup can also fail while it runs, for example on a file SeedSync has no permission to remove. The Dashboard then shows the error, and the item's buttons work again. What was already removed stays removed.
 
 When two path pairs use the same local folder, Cleanup Local is also refused, with an error message, for a folder the other pair has or had (downloaded earlier, its remote copy since deleted), and while the other pair's remote listing is not available yet: what is missing from one pair's remote may be the other's download. Delete Local still works.
 

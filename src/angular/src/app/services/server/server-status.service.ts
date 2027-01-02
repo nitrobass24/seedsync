@@ -1,10 +1,10 @@
 import { Injectable, inject } from '@angular/core';
-import { BehaviorSubject, Observable } from 'rxjs';
+import { BehaviorSubject, Observable, Subject } from 'rxjs';
 
 import { StreamEventHandler, StreamDispatchService } from '../base/stream-dispatch.service';
 import { LoggerService } from '../utils/logger.service';
 import { Localization } from '../../models/localization';
-import { ServerStatus, ServerStatusJson, serverStatusFromJson } from '../../models/server-status';
+import { CommandFailure, ServerStatus, ServerStatusJson, serverStatusFromJson } from '../../models/server-status';
 
 function disconnectedStatus(errorMessage: string): ServerStatus {
   return {
@@ -29,6 +29,13 @@ export class ServerStatusService implements StreamEventHandler {
 
   readonly status$: Observable<ServerStatus> = this.statusSubject.asObservable();
 
+  // Each status repeats the latest failure. Undefined until the first one, which can be from before the page load
+  private lastFailureTime: string | null | undefined;
+  private readonly commandFailedSubject = new Subject<CommandFailure>();
+
+  /** Each delete or cleanup that failed after its request was answered, once. */
+  readonly commandFailed$: Observable<CommandFailure> = this.commandFailedSubject.asObservable();
+
   constructor() {
     this.streamDispatch.registerHandler(this);
   }
@@ -44,6 +51,13 @@ export class ServerStatusService implements StreamEventHandler {
     try {
       const statusJson: ServerStatusJson = JSON.parse(data);
       this.statusSubject.next(serverStatusFromJson(statusJson));
+
+      const failure = statusJson.controller.latest_command_failure;
+      const isNew = this.lastFailureTime !== undefined && failure?.time !== this.lastFailureTime;
+      this.lastFailureTime = failure?.time ?? null;
+      if (failure && isNew) {
+        this.commandFailedSubject.next(failure);
+      }
     } catch (e) {
       this.logger.error('Failed to parse status event: %O', e);
     }

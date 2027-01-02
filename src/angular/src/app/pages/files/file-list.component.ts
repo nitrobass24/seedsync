@@ -9,6 +9,7 @@ import {
   ViewChild,
   inject,
   signal,
+  viewChildren,
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { AsyncPipe, NgTemplateOutlet } from '@angular/common';
@@ -21,10 +22,12 @@ import { WebReaction } from '../../services/utils/rest.service';
 import { ViewFile } from '../../models/view-file';
 import { ViewFileOptions } from '../../models/view-file-options';
 import { ViewFileOptionsService } from '../../services/files/view-file-options.service';
+import { ServerStatusService } from '../../services/server/server-status.service';
+import { CommandFailure } from '../../models/server-status';
 import { LoggerService } from '../../services/utils/logger.service';
 import { NotificationService } from '../../services/utils/notification.service';
 import { NotificationLevel, createNotification } from '../../models/notification';
-import { viewFileKey } from '../../services/files/file-key';
+import { fileKey, viewFileKey } from '../../services/files/file-key';
 import { flattenVisibleRows, FlatViewFileRow } from '../../services/files/view-file-tree-flatten';
 import { FileAction } from '../../models/file-action';
 import { FileComponent, FileActionEvent, FileCleanupEvent } from './file.component';
@@ -42,6 +45,7 @@ const MOBILE_FILE_LIST_QUERY = '(max-width: 600px)';
 })
 export class FileListComponent implements AfterViewInit, OnDestroy {
   @ViewChild(CdkVirtualScrollViewport) viewport?: CdkVirtualScrollViewport;
+  private readonly rows = viewChildren(FileComponent);
 
   private readonly logger = inject(LoggerService);
   private readonly viewFileService = inject(ViewFileService);
@@ -85,6 +89,9 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
     this.files.pipe(takeUntilDestroyed()).subscribe((rows) => {
       this.latestVisibleKeys = rows.map((row) => viewFileKey(row.file));
     });
+
+    inject(ServerStatusService).commandFailed$.pipe(takeUntilDestroyed())
+      .subscribe((failure) => this.onCommandFailed(failure));
 
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
 
@@ -203,6 +210,14 @@ export class FileListComponent implements AfterViewInit, OnDestroy {
       next: (data) => this.handleActionResponse(data, event),
       error: (err) => this.handleActionError(err, event),
     });
+  }
+
+  // The request was answered when the delete or cleanup started. Look the row up now: it may
+  // have been recycled for another file since, and the failure can arrive before the answer.
+  private onCommandFailed({ pair_id, name, error }: CommandFailure): void {
+    const key = fileKey(pair_id, name);
+    const row = this.rows().find((r) => viewFileKey(r.file()) === key);
+    this.failAction('action.lateFailure', { clearActiveAction: () => row?.clearActiveAction() }, { name, error });
   }
 
   private handleActionResponse(reaction: WebReaction, event: Pick<FileActionEvent, 'clearActiveAction'>): void {

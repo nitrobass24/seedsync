@@ -98,6 +98,18 @@ describe("NotificationService", () => {
     expect(result).toEqual([n1]);
   });
 
+  it("should hide the notification with the same params", () => {
+    const n1 = { ...makeNotification(NotificationLevel.DANGER, "same", 1000), params: { name: "a" } };
+    const n2 = { ...makeNotification(NotificationLevel.DANGER, "same", 2000), params: { name: "b" } };
+    service.show(n1);
+    service.show(n2);
+    service.hide(n1);
+
+    let result: Notification[] | undefined;
+    service.notifications$.subscribe((n) => (result = n));
+    expect(result).toEqual([n2]);
+  });
+
   it("should be a no-op when hiding non-existent notification", () => {
     const n1 = makeNotification(NotificationLevel.INFO, "exists", 1000);
     const nonExistent = makeNotification(NotificationLevel.DANGER, "ghost", 2000);

@@ -1,5 +1,5 @@
 <div id="header">
-  @for (notif of notifications$ | async; track notif.timestamp) {
+  @for (notif of notifications$ | async; track notif) {
     <div class="alert"
          [class.alert-danger]="notif.level === NotificationLevel.DANGER"
          [class.alert-warning]="notif.level === NotificationLevel.WARNING"

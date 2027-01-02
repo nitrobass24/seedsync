@@ -28,7 +28,8 @@ export class NotificationService {
 
   hide(notification: Notification): void {
     const index = this.notifications.findIndex(
-      (n) => n.level === notification.level && n.text === notification.text,
+      (n) => n.level === notification.level && n.text === notification.text &&
+        JSON.stringify(n.params) === JSON.stringify(notification.params),
     );
     if (index >= 0) {
       this.notifications = [
