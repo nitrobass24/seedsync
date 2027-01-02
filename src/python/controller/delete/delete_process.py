@@ -82,19 +82,20 @@ class DeleteLocalProcess(AppOneShotProcess):
     def __delete_under(self, local_path: str) -> None:
         file_path = os.path.join(local_path, self.__file_name)
         self.logger.debug(f"Deleting local file {self.__file_name}")
-        deleted = False
-        if os.path.isfile(file_path):
-            os.remove(file_path)
-            deleted = True
-        elif os.path.exists(file_path):
-            shutil.rmtree(file_path)
-            deleted = True
-        for path in _lftp_partial_files(file_path):
-            if is_contained(local_path, path):
-                os.remove(path)
-                deleted = True
-        if not deleted:
+        targets = [file_path] if os.path.exists(file_path) else []
+        targets += [path for path in _lftp_partial_files(file_path) if is_contained(local_path, path)]
+        if not targets:
             self.logger.error(f"Failed to delete non-existing file: {file_path}")
+        for path in targets:
+            try:
+                if os.path.isfile(path):
+                    os.remove(path)
+                else:
+                    shutil.rmtree(path)
+            except FileNotFoundError:
+                # An overlapping delete can get there first
+                if os.path.lexists(path):
+                    raise
 
 
 class CleanupLocalProcess(AppOneShotProcess):
