@@ -34,8 +34,11 @@ def is_later_rar_part(archive_path: str) -> bool:
     the first one; on their own they give a damaged copy of the same output.
     The header decides, as a complete archive can be named "Dune.Part2.rar" too.
     """
-    with open(archive_path, "rb") as f:
-        header = f.read(64)
+    try:
+        with open(archive_path, "rb") as f:
+            header = f.read(64)
+    except OSError:  # left to the extraction to report
+        return False
     if header.startswith(b"Rar!\x1a\x07\x00"):  # RAR4
         flags = int.from_bytes(header[10:12], "little")
         # Part of a set, and not marked as its first. RAR before 3.0 didn't mark that one, so an

@@ -37,10 +37,6 @@ class TestExtractDispatch(unittest.TestCase):
         extract_patcher = patch("controller.extract.dispatch.Extract")
         self.addCleanup(extract_patcher.stop)
         mock_extract_module = extract_patcher.start()
-        # The archive paths in these tests don't exist, so there is no header to read
-        later_part_patcher = patch("controller.extract.dispatch.is_later_rar_part", return_value=False)
-        self.addCleanup(later_part_patcher.stop)
-        later_part_patcher.start()
         self.mock_is_archive = mock_extract_module.is_archive
         self.mock_extract_archive = mock_extract_module.extract_archive
 
