@@ -4,7 +4,7 @@ import json
 import unittest
 from datetime import UTC, datetime
 
-from common import DamagedFile, Status
+from common import CommandFailure, DamagedFile, Status
 from web.serialize import SerializeStatus
 
 from .test_serialize import parse_stream
@@ -107,3 +107,17 @@ class TestSerializeStatus(unittest.TestCase):
         out = parse_stream(serialize.status(status))
         data = json.loads(out["data"])
         self.assertEqual("remote server went boom", data["controller"]["latest_remote_scan_error"])
+
+    def test_controller_status_latest_command_failure(self):
+        serialize = SerializeStatus()
+        status = Status()
+        data = json.loads(parse_stream(serialize.status(status))["data"])
+        self.assertIsNone(data["controller"]["latest_command_failure"])
+
+        time = datetime(2018, 11, 9, 21, 40, 18, 250000, tzinfo=UTC)
+        status.controller.latest_command_failure = CommandFailure(time, "pair", "Show/ep1", "denied")
+        data = json.loads(parse_stream(serialize.status(status.copy()))["data"])
+        self.assertEqual(
+            {"time": "1541799618.25", "pair_id": "pair", "name": "Show/ep1", "error": "denied"},
+            data["controller"]["latest_command_failure"],
+        )

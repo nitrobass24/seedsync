@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from datetime import datetime
 from queue import Queue
 
-from common import AppOneShotProcess, Constants, Context, MultiprocessingLogger, UnrecoverableError
+from common import AppOneShotProcess, CommandFailure, Constants, Context, MultiprocessingLogger, UnrecoverableError
 from lftp import LftpError
 from model import ModelError, ModelFile, is_nested_name
 from system import SystemScanner, SystemScannerError
@@ -688,6 +688,7 @@ class CommandPipeline:
             filename=command.filename,
             deletes_local_of=pc,
             deletes_all=True,
+            pair_id=pc.pair_id,
         )
         self.active_command_processes.append(command_wrapper)
         for checked in checked_pairs:
@@ -791,7 +792,10 @@ class CommandPipeline:
         if process is None:
             return False
         command_wrapper = CommandProcessWrapper(
-            process=process, post_callback=pc.remote_scan_process.force_scan, filename=command.filename
+            process=process,
+            post_callback=pc.remote_scan_process.force_scan,
+            filename=command.filename,
+            pair_id=pc.pair_id,
         )
         self.active_command_processes.append(command_wrapper)
         return True
@@ -875,7 +879,11 @@ class CommandPipeline:
         if process is None:
             return False
         command_wrapper = CommandProcessWrapper(
-            process=process, post_callback=post_callback, filename=command.filename, deletes_local_of=pc
+            process=process,
+            post_callback=post_callback,
+            filename=command.filename,
+            deletes_local_of=pc,
+            pair_id=pc.pair_id,
         )
         self.active_command_processes.append(command_wrapper)
         return True
@@ -1071,8 +1079,8 @@ class CommandPipeline:
         return f"The staging copy of '{name}' has not been scanned yet, try again in a moment"
 
     def has_active_command(self, root: str) -> bool:
-        """True while a delete or cleanup of `root`, or of something in it, runs. They don't
-        record their pair: another pair's root of the same name counts too."""
+        """True while a delete or cleanup of `root`, or of something in it, runs. Another
+        pair's root of the same name counts too."""
         return any(cp.filename.split("/", 1)[0] == root for cp in self.active_command_processes)
 
     def cleanup(self):
@@ -1088,12 +1096,18 @@ class CommandPipeline:
                 command_process.post_callback()
                 try:
                     command_process.process.propagate_exception()
-                except Exception:
+                except Exception as exc:
                     self._logger.error(
                         "Command process failed for '%s': %s",
                         command_process.filename,
                         command_process.process.name,
                         exc_info=True,
+                    )
+                    self._context.status.controller.latest_command_failure = CommandFailure(
+                        time=datetime.now(),
+                        pair_id=command_process.pair_id,
+                        name=command_process.filename,
+                        error=str(exc) or type(exc).__name__,
                     )
         self.active_command_processes = still_active_processes
 

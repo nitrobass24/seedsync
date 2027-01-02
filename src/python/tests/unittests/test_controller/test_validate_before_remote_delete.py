@@ -70,7 +70,7 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
         self.config.validate.auto_validate = auto_validate
         context = MagicMock()
         context.config = self.config
-        context.status = Status()
+        context.status = self.status = Status()
         context.args.umask = None
         context.path_pairs_config = PathPairsConfig()
         context.logger = logging.getLogger(self.__class__.__name__)
@@ -940,6 +940,55 @@ class TestValidateBeforeRemoteDelete(unittest.TestCase):
             delete_process.assert_not_called()
             self.assertEqual({}, self.pc.deleted_since_scan)
             self.assertEqual(S.VALIDATED, self._cycle(local=folder)[0])
+
+    def _end_command(self, action, filename: str, pair_id: str | None, error: Exception | None):
+        """Run a delete or cleanup whose process ends with `error`. Returns what the status reports"""
+        process = MagicMock()
+        process.return_value.is_alive.return_value = False
+        process.return_value.propagate_exception.side_effect = error
+        with patch.multiple(
+            "controller.command_pipeline",
+            DeleteLocalProcess=process,
+            DeleteRemoteProcess=process,
+            CleanupLocalProcess=process,
+        ):
+            self._command(action, filename, pair_id).on_success.assert_called_once_with()
+        self.pipeline.cleanup()
+        return self.status.controller.latest_command_failure
+
+    def test_failed_command_is_reported_in_the_status(self):
+        """The web reply went out when the process started (#914)"""
+        for action in (Action.DELETE_LOCAL, Action.DELETE_REMOTE, Action.CLEANUP_LOCAL):
+            with self.subTest(action=action):
+                self._build()
+                self.pc.local_path = "/elsewhere"  # or Cleanup Local is refused in a shared folder
+                sub = SystemFile("Sub", 10, True)
+                sub.add_child(SystemFile("ep1", 10))
+                remote = SystemFile("Show", 10, True)
+                remote.add_child(sub)
+                sub = SystemFile("Sub", 15, True)
+                sub.add_child(SystemFile("ep1", 10))
+                sub.add_child(SystemFile("extra", 5))
+                local = SystemFile("Show", 15, True)
+                local.add_child(sub)
+                self._other([remote], [local])
+                self._cycle(remote=[remote], local=[local])
+
+                before = datetime.now()
+                failure = self._end_command(action, "Show/Sub", "other", OSError(66, "Directory not empty", "ep1"))
+
+                assert failure is not None
+                self.assertEqual(
+                    ("other", "Show/Sub", "[Errno 66] Directory not empty: 'ep1'"),
+                    (failure.pair_id, failure.name, failure.error),
+                )
+                self.assertGreaterEqual(failure.time, before)
+
+    def test_successful_command_reports_nothing(self):
+        folder = [_folder(ep1=10)]
+        self._cycle(remote=folder, local=folder)
+        for action in (Action.DELETE_LOCAL, Action.DELETE_REMOTE):
+            self.assertIsNone(self._end_command(action, "Show", None, None))
 
     def _build_for_start_failure(self):
         self._build(auto_validate=False)

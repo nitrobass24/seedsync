@@ -11,6 +11,7 @@ from .serialize import Serialize
 class SerializeStatusJson:
     @staticmethod
     def status(status: Status) -> str:
+        failure = status.controller.latest_command_failure
         json_dict = {
             "server": {
                 "up": status.server.up,
@@ -31,6 +32,9 @@ class SerializeStatusJson:
                 "latest_remote_scan_failed": status.controller.latest_remote_scan_failed,
                 "latest_remote_scan_error": status.controller.latest_remote_scan_error,
                 "no_enabled_pairs": status.controller.no_enabled_pairs,
+                "latest_command_failure": (
+                    {**asdict(failure), "time": str(failure.time.timestamp())} if failure else None
+                ),
             },
         }
         return json.dumps(json_dict)
