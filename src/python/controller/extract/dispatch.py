@@ -109,21 +109,6 @@ class ExtractDispatch:
                 return fallback, True
         return None, False
 
-    @staticmethod
-    def __resolve_single_archive(req: ExtractRequest) -> tuple[str, bool]:
-        """As __resolve_archive_path, for a single file: it must exist locally and be an archive of its own."""
-        model_file = req.model_file
-        if model_file.local_size in (None, 0):
-            raise ExtractDispatchError(f"File does not exist locally: {model_file.name}")
-        archive_full_path, is_fallback = ExtractDispatch.__resolve_archive_path(
-            model_file.name, req.local_path, req.local_path_fallback
-        )
-        if not archive_full_path:
-            raise ExtractDispatchError(f"File is not an archive: {model_file.name}")
-        if is_later_rar_part(archive_full_path):
-            raise ExtractDispatchError(f"Not the first part of a RAR set: {model_file.name}")
-        return archive_full_path, is_fallback
-
     def extract(self, req: ExtractRequest):
         model_file = req.model_file
         self.logger.debug(f"Received extract for {model_file.name}")
@@ -167,7 +152,14 @@ class ExtractDispatch:
             else:
                 raise ExtractDispatchError(f"Directory does not contain any archives: {model_file.name}")
         else:
-            archive_full_path, is_fallback = self.__resolve_single_archive(req)
+            # For a single file, it must exist locally and must be an archive
+            if model_file.local_size in (None, 0):
+                raise ExtractDispatchError(f"File does not exist locally: {model_file.name}")
+            archive_full_path, is_fallback = self.__resolve_archive_path(
+                model_file.name, req.local_path, req.local_path_fallback
+            )
+            if not archive_full_path:
+                raise ExtractDispatchError(f"File is not an archive: {model_file.name}")
             base_out = (req.out_dir_path_fallback or req.out_dir_path) if is_fallback else req.out_dir_path
             task.add_archive(archive_path=archive_full_path, out_dir_path=base_out)
             self.__task_queue.put(task)
@@ -188,6 +180,10 @@ class ExtractDispatch:
                 completed = True
 
                 try:
+                    # Only now: while it waits it is pending, and so kept in staging, where the first part needs it
+                    if not task.root_is_dir and is_later_rar_part(task.archive_paths[0][0]):
+                        raise ExtractDispatchError(f"Not the first part of a RAR set: {task.root_name}")
+
                     for archive_path, out_dir_path in task.archive_paths:
                         if self.__worker_shutdown.is_set():
                             # exit early

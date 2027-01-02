@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import timeout_decorator
 
-from controller.extract import Extract, ExtractDispatch, ExtractDispatchError, ExtractRequest
+from controller.extract import Extract, ExtractDispatch, ExtractRequest
 from model import ModelFile
 
 # The first 32 bytes of files made by rar 7.01 (RAR5) and rar 6.23 -ma4 (RAR4)
@@ -27,6 +27,8 @@ RAR4_SINGLE = bytes.fromhex("526172211a0700cf907300000d0000000000000047627460902
 RAR4_PART_1 = bytes.fromhex("526172211a07005a6e7311010d00000000000000dc9d7462902e00aa8f0100e0")
 RAR4_PART_2 = bytes.fromhex("526172211a0700197a7311000d000000000000007c797463902e00aa8f0100e0")
 RAR4_OLD_NAMES_PART_1 = bytes.fromhex("526172211a0700b2ef7301010d00000000000000dc9d7462902e00aa8f0100e0")
+# Before RAR 3.0 the first volume had no flag for that: header made from the one above
+RAR2_PART_1 = bytes.fromhex("526172211a0700f1fb7301000d00000000000000dc9d7462902e00aa8f0100e0")
 RAR4_R00 = bytes.fromhex("526172211a0700f1fb7301000d000000000000007c797463902e00aa8f0100e0")
 
 
@@ -101,53 +103,112 @@ class TestArchiveDetection(unittest.TestCase):
             self.assertTrue(done.wait(5))
         self.assertEqual([archive], [call.kwargs["archive_path"] for call in extract_archive.call_args_list])
 
-    def test_later_part_of_a_rar_set_is_refused(self):
-        # Extracting it would overwrite the good output of the first part with a damaged copy (#1017)
-        for name, content in (
-            ("rar5.part2.rar", RAR5_PART_2),
-            ("rar5.part03.rar", RAR5_PART_3),
-            ("RAR4.PART2.RAR", RAR4_PART_2),
-            ("rar4.r00", RAR4_R00),
-        ):
-            with self.subTest(name):
-                self._write(name, content)
-                dispatch = ExtractDispatch()
-                with self.assertRaises(ExtractDispatchError) as ctx:
-                    dispatch.extract(self._request(name))
-                self.assertEqual(f"Not the first part of a RAR set: {name}", str(ctx.exception))
-                self.assertEqual([], dispatch.status())
+    def _start_dispatch(self) -> tuple[ExtractDispatch, MagicMock, threading.Semaphore]:
+        """Returns a running dispatch, its listener, and a semaphore released for each result."""
+        results = threading.Semaphore(0)
+        listener = MagicMock()
+        listener.extract_completed.side_effect = lambda *_: results.release()
+        listener.extract_failed.side_effect = lambda *_: results.release()
+        dispatch = ExtractDispatch()
+        dispatch.add_listener(listener)
+        dispatch.start()
+        self.addCleanup(dispatch.stop)
+        return dispatch, listener, results
 
-    def test_archives_that_can_be_extracted_are_accepted(self):
-        for name, content in (
-            ("a.part1.rar", RAR5_PART_1),
-            ("b.part01.rar", RAR5_PART_1),
-            ("c.part1.rar", RAR4_PART_1),
-            ("d.rar", RAR4_OLD_NAMES_PART_1),  # next to d.r00
-            ("e.rar", RAR5_SINGLE),
-            # Complete archives that only look like a later part
-            ("Dune.Part2.rar", RAR5_SINGLE),
-            ("Dune.Part2.RAR", RAR4_SINGLE),
-            ("Dune.Part3.rar", RAR4_OLD_NAMES_PART_1),  # next to Dune.Part3.r00
-            # Cut off in its header: left to 7z to report
-            ("cut.part2.rar", RAR5_PART_2[:13]),
-            ("f.zip", b"PK\x03\x04"),
-            ("g.7z", b"7z\xbc\xaf\x27\x1c"),
-            ("h.7z.001", b"7z\xbc\xaf\x27\x1c"),
-            ("i.zip.001", b"PK\x03\x04"),
-            ("j.tar", self._tar("w")),
-            ("k.tar.gz", self._tar("w:gz")),
-            ("l.tgz", self._tar("w:gz")),
-            ("m.tar.bz2", self._tar("w:bz2")),
-            ("n.tar.xz", self._tar("w:xz")),
-            ("o.gz", gzip.compress(b"data")),
-            ("p.bz2", bz2.compress(b"data")),
-            ("q.xz", lzma.compress(b"data")),
-        ):
-            with self.subTest(name):
-                self._write(name, content)
-                dispatch = ExtractDispatch()
+    @timeout_decorator.timeout(10)
+    def test_later_part_waits_for_its_turn_and_then_fails(self):
+        # Extracting it would overwrite the good output of the first part with a damaged copy (#1017).
+        # It waits, as its pending extraction keeps it in staging, where the first part needs it
+        self._write("blocker.zip", b"PK\x03\x04")
+        self._write("movie.part2.rar", RAR5_PART_2)
+        running, finish = threading.Event(), threading.Event()
+        self.addCleanup(finish.set)
+
+        def fake_extract(archive_path: str, out_dir_path: str):
+            running.set()
+            finish.wait(5)
+
+        with patch.object(Extract, "extract_archive", side_effect=fake_extract) as extract_archive:
+            dispatch, listener, results = self._start_dispatch()
+            dispatch.extract(self._request("blocker.zip"))
+            self.assertTrue(running.wait(5))
+            dispatch.extract(self._request("movie.part2.rar"))
+            self.assertEqual(["blocker.zip", "movie.part2.rar"], [status.name for status in dispatch.status()])
+            listener.extract_failed.assert_not_called()
+            finish.set()
+            self.assertTrue(results.acquire(timeout=5) and results.acquire(timeout=5))
+        listener.extract_completed.assert_called_once_with("blocker.zip", False, None)
+        listener.extract_failed.assert_called_once_with("movie.part2.rar", False, None)
+        extract_archive.assert_called_once()
+
+    @timeout_decorator.timeout(20)
+    def test_later_parts_are_refused_whatever_their_name(self):
+        files = {
+            "a.part2.rar": RAR5_PART_2,
+            "b.part03.rar": RAR5_PART_3,
+            "c-part2.rar": RAR5_PART_2,
+            "d_part2.rar": RAR5_PART_2,
+            "part2.rar": RAR5_PART_2,
+            "e.vol2.rar": RAR5_PART_2,
+            "F.PART2.RAR": RAR4_PART_2,
+            "g-part2.rar": RAR4_PART_2,
+            "h.vol2.rar": RAR4_PART_2,
+            "i.r00": RAR4_R00,
+        }
+        self.assertEqual(([], list(files)), self._results(files))
+
+    @timeout_decorator.timeout(10)
+    def test_part_that_disappears_is_a_failed_extraction(self):
+        dispatch, listener, results = self._start_dispatch()
+        with patch.object(Extract, "is_archive", return_value=True):  # it was there a moment ago
+            dispatch.extract(self._request("gone.part2.rar"))
+        self.assertTrue(results.acquire(timeout=5))
+        listener.extract_failed.assert_called_once_with("gone.part2.rar", False, None)
+
+    def _results(self, files: dict[str, bytes]) -> tuple[list[str], list[str]]:
+        """Extracts each file as an item of its own. Returns those given to 7z, and those refused."""
+        for name, content in files.items():
+            self._write(name, content)
+        with patch.object(Extract, "extract_archive") as extract_archive:
+            dispatch, listener, results = self._start_dispatch()
+            for name in files:
                 dispatch.extract(self._request(name))
-                self.assertEqual([name], [status.name for status in dispatch.status()])
+            for name in files:
+                self.assertTrue(results.acquire(timeout=5), name)
+        return (
+            [os.path.basename(call.kwargs["archive_path"]) for call in extract_archive.call_args_list],
+            [call.args[0] for call in listener.extract_failed.call_args_list],
+        )
+
+    @timeout_decorator.timeout(20)
+    def test_archives_that_can_be_extracted_are_extracted(self):
+        files = {
+            "a.part1.rar": RAR5_PART_1,
+            "b.part01.rar": RAR5_PART_1,
+            "c.part1.rar": RAR4_PART_1,
+            "d.rar": RAR4_OLD_NAMES_PART_1,  # next to d.r00
+            "Dune.Part1.rar": RAR2_PART_1,  # next to Dune.Part1.r00
+            "e.rar": RAR5_SINGLE,
+            # Complete archives that only look like a later part
+            "Dune.Part2.rar": RAR5_SINGLE,
+            "Dune4.Part2.rar": RAR4_SINGLE,
+            "Dune.Part3.rar": RAR4_OLD_NAMES_PART_1,  # next to Dune.Part3.r00
+            # Cut off in its header: left to 7z to report
+            "cut.part2.rar": RAR5_PART_2[:13],
+            "f.zip": b"PK\x03\x04",
+            "g.7z": b"7z\xbc\xaf\x27\x1c",
+            "h.7z.001": b"7z\xbc\xaf\x27\x1c",
+            "i.zip.001": b"PK\x03\x04",
+            "j.tar": self._tar("w"),
+            "k.tar.gz": self._tar("w:gz"),
+            "l.tgz": self._tar("w:gz"),
+            "m.tar.bz2": self._tar("w:bz2"),
+            "n.tar.xz": self._tar("w:xz"),
+            "o.gz": gzip.compress(b"data"),
+            "p.bz2": bz2.compress(b"data"),
+            "q.xz": lzma.compress(b"data"),
+        }
+        self.assertEqual((list(files), []), self._results(files))
 
     @staticmethod
     def _tar(mode: str) -> bytes:

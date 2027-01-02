@@ -1,7 +1,6 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import os
-import re
 import subprocess
 import tarfile
 
@@ -35,13 +34,16 @@ def is_later_rar_part(archive_path: str) -> bool:
     the first one; on their own they give a damaged copy of the same output.
     The header decides, as a complete archive can be named "Dune.Part2.rar" too.
     """
-    if not re.search(r"\.(part\d+\.rar|r\d{2,})$", archive_path, re.IGNORECASE):
+    try:
+        with open(archive_path, "rb") as f:
+            header = f.read(64)
+    except OSError:  # left to the extraction to report
         return False
-    with open(archive_path, "rb") as f:
-        header = f.read(64)
     if header.startswith(b"Rar!\x1a\x07\x00"):  # RAR4
         flags = int.from_bytes(header[10:12], "little")
-        return flags & 0x0101 == 0x0001  # part of a set, and not its first
+        # Part of a set, and not marked as its first. RAR before 3.0 didn't mark that one, so an
+        # x.rar only counts if the set has x.part2.rar names (0x10), and not x.r00 names
+        return flags & 0x0101 == 0x0001 and (bool(flags & 0x10) or not archive_path.lower().endswith(".rar"))
     if not header.startswith(b"Rar!\x1a\x07\x01\x00"):
         return False
     # RAR5: numbers of 7 bits per byte, lowest first, with the high bit set on all but the last byte
