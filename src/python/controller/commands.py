@@ -17,6 +17,9 @@ from collections.abc import Callable
 from enum import Enum
 
 from common import AppOneShotProcess
+from model import ModelFile
+
+from .pair_context import PairContext
 
 
 class Command:
@@ -49,10 +52,24 @@ class Command:
             """Called on action failure"""
             pass
 
-    def __init__(self, action: Action, filename: str, pair_id: str | None = None):
+    def __init__(
+        self,
+        action: Action,
+        filename: str,
+        pair_id: str | None = None,
+        auto: bool = False,
+        recheck: Callable[[ModelFile], bool] | None = None,
+    ):
         self.action = action
         self.filename = filename
         self.pair_id = pair_id
+        # Sent by AutoQueue: nobody waits for the answer, and it isn't sent again
+        self.auto = auto
+        # Must still hold for the file when the command runs, which can be cycles later
+        self.recheck = recheck
+        # Its process could not be started: how long it waits, and until when (time.monotonic)
+        self.retry_delay = 0
+        self.not_before = 0.0
         self.callbacks: list[Command.ICallback] = []
 
     def add_callback(self, callback: ICallback):
@@ -62,12 +79,25 @@ class Command:
 class CommandProcessWrapper:
     """
     Wraps any one-shot command processes launched by the controller
+
+    ``deletes_local_of`` is the pair whose local copy of ``filename`` the process
+    deletes from, None when it deletes nothing locally. ``deletes_all`` tells a
+    Delete Local, which removes all of ``filename``, from a Cleanup Local.
     """
 
-    def __init__(self, process: AppOneShotProcess, post_callback: Callable[[], None], filename: str):
+    def __init__(
+        self,
+        process: AppOneShotProcess,
+        post_callback: Callable[[], None],
+        filename: str,
+        deletes_local_of: PairContext | None = None,
+        deletes_all: bool = False,
+    ):
         self.process = process
         self.post_callback = post_callback
         self.filename = filename
+        self.deletes_local_of = deletes_local_of
+        self.deletes_all = deletes_all
 
 
 MAX_CONCURRENT_COMMAND_PROCESSES = 8

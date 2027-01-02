@@ -125,6 +125,23 @@ class TestRequestLoggingMiddleware(unittest.TestCase):
         # log_ctx.output[0] — other loggers might emit lines first under load.
         self.assertTrue(any("GET" in o and "/test/path" in o and "200" in o for o in log_ctx.output))
 
+    def test_masks_the_value_of_a_settings_save(self):
+        """The value can be a password, API key or webhook URL (#920)."""
+        logger = logging.getLogger("test_request_logging_mask")
+        middleware = _RequestLoggingMiddleware(lambda environ, start_response: [b"ok"], logger)
+        prefix = "/server/config/set/lftp/remote_password/"
+        for path, logged in (
+            (prefix + "S3CRET", prefix + "***"),
+            (prefix + "a/S3CRET/b", prefix + "***"),
+            (prefix + "a\nS3CRET", prefix + "***"),
+            ("/server/config/get", "/server/config/get"),
+            ("/server/command/queue/a/b/c/d", "/server/command/queue/a/b/c/d"),
+        ):
+            with self.subTest(path=path), self.assertLogs(logger, level="DEBUG") as log_ctx:
+                middleware({"REQUEST_METHOD": "GET", "PATH_INFO": path}, MagicMock())
+            self.assertIn(f"GET {logged} - ", log_ctx.output[0])
+            self.assertNotIn("S3CRET", log_ctx.output[0])
+
     def test_logs_even_on_app_error(self):
         """Duration is logged even when the app raises."""
         logger = logging.getLogger("test_request_logging_error")

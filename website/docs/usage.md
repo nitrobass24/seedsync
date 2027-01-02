@@ -44,10 +44,12 @@ The Dashboard lists files and folders on the remote server and the local machine
 - **Stop** — stop a queued or in-progress transfer.
 - **Extract** — extract a downloaded archive.
 - **Validate** — checksum-compare the local copy against the remote (needs the file on both sides).
-- **Delete Local** — remove the item **entirely** from the local machine. The remote copy is untouched, so it can be re-queued later.
+- **Delete Local** — remove the item **entirely** from the local machine. The remote copy is untouched, so it can be re-queued later. An item can't be queued while a Delete Local or Cleanup Local of it, or of something inside or above it, is still running.
 - **Cleanup Local** *(folders only)* — remove only **local-only content** inside a folder: files and subfolders that exist on the local machine but no longer exist on the seedbox (extraction leftovers, samples the remote reaped, stray files). Everything still mirrored on the remote is kept, and the folder itself is never removed.
 - **Delete Remote** — remove the item from the seedbox.
 - **Multi-select** files using checkboxes, then apply bulk actions (queue, stop, delete).
+
+While an item is queued or downloading, Extract, Delete and Cleanup of it are refused. This already applies in the moment before the Dashboard shows the new transfer (about a second, longer while lftp is not responding): these commands, and another Queue, are then refused with a "was just queued" message, also for anything inside or above the item.
 
 ### Cleanup Local vs Delete Local
 
@@ -65,6 +67,12 @@ Cleanup Local decides what is "local-only" by comparing against the seedbox list
 
 In those cases the button is disabled. Deletions are double-click confirmed, like the delete buttons.
 
+Cleanup Local refuses a folder that is, or sits below, a symlink to somewhere outside the download folder: nothing is removed and an error message is shown.
+
+When two path pairs use the same local folder, Cleanup Local is also refused, with an error message, for a folder the other pair has or had (downloaded earlier, its remote copy since deleted), and while the other pair's remote listing is not available yet: what is missing from one pair's remote may be the other's download. Delete Local still works.
+
+A path pair doesn't run in its local folder while it is disabled, or until the next restart if it is new, was just enabled or had its Local Path changed. The folder isn't scanned for it then, so SeedSync can't tell which files are its. Cleanup Local is refused, with an error message, for a folder that is inside, contains, or is the local folder of such a pair. Restart if the pair is new, was just enabled or had its Local Path changed. If you no longer need it, delete it or change its folder.
+
 ### Nested folder navigation
 
 By default the Dashboard works on top-level items only: queueing a folder transfers everything in it. Turn on **Settings → Other Settings → Enable nested folder navigation** to work inside folders.
@@ -79,7 +87,19 @@ With it on:
 
 **Extract** and **Validate** are not available on nested items; use them on the top-level folder.
 
-With the [staging directory](./configuration.md#staging-directory) on, a nested download lands in staging and is moved to the final folder once all of its files are complete. A stopped nested download stays in staging until it is queued again or deleted.
+With the [staging directory](./configuration.md#staging-directory) on, a nested download lands in staging and is moved to the final folder once all of its files are complete. A stopped nested download stays in staging until it is queued again or deleted. So does one, stopped or finished, whose remote copy is gone before it is moved: it stays listed, and Delete Local on it removes it.
+
+Extracting the top-level folder leaves such an item out, except in two cases. Extraction then tries an archive in it, and fails if that is only partly downloaded:
+
+- The top-level folder was queued too, and its own download is still in staging.
+- The archive is in a folder that was itself queued as a nested download, and the final folder or the remote still has that folder too.
+
+There are cases where the item can't be removed from the Dashboard directly:
+
+- **Its folders** can be used to remove it too, but not one that is still on the remote and has nothing in the final folder: Delete Local and Cleanup Local are refused there with "does not exist locally". Delete the item itself. With nested folder navigation off, turn it on for that, or delete the item from the staging folder by hand.
+- **If its top-level folder was downloaded earlier** and is by now gone from both the final folder and the remote, the item can be hidden until SeedSync is restarted.
+
+Cleanup Local on a folder that is in both places removes it along with the other local-only content.
 
 ## AutoQueue
 
@@ -87,7 +107,8 @@ AutoQueue can automatically queue new files discovered on the remote server.
 
 - **Patterns only** lets you limit auto-queueing to specific matches.
 - **Auto extract** automatically extracts archives after download completes.
-- **Delete from remote after download** automatically removes files from the remote server after download, keeping your seedbox from filling up. When both auto-extract and delete-from-remote are enabled, extraction always runs before deletion.
+- **Delete from remote after download** automatically removes files from the remote server after download, keeping your seedbox from filling up. When both auto-extract and delete-from-remote are enabled, extraction runs before deletion. With auto-validate on, deletion waits for validation to pass instead. The remote copy is kept if any file in the item is larger locally than on the remote server; see [AutoQueue settings](./configuration.md#autoqueue).
+- An automatic queue waits for a running Cleanup Local of the item, or a Delete Local or Cleanup Local of something inside it, to end; it is skipped if the item itself is being deleted locally, so queue it by hand if you still want it.
 - Patterns are managed from the AutoQueue page.
 
 ## Staging Directory
@@ -123,9 +144,9 @@ If you sync from multiple remote directories, configure **Path Pairs** in Settin
 SeedSync can verify downloaded files match their remote originals using checksums.
 
 - **Inline verification** runs automatically during transfer (enabled by default via LFTP's `xfer:verify`).
-- **Post-download validation** is an optional second check that compares checksums via SSH after the file is on disk. Enable it in Settings under **Integrity Check**.
+- **Post-download validation** is an optional second check that compares checksums via SSH after the file is on disk. It checks every remote file; local-only files, and excluded files that were not downloaded, are ignored. Enable it in Settings under **Integrity Check**.
 
-When post-download validation is enabled, a **Validate** button appears next to downloaded files. Click it to verify a file on demand. Files are marked **Validated** or **Corrupt** based on the result.
+When post-download validation is enabled, a **Validate** button appears next to downloaded files. Click it to verify a file on demand. Files are marked **Validated** or **Corrupt** based on the result. With auto-validate and **Delete from remote after download** both on, the remote copy is deleted only once the file is **Validated**.
 
 See [Configuration](./configuration.md#integrity-check) for setup details.
 

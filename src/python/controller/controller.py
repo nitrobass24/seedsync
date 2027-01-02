@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Set
 
-from common import AppProcess, Constants, Context, MultiprocessingLogger
-from lftp import Lftp
+from common import AppProcess, Constants, Context, MultiprocessingLogger, PathPair
+from lftp import Lftp, LftpError
 from model import IModelListener, Model, ModelFile
 
-from .command_pipeline import CommandPipeline
+from .command_pipeline import CommandPipeline, is_partial_copy
 from .commands import MAX_CONCURRENT_COMMAND_PROCESSES, Command, CommandProcessWrapper
 from .controller_persist import ControllerPersist
 
@@ -63,6 +63,42 @@ def restore_staged_nested(persist: ControllerPersist, pair_id: str | None, stagi
     return names
 
 
+def holds_top_level_download(staging_dir: str, name: str, staged_nested: set[str]) -> bool:
+    """False if staging_dir/name is a dir with no file in it, other than those of
+    the nested downloads in staged_nested: left empty by a delete or a move, or
+    there only to hold nested downloads."""
+    if not os.path.isdir(os.path.join(staging_dir, name)):
+        return True
+    nested = tuple(path for path in staged_nested if path.startswith(name + "/"))
+    suffix = Constants.LFTP_TEMP_FILE_SUFFIX
+    for dirpath, _, filenames in os.walk(os.path.join(staging_dir, name)):
+        for filename in filenames:
+            if filename.endswith(suffix + "-pget-status"):
+                continue
+            path = os.path.relpath(os.path.join(dirpath, filename), staging_dir)
+            path = path.removesuffix(suffix)
+            if not any(path == other or path.startswith(other + "/") for other in nested):
+                return True
+    return False
+
+
+def hides_local_files(staged_root: str, local_root: str) -> bool:
+    """True if local_root has a file that staged_root lacks, or has only in part:
+    scanning the staging copy in its place would hide it. A link counts as
+    one, and so does a file or dir that can't be examined: this must not stop startup."""
+    errors: list[OSError] = []
+    for dirpath, dirnames, filenames in os.walk(local_root, onerror=errors.append):
+        if any(os.path.islink(os.path.join(dirpath, name)) for name in [*dirnames, *filenames]):
+            return True
+        for filename in filenames:
+            path = os.path.join(dirpath, filename)
+            staged = os.path.join(staged_root, os.path.relpath(path, local_root))
+            if is_partial_copy(staged, path):  # also if it isn't in staging
+                return True
+    # A missing dir, such as local_root itself, has nothing to hide
+    return any(not isinstance(error, FileNotFoundError) for error in errors)
+
+
 class Controller:
     """
     Top-level class that controls the behaviour of the app
@@ -80,7 +116,7 @@ class Controller:
         self.__persist = persist
         self.logger = context.logger.getChild("Controller")
 
-        # Decide the password here
+        # Password for SSH: None means log in with the key
         self.__password = context.config.lftp.remote_password if not context.config.lftp.use_ssh_key else None
 
         # Validate required config fields before building anything
@@ -163,6 +199,7 @@ class Controller:
         """
         pairs = self.__context.path_pairs_config.pairs
         enabled_pairs = [p for p in pairs if p.enabled]
+        self._forget_checks_in_shared_folders(pairs)
 
         if not enabled_pairs:
             if pairs:
@@ -203,6 +240,16 @@ class Controller:
             )
         return contexts
 
+    def _forget_checks_in_shared_folders(self, pairs: list[PathPair]) -> None:
+        """Drop the Validated and Extracted records of disabled pairs whose local folder an
+        enabled pair uses: it can replace the files they are about, and enabled again, the
+        pair would auto-delete remote copies on the strength of them (#954)."""
+        in_use = {os.path.realpath(pair.local_path) for pair in pairs if pair.enabled}
+        for pair in pairs:
+            if not pair.enabled and os.path.realpath(pair.local_path) in in_use:
+                for names in (self.__persist.validated_file_names, self.__persist.extracted_file_names):
+                    names.difference_update([key for key in names if strip_persist_key(key, pair.id) != key])
+
     def _create_pair_context(self, pair_id: str | None, name: str, remote_path: str, local_path: str) -> PairContext:
         """
         Create a fully wired PairContext with its own LFTP, scanners, and model builder.
@@ -230,7 +277,8 @@ class Controller:
             address=lftp_cfg.remote_address,  # type: ignore[arg-type]
             port=transfer_port,  # type: ignore[arg-type]
             user=lftp_cfg.remote_username,  # type: ignore[arg-type]
-            password=self.__password,
+            # FTPS has no key login: it needs the password even when SSH uses the key
+            password=lftp_cfg.remote_password if lftp_cfg.protocol == "ftps" else self.__password,
             protocol=lftp_cfg.protocol,  # type: ignore[arg-type]
             remote_ftp_port=lftp_cfg.remote_ftp_port,  # type: ignore[arg-type]
             ssl_verify_certificate=lftp_cfg.ftp_ssl_verify_certificate,  # type: ignore[arg-type]
@@ -253,11 +301,18 @@ class Controller:
         staged_nested: set[str] = set()
         if effective_local_path != local_path:
             staged_nested = restore_staged_nested(self.__persist, pair_id, effective_local_path)
-            # A top-level name holding nested downloads is scanned through them:
-            # its staging copy holds nothing else, and would stand in for its
-            # local_path copy.
-            left_in_staging = staged_top_level_names(effective_local_path) - {
-                name.split("/", 1)[0] for name in staged_nested
+            # A top-level name holding nested downloads is scanned through them
+            # when it is there only for them, or lacks files it has in local_path:
+            # its staging copy would stand in for the local_path one and hide those.
+            nested_roots = {path.split("/", 1)[0] for path in staged_nested}
+            left_in_staging = {
+                name
+                for name in staged_top_level_names(effective_local_path)
+                if holds_top_level_download(effective_local_path, name, staged_nested)
+                and not (
+                    name in nested_roots
+                    and hides_local_files(os.path.join(effective_local_path, name), os.path.join(local_path, name))
+                )
             }
         active_scanner = ActiveScanner(
             effective_local_path,
@@ -372,8 +427,13 @@ class Controller:
         if self.__needs_lftp_reconfigure.is_set():
             self.__needs_lftp_reconfigure.clear()
             for pc in self.__pair_contexts:
-                self._configure_lftp(pc.lftp)
-            self.logger.info("Reapplied LFTP tuning settings")
+                try:
+                    self._configure_lftp(pc.lftp)
+                except LftpError as e:
+                    self.logger.warning(f"Caught lftp error, retrying the settings (pair {pc.name}): {e!s}")
+                    self.__needs_lftp_reconfigure.set()
+            if not self.__needs_lftp_reconfigure.is_set():
+                self.logger.info("Reapplied LFTP tuning settings")
         self.__pipeline.propagate_exceptions()
         self.__pipeline.cleanup()
         self.__pipeline.step()
@@ -470,6 +530,12 @@ class Controller:
 
     def get_model_files_and_add_listener(self, listener: IModelListener):
         return self.__registry.get_files_and_add_listener(listener)
+
+    @property
+    def pending_validation_keys(self) -> Set[str]:
+        """Persist keys of the roots with a validation requested and no result yet.
+        Controller thread only."""
+        return self.__pipeline.pending_validation_keys
 
     def queue_command(self, command: Command):
         self.__pipeline.queue(command)

@@ -9,7 +9,7 @@ from typing import Any
 import bottle
 from bottle import static_file
 
-from common import Context
+from common import Context, Localization
 from controller import Controller
 
 
@@ -107,6 +107,24 @@ class WebApp(bottle.Bottle):
 
     def add_streaming_handler(self, handler: type[IStreamHandler], **kwargs: Any) -> None:
         self._streaming_handlers.append((handler, kwargs))
+
+    def saves(self, handler: Callable[..., Any]) -> Callable[..., Any]:
+        """
+        Wrap a handler that changes a saved file: while one is damaged nothing can be
+        saved, so refuse before the handler changes anything in memory
+        """
+
+        def refuse_or_handle(*args: Any, **kwargs: Any) -> Any:
+            server = self.__status.server
+            if server.damaged_files:
+                return bottle.HTTPResponse(
+                    body=Localization.Error.NOT_SAVED_DAMAGED_FILES.format(server.describe_damaged_files()),
+                    status=503,
+                    content_type="text/plain",
+                )
+            return handler(*args, **kwargs)
+
+        return refuse_or_handle
 
     def process(self):
         """

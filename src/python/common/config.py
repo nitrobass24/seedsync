@@ -337,6 +337,10 @@ class Config(Persist):
             self.remote_ftp_port = 21
             self.ftp_ssl_verify_certificate = False
 
+        def requires_password(self) -> bool:
+            """SSH can log in with the key; FTPS has no key login"""
+            return not self.use_ssh_key or self.protocol == "ftps"
+
     class Controller(IC):
         interval_ms_remote_scan = PROP("interval_ms_remote_scan", Checkers.int_positive, Converters.int)
         interval_ms_local_scan = PROP("interval_ms_local_scan", Checkers.int_positive, Converters.int)
@@ -456,7 +460,7 @@ class Config(Persist):
         config_parser = configparser.ConfigParser(interpolation=None)
         try:
             config_parser.read_string(content)
-        except (configparser.MissingSectionHeaderError, configparser.ParsingError) as e:
+        except configparser.Error as e:
             raise PersistError(f"Error parsing Config - {type(e).__name__}: {e!s}") from e
         config_dict: OuterConfigType = {}
         for section in config_parser.sections():
@@ -515,6 +519,9 @@ class Config(Persist):
         config_dict["Notifications"] = self.notifications.as_dict()
         config_dict["Validate"] = self.validate.as_dict()
         return config_dict
+
+    # Stands in for a required setting the user has not filled in yet
+    DUMMY_VALUE = "<replace me>"
 
     # Sentinel value used to replace sensitive fields in API responses
     REDACTED_SENTINEL = "********"

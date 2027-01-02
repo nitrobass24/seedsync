@@ -1,3 +1,8 @@
+export interface DamagedFile {
+  name: string;
+  problem: string;
+}
+
 /**
  * ServerStatus model.
  */
@@ -5,6 +10,8 @@ export interface ServerStatus {
   server: {
     up: boolean;
     errorMessage: string | null;
+    /** Saved files that could not be loaded; syncing is stopped until they are fixed. */
+    damagedFiles: DamagedFile[];
   };
   controller: {
     latestRemoteScanTime: Date | null;
@@ -22,6 +29,7 @@ export interface ServerStatusJson {
   server: {
     up: boolean;
     error_msg: string;
+    damaged_files: DamagedFile[];
   };
   controller: {
     latest_local_scan_time: string | null;
@@ -42,6 +50,7 @@ export function serverStatusFromJson(json: ServerStatusJson): ServerStatus {
     server: {
       up: json.server.up,
       errorMessage: json.server.error_msg,
+      damagedFiles: json.server.damaged_files,
     },
     controller: {
       latestRemoteScanTime,

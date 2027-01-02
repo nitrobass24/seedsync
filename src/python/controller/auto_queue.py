@@ -5,12 +5,13 @@ import json
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from typing import override
+from typing import Any, cast, override
 
 from common import Constants, Context, Persist, PersistError, Serializable
 from model import IModelListener, ModelFile
 
 from .controller import Controller
+from .persist_keys import persist_key
 
 
 class AutoQueuePattern(Serializable):
@@ -115,13 +116,20 @@ class AutoQueuePersist(Persist):
     def from_str(cls: type["AutoQueuePersist"], content: str) -> "AutoQueuePersist":
         persist = cls()
         try:
-            dct = json.loads(content)
-            pattern_list = dct[AutoQueuePersist.__KEY_PATTERNS]
-            for pattern in pattern_list:
-                persist.add_pattern(AutoQueuePattern.from_str(pattern))
-            return persist
+            dct: Any = json.loads(content)
+            if not isinstance(dct, dict):
+                raise PersistError("Expected JSON object in AutoQueuePersist")
+            pattern_list = cast(dict[str, Any], dct)[AutoQueuePersist.__KEY_PATTERNS]
         except (json.decoder.JSONDecodeError, KeyError) as e:
             raise PersistError(f"Error parsing AutoQueuePersist - {type(e).__name__}: {e!s}") from e
+        if not isinstance(pattern_list, list):
+            raise PersistError(f"Expected '{AutoQueuePersist.__KEY_PATTERNS}' to be a list")
+        for i, pattern in enumerate(cast(list[Any], pattern_list), start=1):
+            try:
+                persist.add_pattern(AutoQueuePattern.from_str(pattern))
+            except (AttributeError, KeyError, TypeError, ValueError):
+                raise PersistError(f"Malformed auto-queue pattern: entry {i}") from None
+        return persist
 
     @override
     def to_str(self) -> str:
@@ -208,7 +216,8 @@ class AutoQueue:
         self.__patterns_only = context.config.autoqueue.patterns_only
         self.__auto_extract_enabled = context.config.autoqueue.auto_extract
         self.__auto_delete_remote_enabled = context.config.autoqueue.auto_delete_remote
-        self.__delete_remote_retry_cycles: dict[tuple[str, str | None], int] = {}
+        # Read live, not copied: ModelUpdater does too, and these settings apply without a restart
+        self.__validate_config = context.config.validate
 
         # Build per-pair auto_queue lookup.
         # When path pairs are active, per-pair auto_queue overrides the global setting.
@@ -263,11 +272,12 @@ class AutoQueue:
         # Send commands (order matters: queue, extract, then delete remote)
         self.__send_commands(files_to_queue, Controller.Command.Action.QUEUE, "Auto queueing")
         self.__send_commands(files_to_extract, Controller.Command.Action.EXTRACT, "Auto extracting")
-        self.__send_commands(files_to_delete_remote, Controller.Command.Action.DELETE_REMOTE, "Auto deleting remote")
-
-        # Retry delete-remote for DELETED files where remote still exists
-        if self.__auto_delete_remote_enabled:
-            self.__retry_delete_remote(files_to_delete_remote)
+        self.__send_commands(
+            files_to_delete_remote,
+            Controller.Command.Action.DELETE_REMOTE,
+            "Auto deleting remote",
+            recheck=self.__can_delete_remote,
+        )
 
         # Clear the processed files (new patterns were already drained above)
         self.__model_listener.new_files.clear()
@@ -313,55 +323,71 @@ class AutoQueue:
     def __gather_delete_remote_candidates(self, new_patterns: set[AutoQueuePattern]) -> list[_Candidate]:
         candidates: list[ModelFile] = list(self.__model_listener.new_files)
         for old_file, new_file in self.__model_listener.modified_files:
-            if old_file.state != new_file.state and new_file.state in (
+            done = old_file.state != new_file.state and new_file.state in (
                 ModelFile.State.DOWNLOADED,
                 ModelFile.State.EXTRACTED,
-            ):
+                ModelFile.State.VALIDATED,
+            )
+            # A local scan caught up with a finished download of a smaller version. Not when only
+            # the remote changed, even at the same total: that version may never have been downloaded
+            hold_ended = (
+                old_file.local_size != new_file.local_size
+                and old_file.remote_size == new_file.remote_size
+                and self.__has_file_larger_than_remote(old_file)
+                and not self.__has_file_larger_than_remote(new_file)
+            )
+            if done or hold_ended:
                 candidates.append(new_file)
         return self.__filter_candidates(
             candidates=candidates,
-            accept=lambda f: (
-                f.remote_size is not None
-                and (
-                    f.state == ModelFile.State.EXTRACTED
-                    or (
-                        f.state == ModelFile.State.DOWNLOADED
-                        and (not self.__auto_extract_enabled or not f.is_extractable)
-                    )
-                )
-            ),
+            accept=self.__can_delete_remote,
             new_patterns=new_patterns,
         )
+
+    def __is_auto_validate_enabled(self) -> bool:
+        return bool(self.__validate_config.enabled and self.__validate_config.auto_validate)
+
+    def __can_delete_remote(self, file: ModelFile) -> bool:
+        """True if nothing that runs after the download still needs the remote copy.
+        Checked again when the delete runs."""
+        # Validation compares against the remote copy (#881)
+        if file.remote_size is None:
+            return False
+        if persist_key(file.pair_id, file.name) in self.__controller.pending_validation_keys:
+            return False
+        if file.state != ModelFile.State.VALIDATED:
+            if self.__is_auto_validate_enabled():
+                return False
+            if file.state != ModelFile.State.EXTRACTED and (
+                file.state != ModelFile.State.DOWNLOADED or (self.__auto_extract_enabled and file.is_extractable)
+            ):
+                return False
+        # The remote copy may be a newer version that was never downloaded, also for a
+        # Validated file: its pass can be the previous version's (#911)
+        if self.__has_file_larger_than_remote(file):
+            self.logger.info(f"Not auto deleting remote '{file.name}': a local file is larger than its remote copy")
+            return False
+        return True
+
+    @staticmethod
+    def __has_file_larger_than_remote(file: ModelFile) -> bool:
+        """Checks each file: a folder's own size also counts local-only files, such as extracted
+        ones. An extracted file that replaced a downloaded one of the same name does count."""
+        if file.is_dir:
+            return any(AutoQueue.__has_file_larger_than_remote(child) for child in file.iter_children())
+        return file.local_size is not None and file.remote_size is not None and file.local_size > file.remote_size
 
     def __send_commands(
         self,
         files: list[_Candidate],
         action: Controller.Command.Action,
         log_prefix: str,
+        recheck: Callable[[ModelFile], bool] | None = None,
     ) -> None:
         for filename, pair_id, pattern in files:
             self.logger.info(f"{log_prefix} '{filename}'" + (f" for pattern '{pattern.pattern}'" if pattern else ""))
-            command = Controller.Command(action, filename, pair_id=pair_id)
+            command = Controller.Command(action, filename, pair_id=pair_id, auto=True, recheck=recheck)
             self.__controller.queue_command(command)
-
-    def __retry_delete_remote(self, files_to_delete_remote: list[_Candidate]) -> None:
-        RETRY_INTERVAL = 20  # cycles between retries
-        already_sent = {(name, pid) for name, pid, _ in files_to_delete_remote}
-        model_files = self.__controller.get_model_files()
-        new_retry_cycles: dict[tuple[str, str | None], int] = {}
-        for file in model_files:
-            if file.state == ModelFile.State.DELETED and file.remote_size is not None:
-                retry_key = (file.name, file.pair_id)
-                count = self.__delete_remote_retry_cycles.get(retry_key, RETRY_INTERVAL)
-                if retry_key not in already_sent and count >= RETRY_INTERVAL:
-                    command = Controller.Command(
-                        Controller.Command.Action.DELETE_REMOTE, file.name, pair_id=file.pair_id
-                    )
-                    self.__controller.queue_command(command)
-                    new_retry_cycles[retry_key] = 0
-                else:
-                    new_retry_cycles[retry_key] = count + 1
-        self.__delete_remote_retry_cycles = new_retry_cycles
 
     def _is_auto_queue_enabled_for_file(self, file: ModelFile) -> bool:
         """Check if auto-queue is enabled for a specific file based on its pair_id.
@@ -403,14 +429,15 @@ class AutoQueue:
 
         # Step 1: run candidates through all the patterns if they are enabled
         #         otherwise accept all files
+        # Match before accept: accepting a remote delete can log a refusal
         for file in candidates:
+            pattern = None
             if self.__patterns_only:
-                for pattern in self.__persist.patterns:
-                    if accept(file) and self.__match(pattern, file):
-                        files_matched[(file.name, file.pair_id)] = pattern
-                        break
-            elif accept(file):
-                files_matched[(file.name, file.pair_id)] = None
+                pattern = next((p for p in self.__persist.patterns if self.__match(p, file)), None)
+                if pattern is None:
+                    continue
+            if accept(file):
+                files_matched[(file.name, file.pair_id)] = pattern
 
         # Step 2: run new patterns (drained once by process() for this cycle)
         # through all the files
@@ -418,7 +445,7 @@ class AutoQueue:
             model_files = self.__controller.get_model_files()
             for new_pattern in new_patterns:
                 for file in model_files:
-                    if accept(file) and self.__match(new_pattern, file):
+                    if self.__match(new_pattern, file) and accept(file):
                         files_matched[(file.name, file.pair_id)] = new_pattern
 
         return [(name, pair_id, pattern) for (name, pair_id), pattern in files_matched.items()]

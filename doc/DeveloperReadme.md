@@ -100,11 +100,14 @@ docker run --rm -v $(pwd)/src/python:/app -w /app \
 
 A few suites — `tests/unittests/test_lftp/test_lftp.py`,
 `tests/unittests/test_ssh/test_sshcp.py`, and the
-`tests/integration/test_controller` / `tests/integration/test_lftp` suites —
+`tests/integration/test_controller/test_controller.py` /
+`tests/integration/test_lftp` suites —
 drive a real lftp/SSH transfer against a `seedsynctest` SSH account on
 `localhost`. They are **skipped by default**, including under `make test` and in
 CI (neither provisions that account), so the fully-mocked lftp/ssh/scanner tests
-in the same packages still run.
+in the same packages still run. `tests/integration/test_controller/test_extract`
+is not one of them: it runs in CI, and locally needs `rar` and 7-Zip with rar
+support (`7z`).
 
 To run the live suites, set up the `seedsynctest` account (an SSH user on
 `localhost` with password `seedsyncpass` and key-based login enabled), then opt

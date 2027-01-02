@@ -1600,53 +1600,152 @@ class TestAutoQueue(unittest.TestCase):
         self.assertEqual(Controller.Command.Action.DELETE_REMOTE, command.action)
         self.assertEqual("File.One", command.filename)
 
-    def test_delete_remote_retry_for_deleted_file_with_remote(self):
-        """DELETED file with remote still present should trigger delete-remote retry"""
+    # --- auto-delete-remote with auto-validate on (#881) ---
+
+    def _make_validating_auto_queue(self, auto_extract: bool = False, patterns: tuple[str, ...] = ()) -> AutoQueue:
         self.context.config.autoqueue.enabled = False
-        self.context.config.autoqueue.patterns_only = False
-        self.context.config.autoqueue.auto_extract = False
+        self.context.config.autoqueue.patterns_only = bool(patterns)
+        self.context.config.autoqueue.auto_extract = auto_extract
         self.context.config.autoqueue.auto_delete_remote = True
-
-        persist = AutoQueuePersist()
+        self.context.config.validate.enabled = True
+        self.context.config.validate.auto_validate = True
+        self.persist = AutoQueuePersist()
+        for pattern in patterns:
+            self.persist.add_pattern(AutoQueuePattern(pattern=pattern))
         # noinspection PyTypeChecker
-        auto_queue = AutoQueue(self.context, persist, self.controller)
+        return AutoQueue(self.context, self.persist, self.controller)
 
-        # Set up the model to return a DELETED file with remote_size present
-        file_one = ModelFile("File.One", False)
-        file_one.state = ModelFile.State.DELETED
-        file_one.remote_size = 100
-        file_one.local_size = None
-        self.initial_model = [file_one]
+    @staticmethod
+    def _make_file(state: ModelFile.State, extractable: bool = False, remote_size: int | None = 100) -> ModelFile:
+        file = ModelFile("File.One", False)
+        file.state = state
+        file.remote_size = remote_size
+        file.local_size = 100
+        file.is_extractable = extractable
+        return file
 
-        # First process call: retry fires (initial count = RETRY_INTERVAL)
-        auto_queue.process()
-        self.assertEqual(1, self.controller.queue_command.call_count)
-        command = self.controller.queue_command.call_args[0][0]
-        self.assertEqual(Controller.Command.Action.DELETE_REMOTE, command.action)
-        self.assertEqual("File.One", command.filename)
-        self.controller.queue_command.reset_mock()
+    def _delete_states(
+        self, auto_queue: AutoQueue, states: list[ModelFile.State], extractable: bool = False
+    ) -> list[ModelFile.State]:
+        """Walk one file through `states`, one cycle each; return the states a remote delete was sent in."""
+        deleted_in: list[ModelFile.State] = []
+        old = None
+        for state in states:
+            new = self._make_file(state, extractable)
+            if old is None:
+                self.model_listener.file_added(new)
+            else:
+                self.model_listener.file_updated(old, new)
+            old = new
+            self.controller.queue_command.reset_mock()
+            auto_queue.process()
+            actions = [call[0][0].action for call in self.controller.queue_command.call_args_list]
+            if Controller.Command.Action.DELETE_REMOTE in actions:
+                deleted_in.append(state)
+        return deleted_in
 
-        # Subsequent calls within interval should NOT fire
+    def test_auto_validate_deletes_remote_only_once_validated(self):
+        S = ModelFile.State
+        plain = [S.DOWNLOADING, S.DOWNLOADED, S.VALIDATING, S.VALIDATED]
+        extract_last = [S.DOWNLOADING, S.DOWNLOADED, S.EXTRACTING, S.VALIDATED]
+        validate_last = [S.DOWNLOADING, S.DOWNLOADED, S.EXTRACTING, S.EXTRACTED, S.VALIDATING, S.VALIDATED]
+        extract_failed = [S.DOWNLOADING, S.DOWNLOADED, S.EXTRACTING, S.EXTRACT_FAILED, S.VALIDATING, S.VALIDATED]
+        for auto_extract, extractable, states in (
+            (False, False, plain),
+            (False, True, plain),
+            (True, False, plain),
+            (True, True, extract_last),
+            (True, True, validate_last),
+            (True, True, extract_failed),
+        ):
+            with self.subTest(auto_extract=auto_extract, extractable=extractable, states=states):
+                auto_queue = self._make_validating_auto_queue(auto_extract)
+                self.assertEqual([S.VALIDATED], self._delete_states(auto_queue, states, extractable))
+
+    def test_auto_validate_resends_delete_when_validated_before_extraction(self):
+        """The delete sent on the first VALIDATED is refused if the file is EXTRACTING by then"""
+        S = ModelFile.State
+        auto_queue = self._make_validating_auto_queue(auto_extract=True)
+        states = [S.DOWNLOADED, S.VALIDATED, S.EXTRACTING, S.VALIDATED]
+        self.assertEqual([S.VALIDATED, S.VALIDATED], self._delete_states(auto_queue, states, extractable=True))
+
+    def test_auto_validate_keeps_remote_when_corrupt(self):
+        S = ModelFile.State
+        for auto_extract in (False, True):
+            with self.subTest(auto_extract=auto_extract):
+                auto_queue = self._make_validating_auto_queue(auto_extract)
+                states = [S.DOWNLOADED, S.VALIDATING, S.CORRUPT]
+                self.assertEqual([], self._delete_states(auto_queue, states, extractable=auto_extract))
+
+    def test_auto_validate_keeps_remote_on_validation_error_until_a_later_pass(self):
+        S = ModelFile.State
+        auto_queue = self._make_validating_auto_queue()
+        states = [S.DOWNLOADED, S.VALIDATING, S.DOWNLOADED, S.VALIDATING, S.VALIDATED]
+        self.assertEqual([S.VALIDATED], self._delete_states(auto_queue, states))
+
+    def test_auto_validate_initial_files(self):
+        """At startup only a file that already passed validation has its remote copy deleted"""
+        S = ModelFile.State
+        for state, expected in ((S.DOWNLOADED, 0), (S.EXTRACTED, 0), (S.CORRUPT, 0), (S.VALIDATED, 1)):
+            with self.subTest(state=state):
+                self.controller.queue_command.reset_mock()
+                self.initial_model = [self._make_file(state)]
+                self._make_validating_auto_queue().process()
+                self.assertEqual(expected, self.controller.queue_command.call_count)
+
+    def test_auto_validate_no_delete_when_remote_already_gone(self):
+        auto_queue = self._make_validating_auto_queue()
+        self.model_listener.file_added(self._make_file(ModelFile.State.VALIDATED, remote_size=None))
         auto_queue.process()
         self.controller.queue_command.assert_not_called()
 
-    def test_delete_remote_no_retry_when_remote_gone(self):
-        """DELETED file with remote gone should NOT trigger delete-remote retry"""
-        self.context.config.autoqueue.enabled = False
-        self.context.config.autoqueue.patterns_only = False
-        self.context.config.autoqueue.auto_extract = False
-        self.context.config.autoqueue.auto_delete_remote = True
+    def test_auto_validate_new_pattern_deletes_only_validated(self):
+        S = ModelFile.State
+        for state, expected in ((S.DOWNLOADED, 0), (S.VALIDATED, 1)):
+            with self.subTest(state=state):
+                self.controller.queue_command.reset_mock()
+                self.initial_model = [self._make_file(state)]
+                auto_queue = self._make_validating_auto_queue(patterns=("Other",))
+                auto_queue.process()
+                self.controller.queue_command.assert_not_called()
+                self.persist.add_pattern(AutoQueuePattern(pattern="File.One"))
+                auto_queue.process()
+                self.assertEqual(expected, self.controller.queue_command.call_count)
 
-        persist = AutoQueuePersist()
-        # noinspection PyTypeChecker
-        auto_queue = AutoQueue(self.context, persist, self.controller)
+    def test_deleted_file_keeps_its_remote_copy(self):
+        """A Deleted row has a remote copy only once auto-delete was turned off without a restart"""
+        self.initial_model = [self._make_file(ModelFile.State.DELETED)]
+        self._make_validating_auto_queue()
+        for auto_validate in (True, False):
+            with self.subTest(auto_validate=auto_validate):
+                self.context.config.validate.auto_validate = auto_validate
+                # noinspection PyTypeChecker
+                AutoQueue(self.context, self.persist, self.controller).process()
+                self.controller.queue_command.assert_not_called()
 
-        # Set up the model to return a DELETED file with no remote
-        file_one = ModelFile("File.One", False)
-        file_one.state = ModelFile.State.DELETED
-        file_one.remote_size = None
-        file_one.local_size = None
-        self.initial_model = [file_one]
+    def test_partly_enabled_validation_deletes_on_downloaded(self):
+        """Without both validation settings on, nothing will validate, so nothing is waited for"""
+        S = ModelFile.State
+        for enabled, auto_validate in ((True, False), (False, True)):
+            with self.subTest(enabled=enabled, auto_validate=auto_validate):
+                self._make_validating_auto_queue()
+                self.context.config.validate.enabled = enabled
+                self.context.config.validate.auto_validate = auto_validate
+                # noinspection PyTypeChecker
+                auto_queue = AutoQueue(self.context, self.persist, self.controller)
+                # A manual check that passes sends it again, if the remote copy is still there
+                states = [S.DOWNLOADED, S.VALIDATING, S.VALIDATED]
+                self.assertEqual([S.DOWNLOADED, S.VALIDATED], self._delete_states(auto_queue, states))
+                self.assertEqual([], self._delete_states(auto_queue, [S.VALIDATING, S.CORRUPT]))
 
-        auto_queue.process()
-        self.controller.queue_command.assert_not_called()
+    def test_auto_validate_off_deletes_remote_of_an_initial_validated_file(self):
+        """Its delete may have been held back while auto-validate was still on"""
+        self._make_validating_auto_queue()
+        self.context.config.validate.auto_validate = False
+        for remote_size, expected in ((100, 1), (None, 0)):
+            with self.subTest(remote_size=remote_size):
+                self.controller.queue_command.reset_mock()
+                self.initial_model = [self._make_file(ModelFile.State.VALIDATED, remote_size=remote_size)]
+                # noinspection PyTypeChecker
+                AutoQueue(self.context, self.persist, self.controller).process()
+                self.assertEqual(expected, self.controller.queue_command.call_count)

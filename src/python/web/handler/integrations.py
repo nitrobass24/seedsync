@@ -29,9 +29,11 @@ class IntegrationsHandler(IHandler):
         self.__path_pairs_path = path_pairs_path
         self._logger = logging.getLogger(self.__class__.__name__)
 
-    def _persist_or_500(self, action: str) -> HTTPResponse | None:
+    def _persist_or_500(self, action: str, path_pairs_first: bool = False) -> HTTPResponse | None:
         """Persist the integrations config; return a 500 response on OSError, else None."""
         try:
+            if path_pairs_first:
+                self.__path_pairs_config.to_file(self.__path_pairs_path)
             self.__config.to_file(self.__integrations_path)
         except OSError:
             self._logger.exception("Failed to persist integrations after %s", action)
@@ -45,9 +47,9 @@ class IntegrationsHandler(IHandler):
     @override
     def add_routes(self, web_app: WebApp):
         web_app.add_handler("/server/integrations", self.__handle_list)
-        web_app.add_post_handler("/server/integrations", self.__handle_create)
-        web_app.add_put_handler("/server/integrations/<instance_id>", self.__handle_update)
-        web_app.add_delete_handler("/server/integrations/<instance_id>", self.__handle_delete)
+        web_app.add_post_handler("/server/integrations", web_app.saves(self.__handle_create))
+        web_app.add_put_handler("/server/integrations/<instance_id>", web_app.saves(self.__handle_update))
+        web_app.add_delete_handler("/server/integrations/<instance_id>", web_app.saves(self.__handle_delete))
         web_app.add_post_handler("/server/integrations/<instance_id>/test", self.__handle_test)
 
     def __handle_list(self):
@@ -132,8 +134,7 @@ class IntegrationsHandler(IHandler):
         # writes, an orphaned instance (still in integrations.json, no longer
         # referenced) is recoverable; a dangling arr_target_id (instance gone,
         # path pair still references it) is rejected by cross-validation on load.
-        self.__path_pairs_config.to_file(self.__path_pairs_path)
-        err = self._persist_or_500(f"deleting instance {instance_id!r}")
+        err = self._persist_or_500(f"deleting instance {instance_id!r}", path_pairs_first=True)
         if err is not None:
             return err
         return HTTPResponse(status=204)

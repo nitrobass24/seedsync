@@ -85,6 +85,43 @@ class TestArrNotifier(unittest.TestCase):
             notifier.shutdown(timeout=2)
             mock_send.assert_not_called()
 
+    def test_fires_again_when_validated(self):
+        """With staging on the file is moved to its final path only after the check"""
+        inst = ArrInstance(name="Sonarr", kind="sonarr", url="http://s", api_key="k")
+        pair = self._make_pair(arr_target_ids=[inst.id])
+        notifier, _, _ = self._build_notifier(instances=[inst], pairs=[pair])
+        S = ModelFile.State
+
+        with patch.object(notifier, "_fire_scan") as mock_fire:
+            for old, new in ((S.DOWNLOADING, S.DOWNLOADED), (S.DOWNLOADED, S.VALIDATING), (S.VALIDATING, S.VALIDATED)):
+                notifier.file_updated(
+                    self._make_file(state=old, pair_id=pair.id), self._make_file(state=new, pair_id=pair.id)
+                )
+            self.assertEqual(["/media/tv/Show.S01E01.mkv"] * 2, [c.kwargs["path"] for c in mock_fire.call_args_list])
+
+    def test_check_errors_fire_once_per_download(self):
+        """With staging on the first error moves the file to its final path, so that scan is
+        needed. Retries, and checks of files that were already there, change nothing."""
+        inst = ArrInstance(name="Sonarr", kind="sonarr", url="http://s", api_key="k")
+        pair = self._make_pair(arr_target_ids=[inst.id])
+        S = ModelFile.State
+        error = [(S.DOWNLOADED, S.VALIDATING), (S.VALIDATING, S.DOWNLOADED)]
+        download = [(S.DOWNLOADING, S.DOWNLOADED)]
+        for name, changes, scans in (
+            ("already there", error * 3, 0),
+            ("download", download + error * 3, 2),
+            ("passed before", [*download, (S.DOWNLOADED, S.VALIDATED), (S.VALIDATED, S.VALIDATING), error[1]], 2),
+            ("downloaded again", (download + error * 2) * 2, 4),
+        ):
+            with self.subTest(name):
+                notifier, _, _ = self._build_notifier(instances=[inst], pairs=[pair])
+                with patch.object(notifier, "_fire_scan") as mock_fire:
+                    for old, new in changes:
+                        notifier.file_updated(
+                            self._make_file(state=old, pair_id=pair.id), self._make_file(state=new, pair_id=pair.id)
+                        )
+                    self.assertEqual(scans, mock_fire.call_count)
+
     def test_skips_orphan_file_without_pair(self):
         inst = ArrInstance(name="Sonarr", kind="sonarr", url="http://s", api_key="k")
         notifier, _, _ = self._build_notifier(instances=[inst], pairs=[])

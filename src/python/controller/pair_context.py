@@ -9,6 +9,7 @@ Extracted from controller.py as part of the controller decomposition
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from common import AppError, Config, Constants, Context
 from lftp import Lftp
@@ -54,15 +55,43 @@ class PairContext:
     # Nested names queued while staging is on, awaiting their staging->final
     # move once lftp no longer lists the job (see ModelUpdater._spawn_nested_moves)
     pending_nested_moves: set[str] = field(default_factory=set[str])
+    # Of those, the finished ones waiting to be carried out by their root's own
+    # move. Known complete, so losing the remote copy meanwhile doesn't leave
+    # them behind. Not persisted: after a restart they are part of the root.
+    nested_moving_with_root: set[str] = field(default_factory=set[str])
+    # When each job was queued or stopped running, until an active scan begun after
+    # that is in
+    jobs_ended_since_scan: dict[str, datetime] = field(default_factory=dict[str, datetime])
+    # Size of each file (full path) a staging scan had complete after its last job. Kept
+    # once the remote copy is gone, until it is queued again or moved. In memory only
+    complete_in_staging: dict[str, int] = field(default_factory=dict[str, int])
+    # Each move refused for a partial file, with when the scans in the model began then
+    # (see CommandPipeline.would_overwrite_with_partial)
+    refused_moves: dict[str, tuple[datetime, datetime]] = field(default_factory=dict[str, tuple[datetime, datetime]])
+    # Each Delete Local of something with a remote copy, until the model shows its
+    # effect: when it ended (datetime.max while it runs), and whether it touched
+    # staging, which only the active scan covers
+    deleted_since_scan: dict[str, tuple[datetime, bool]] = field(default_factory=dict[str, tuple[datetime, bool]])
+    # When the scans in the model began
+    local_scan_began: datetime = datetime.min
+    active_scan_began: datetime = datetime.min
     # Every job in this cycle's lftp status; None when the status call failed
     lftp_job_names: set[str] | None = None
     # Nested names queued while staging is on whose download still sits in
     # staging (finished or not). A top-level move leaves the incomplete ones
     # behind (see CommandPipeline.spawn_move_process).
     staged_nested: set[str] = field(default_factory=set[str])
+    # Roots scanned in staging because a validation would read them there, until their
+    # move starts or they are gone. Unlike pending_completion, this never starts a move
+    staging_scan_requests: set[str] = field(default_factory=set[str])
+    # Roots that can't be, as staging can't be read, with when the last scan began then
+    unreadable_in_staging: dict[str, datetime] = field(default_factory=dict[str, datetime])
     # Downloaded roots whose validation/move waits for an overlapping move (see
     # ModelUpdater._handle_downloaded_file)
     deferred_post_download: set[str] = field(default_factory=set[str])
+    # Roots due to move, whatever their state turns into, once their extraction has ended
+    # and no local delete or cleanup overlaps them (see CommandPipeline.spawn_move_process)
+    held_moves: set[str] = field(default_factory=set[str])
     remote_scan_received: bool = False
     # True once a model built from a remote scan is in the registry, so a
     # nested row's remote size can be resolved (see ModelUpdater._spawn_nested_moves)

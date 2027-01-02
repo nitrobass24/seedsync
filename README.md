@@ -42,7 +42,7 @@ It uses LFTP to transfer files fast!
 * Web UI — track and control transfers from any browser
 * **Multiple path pairs** — sync from independent remote/local directory pairs, each with its own settings
 * **Auto-Queue** — automatically queue files matching your patterns
-* **Exclude patterns** — filter out unwanted files (`*.nfo`, `Sample/`, etc.) per path pair
+* **Exclude patterns** — filter out unwanted files (`*.nfo`, `Sample/`, etc.)
 * **Multi-select bulk actions** — queue, stop, or delete multiple files at once
 * **Auto-extract** — unpack RAR, ZIP, 7z, tar, gz, bz2, xz archives after download
 * **File integrity verification** — inline checksum during download plus optional post-download validation
@@ -151,7 +151,7 @@ On first run, access the web UI and configure:
 
 ### Multiple Path Pairs
 
-To sync from multiple remote directories, use **Path Pairs** in Settings. Each pair has its own remote path, local path, auto-queue toggle, and exclude patterns. Path pairs run independent LFTP and scanner instances.
+To sync from multiple remote directories, use **Path Pairs** in Settings. Each pair has its own remote path, local path, and auto-queue toggle. Exclude patterns are one global setting that applies to every pair. Path pairs run independent LFTP and scanner instances.
 
 ### SSH Key Authentication
 
@@ -159,7 +159,7 @@ To use password-less SSH key authentication:
 
 1. Mount your private key into the container (see volume examples above)
 2. In the web UI Settings, enable **"Use password-less key-based authentication"**
-3. The password field can be left blank when key auth is enabled
+3. The password field can be left blank when key auth is enabled, unless the transfer protocol is FTPS: FTPS always logs in with the password
 
 ### Bandwidth Limiting
 

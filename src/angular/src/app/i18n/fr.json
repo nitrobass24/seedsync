@@ -88,7 +88,7 @@
       },
       "remote_password": {
         "label": "Mot de passe du serveur",
-        "description": "Obligatoire, sauf si l'authentification par clé SSH est activée"
+        "description": "Obligatoire, sauf si l'authentification par clé SSH est activée. Toujours nécessaire pour les transferts FTPS."
       },
       "use_ssh_key": {
         "label": "Utiliser l'authentification par clé, sans mot de passe"
@@ -308,7 +308,7 @@
       },
       "enabled": {
         "label": "Activer la vérification après téléchargement",
-        "description": "Permet la vérification manuelle et automatique des fichiers téléchargés, en comparant les sommes de contrôle locales et distantes via SSH. Indisponible quand la suppression automatique sur le serveur est activée."
+        "description": "Permet la vérification manuelle et automatique des fichiers téléchargés, en comparant les sommes de contrôle locales et distantes via SSH. Si la vérification automatique et la suppression sur le serveur sont toutes deux activées, la copie distante n'est supprimée qu'après une vérification réussie."
       },
       "auto_validate": {
         "label": "Vérifier automatiquement après le téléchargement",
@@ -415,6 +415,7 @@
     "restrict": "Pour limiter les fichiers mis en file, activez les motifs dans les réglages.",
     "disabled": "AutoQueue est désactivé.",
     "enableHint": "Activez AutoQueue dans les réglages pour mettre les fichiers en file automatiquement.",
+    "enablePairHint": "La file automatique est désactivée pour toutes les paires de dossiers activées. Activez « File automatique » pour une paire dans Réglages → Paires de dossiers.",
     "removePattern": "Supprimer le motif {{pattern}}",
     "addPattern": "Ajouter un motif",
     "patternExists": "Le motif « {{pattern}} » existe déjà.",
@@ -444,6 +445,7 @@
     "remoteScanWaiting": "En attente de réponse du serveur distant...",
     "remoteServerError": "Connexion au serveur distant perdue. Nouvelle tentative automatique.",
     "remoteServerErrorDetails": "Connexion au serveur distant perdue. Nouvelle tentative automatique. <br />{{error}}",
+    "damagedFiles": "La synchronisation est arrêtée, car des fichiers enregistrés sont endommagés ou illisibles. Aucun fichier n'a été modifié, et rien ne peut être enregistré tant que le problème persiste. Corrigez chaque fichier ci-dessous dans le dossier de configuration, puis redémarrez SeedSync. <br />{{files}}",
     "noEnabledPairs": "Toutes les paires de dossiers sont désactivées. Activez-en une dans les réglages pour lancer la synchronisation."
   },
   "format": {
