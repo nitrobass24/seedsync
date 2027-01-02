@@ -183,7 +183,6 @@ class Extract:
                 dst = os.path.join(out_dir_path, item)
                 if os.path.exists(dst):
                     if os.path.isdir(dst):
-                        shutil.rmtree(dst)
-                    else:
-                        os.remove(dst)
+                        raise ExtractError(f"Cannot extract '{item}': a folder already exists at '{dst}'")
+                    os.remove(dst)
                 shutil.move(src, dst)

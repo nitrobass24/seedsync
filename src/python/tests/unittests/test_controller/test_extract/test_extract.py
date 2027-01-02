@@ -274,6 +274,30 @@ class TestExtractErrorCases(unittest.TestCase):
             with self.assertRaises(ExtractError):
                 Extract.extract_archive(corrupt_path, self.out_dir)
 
+    def test_two_pass_does_not_replace_existing_folder(self):
+        """Decompressing over an existing folder must fail and keep the folder."""
+        gz_path = os.path.join(self.temp_dir, "Show.gz")
+        with gzip.open(gz_path, "wb") as f:
+            f.write(b"content")
+        existing_dir = os.path.join(self.out_dir, "Show")
+        nested_dir = os.path.join(existing_dir, "S1")
+        os.makedirs(nested_dir)
+        nested_file = os.path.join(nested_dir, "ep.mkv")
+        with open(nested_file, "wb") as f:
+            f.write(b"video")
+
+        def fake_run_7z(archive_path, out_dir_path):
+            with open(os.path.join(out_dir_path, "Show"), "wb") as f:
+                f.write(b"content")
+
+        with patch.object(Extract, "_run_7z", side_effect=fake_run_7z):
+            with self.assertRaises(ExtractError) as ctx:
+                Extract.extract_archive(gz_path, self.out_dir)
+
+        self.assertIn("Show", str(ctx.exception))
+        self.assertTrue(os.path.isdir(existing_dir))
+        self.assertTrue(os.path.isfile(nested_file))
+
     def test_two_pass_with_multiple_decompressed_files(self):
         """When 7z produces multiple files, all should be moved to output dir."""
         gz_path = os.path.join(self.temp_dir, "multi.gz")
